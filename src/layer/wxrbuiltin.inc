@@ -66,12 +66,8 @@ static HRESULT WINAPI ui_color_value(void *instance, int kind, BYTE *color) {
   if (kind >= 2 && kind <= 8 && SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0)
       && !(contrast.dwFlags & HCF_HIGHCONTRASTON) && (module = GetModuleHandleW(L"dwmapi.dll"))
       && (read_glass = (ReadGlass)GetProcAddress(module, "DwmGetColorizationColor")) && SUCCEEDED(read_glass(&glass, &opaque))) {
-    int shade = kind - 5;
-    color[0] = 255;
-    for (int channel = 0; channel < 3; channel++) {
-      int value = (glass >> (16 - channel * 8)) & 255;
-      color[channel+1] = (BYTE)(shade < 0 ? value + value * shade / 6 : value + (255-value) * shade / 6);
-    }
+    DWORD shade = wxr_accent_shade(RGB((glass >> 16) & 255, (glass >> 8) & 255, glass & 255), kind - 5);
+    color[0] = 255; color[1] = GetRValue(shade); color[2] = GetGValue(shade); color[3] = GetBValue(shade);
     return S_OK;
   }
   return original_ui_color(instance, kind, color);
@@ -207,6 +203,7 @@ static HRESULT get_factory(void *hs, void **f) {
    S_OK). C++/WinRT relies on that answer: it calls CoIncrementMTAUsage and retries, so the thread joins the implicit MTA. Notepad 11 reads
    ApplicationData.Current from a static initializer, before main initializes COM: with KxCom's S_OK no MTA was ever created, and
    CoreApplication (twinapi.appcore CreateInternal, which needs an apartment) failed -> ERROR_ENVVAR_NOT_FOUND -> the app quit. */
+#include "wxrmica_uwp.inc"
 __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID *iid, void **out) {
   void *f = NULL; HRESULT hr; PRoGet h; APTTYPE at; APTTYPEQUALIFIER aq;
   if (!out) return E_INVALIDARG; *out = NULL;
@@ -215,7 +212,7 @@ __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID
     return CO_E_NOTINITIALIZED; }
   hr = get_factory(hs, &f);
   { static int trace = -1; if (trace < 0) trace = GetEnvironmentVariableA("WXR_LOGACT", NULL, 0) ? 1 : 0; if (trace) { char gs[48]; guid_str(iid, gs); slog("[rgaf] %ls %s -> factory 0x%08lX", p_raw(hs, NULL), gs, (unsigned long)hr); } }
-  if (SUCCEEDED(hr) && f) { void **vt = *(void ***)f; HRESULT (WINAPI *qi)(void *, const GUID *, void **) = (void *)vt[0]; ULONG (WINAPI *rel)(void *) = (void *)vt[2]; hr = qi(f, iid, out); rel(f); if (FAILED(hr)) { char gs[48]; guid_str(iid, gs); slog("[act] %ls: factory QI %s -> 0x%08lX", p_raw(hs, NULL), gs, (unsigned long)hr); }
+  if (SUCCEEDED(hr) && f) { void **vt = *(void ***)f; HRESULT (WINAPI *qi)(void *, const GUID *, void **) = (void *)vt[0]; ULONG (WINAPI *rel)(void *) = (void *)vt[2]; hr = qi(f, iid, out); if (SUCCEEDED(hr) && *out && !lstrcmpW(p_raw(hs, NULL), L"Windows.UI.Xaml.Window")) mica_xaml_factory((IUnknown *)f); rel(f); if (FAILED(hr)) { char gs[48]; guid_str(iid, gs); slog("[act] %ls: factory QI %s -> 0x%08lX", p_raw(hs, NULL), gs, (unsigned long)hr); }
 
     return hr; }
   /* only Windows.* classes can live in the host; KxCom says S_OK for e.g. WinUI's CBSPackageDetector,

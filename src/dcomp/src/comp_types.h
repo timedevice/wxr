@@ -19,6 +19,7 @@ typedef Windows_Foundation_TimeSpan TimeSpan;
 #endif
 #define rt_log comp_log
 #define OBJ_STATIC  1u      /* statically allocated / never freed (factories) */
+#define OBJ_MICA_WALLPAPER 4u      /* a real wallpaper backdrop input, not Acrylic */
 #define OBJ_FACTORY 2u
 
 struct Compositor;
@@ -70,7 +71,7 @@ typedef struct Compositor {
     CObj o; ActiveAnim *active; LONGLONG now; float rate; struct ExprBind *exprs; struct Tracker *trackers; LONG expr_gen;
     struct DTarget **targets; int ntargets, captargets;
     CObj *scoped[64]; int nscoped; int rendering; int dirty; CObj *commit; CObj *fireq[1024]; int nfire;
-    CView desktopInterop, compInterop;
+    CView desktopInterop, compInterop, wallpaperInterop;
     CView dcview[48]; int dc_pending;                                    /* dcomp.dll only */
 } Compositor;
 LONGLONG comp_clock(void);                        /* 100ns units */
@@ -101,6 +102,7 @@ void comp_register_impls_brush2(void);
 void comp_register_impls_effect(void);
 /* comp_effect.c: the solid colour an effect brush (acrylic) is drawn with; 0 = draws nothing */
 int comp_effect_brush_color(CObj *b, Col *out);
+BOOL comp_effect_blurs_backdrop(CObj *o);
 int comp_effect_layers(CObj *b, CObj **srcs, float *op, int max);          /* layered effect brush: sources bottom to top + opacities */
 int comp_effect_prop(CObj *b, const WCHAR *path, int set, float *v);       /* 'OpacityEffect.Opacity' of a layered effect brush */
 typedef struct Stop { CObj o; float offset; Col color; } Stop;
@@ -139,6 +141,7 @@ void comp_log_stack(const char *what, void *obj);   /* diagnostics */
 /* CompositionVisualSurface: a live picture of SourceVisual's subtree (SourceOffset, SourceSize; size 0 = the brush's box), rendered offscreen at draw time */
 typedef struct VisSurf { CObj o; CObj *src; V2 offset, size; CView partner; V2 realization; int frozen; } VisSurf;
 /* comp_effect.c: effect brushes whose graph is one Composite effect over named source parameters (WinUI animated icons' mattes/masks) */
+int comp_brush_uses_wallpaper(CObj *o, unsigned depth);
 int comp_effect_composite(CObj *b, UINT32 *mode, CObj **srcs, int max);   /* number of sources (0 = not such a brush) */
 void comp_surface_draw(void *rt, SBrush *b, float w, float h, float opacity);                                   /* DrawBitmap into the sprite rect (0,0,w,h) */
 void *comp_surface_make_brush(void *rt, SBrush *b, float x, float y, float w, float h, float opacity);         /* ID2D1BitmapBrush (Release it) or NULL */

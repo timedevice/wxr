@@ -17,6 +17,9 @@ EXPORTS
     DeserializeEffectDescription
     SerializeEffectDescription
     WxrDcomp_SetTargetWindow @3001
+    WxrDcomp_SystemBackdrop
+    WxrDcomp_MicaEnabled
+    WxrDcomp_PaintCaptionGap
     WxrDcomp_SnapshotToPng @3002
     WxrDcomp_RenderNow @3003
     WxrDcomp_ExprCheck @3004

@@ -733,6 +733,32 @@ static void sh_fit_caption_content(HWND window, HWND content) {
     HRGN region = CreateRectRgn(0,0,client.right,client.bottom);
     HRGN excluded;
     HRGN previous = CreateRectRgn(0,0,0,0);
+    /* The DWM button group includes hit-test padding below the painted
+       controls. Only cut out the painted height: the CoreWindow's
+       HTTRANSPARENT routing still delegates the full hit area to the frame. */
+    {
+      TITLEBARINFOEX paint = {0};
+      RECT group = buttons;
+      static const unsigned native_buttons[] = {2,3,5}; /* minimize, maximize/restore, close */
+      LONG visible_bottom = 0;
+      unsigned i;
+      OffsetRect(&group,frame.left,frame.top);
+      paint.cbSize = sizeof paint;
+      SendMessageW(window,WM_GETTITLEBARINFOEX,0,(LPARAM)&paint);
+      for (i=0;i<ARRAYSIZE(native_buttons);i++) {
+        unsigned index = native_buttons[i];
+        const RECT *painted = &paint.rgrect[index];
+        if (paint.rgstate[index] & 0x00008000) continue; /* STATE_SYSTEM_INVISIBLE */
+        if (IsRectEmpty(painted) || painted->left < group.left || painted->right > group.right ||
+            painted->top < group.top || painted->bottom > group.bottom) {
+          visible_bottom = 0;
+          break; /* unsupported or transient state: keep the original region */
+        }
+        if (painted->bottom > visible_bottom) visible_bottom = painted->bottom;
+      }
+      if (visible_bottom > group.top && visible_bottom < group.bottom)
+        SetPropW(window,L"WXR.CaptionPaintBottom",(HANDLE)(ULONG_PTR)(visible_bottom-frame.top));
+    }
     OffsetRect(&buttons,frame.left-origin.x,frame.top-origin.y);
     excluded = CreateRectRgn(buttons.left,buttons.top,buttons.right,buttons.bottom);
     if (region && excluded && CombineRgn(region,region,excluded,RGN_DIFF) != ERROR) {
@@ -747,6 +773,51 @@ static void sh_fit_caption_content(HWND window, HWND content) {
     if (region) DeleteObject(region);
   }
 }
+/* Paint only the extra DWM band beneath the graphics, without changing the
+   child clip or the native hit area. The buffered paint API keeps this strip
+   opaque even on a glass-extended client surface. */
+static void sh_paint_caption_mica(HWND window, HWND content, HDC dc) {
+  typedef HANDLE (WINAPI *Begin)(HDC,const RECT *,int,void *,HDC *);
+  typedef HRESULT (WINAPI *Alpha)(HANDLE,const RECT *,BYTE);
+  typedef HRESULT (WINAPI *End)(HANDLE,BOOL);
+  typedef BOOL (WINAPI *PaintGap)(HWND,HWND,HDC,const RECT *);
+  typedef HRESULT (WINAPI *QueryFrame)(HWND,DWORD,void *,DWORD);
+  typedef BOOL (WINAPI *EnumMods)(HANDLE,HMODULE *,DWORD,DWORD *);
+  static PaintGap paint_gap;
+  static Begin begin; static Alpha alpha; static End end;
+  static QueryFrame query;
+  RECT band,frame,client; POINT pos={0,0}; HDC buffer=NULL; HANDLE paint;
+  LONG first=(LONG)(ULONG_PTR)GetPropW(window,L"WXR.CaptionPaintBottom");
+  if(!content || !first) return;
+  if(!paint_gap) {
+    HMODULE mods[256]; DWORD bytes=0,i;
+    EnumMods enumerate=(EnumMods)GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"K32EnumProcessModules");
+    if(enumerate && enumerate(GetCurrentProcess(),mods,sizeof mods,&bytes))
+      for(i=0;i<bytes/sizeof mods[0] && i<ARRAYSIZE(mods);i++)
+        if((paint_gap=(PaintGap)GetProcAddress(mods[i],"WxrDcomp_PaintCaptionGap"))) break;
+  }
+  if(!paint_gap) return;
+  if(!query) query=(QueryFrame)GetProcAddress(GetModuleHandleW(L"dwmapi.dll"),"DwmGetWindowAttribute");
+  if(!begin) {
+    HMODULE ux=GetModuleHandleW(L"uxtheme.dll");
+    if(ux) {
+      begin=(Begin)GetProcAddress(ux,"BeginBufferedPaint");
+      alpha=(Alpha)GetProcAddress(ux,"BufferedPaintSetAlpha");
+      end=(End)GetProcAddress(ux,"EndBufferedPaint");
+    }
+  }
+  if(!query || !begin || !alpha || !end || FAILED(query(window,5,&band,sizeof band)) ||
+     first<=band.top || first>=band.bottom || !GetWindowRect(window,&frame) ||
+     !GetClientRect(window,&client) || !ClientToScreen(window,&pos)) return;
+  band.top=first; OffsetRect(&band,frame.left-pos.x,frame.top-pos.y);
+  if(!IntersectRect(&band,&band,&client)) return;
+  paint=begin(dc,&band,2,NULL,&buffer); /* BPBF_TOPDOWNDIB */
+  if(paint) {
+    BOOL filled=buffer && paint_gap(content,window,buffer,&band);
+    if(filled) filled=SUCCEEDED(alpha(paint,&band,255));
+    end(paint,filled);
+  }
+}
 static LRESULT CALLBACK sh_caption_host_proc(HWND window, UINT message, WPARAM parameter, LPARAM data) {
   HWND content = (HWND)GetWindowLongPtrW(window,GWLP_USERDATA);
   if (message == WM_NCCREATE) {
@@ -758,9 +829,16 @@ static LRESULT CALLBACK sh_caption_host_proc(HWND window, UINT message, WPARAM p
   if (message == WM_PAINT) {
     PAINTSTRUCT paint;
     HDC dc = BeginPaint(window,&paint);
-    if (dc) FillRect(dc,&paint.rcPaint,(HBRUSH)GetStockObject(BLACK_BRUSH));
+    if (dc) {
+      FillRect(dc,&paint.rcPaint,(HBRUSH)GetStockObject(BLACK_BRUSH));
+      sh_paint_caption_mica(window,content,dc);
+    }
     EndPaint(window,&paint);
     return 0;
+  }
+  if (message == WM_MOVE && content) {
+    InvalidateRect(window,NULL,FALSE);
+    InvalidateRect(content,NULL,FALSE);
   }
   if (message == WM_ACTIVATE && content) SendMessageW(content,message,parameter,data);
   if (content && (message == WM_SETTINGCHANGE || message == WM_THEMECHANGED || message == WM_DWMCOMPOSITIONCHANGED))
@@ -813,7 +891,8 @@ static void sh_refresh_caption(HWND window) {
   int native_rendering = 2;
   if (attribute) attribute(window,2,&native_rendering,sizeof native_rendering);
   SetWindowPos(window,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
-  if (extend) extend(window,&glass);
+  if (extend && SUCCEEDED(extend(window,&glass)) && GetPropW(window,L"WXR.CoreWindow"))
+    SetPropW(window,L"WXR.CaptionGlassTop",(HANDLE)(ULONG_PTR)glass.top);
   { HWND content = (HWND)GetPropW(window,L"WXR.CoreWindow");
     if (content) sh_fit_caption_content(window,content);
   }

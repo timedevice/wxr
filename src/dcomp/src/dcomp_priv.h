@@ -72,6 +72,7 @@ void dc_target_set_root(CObj *target, Visual *root);
 void dc_note_visual(Visual *v, int created);                            /* registry of interop visuals (root fallback heuristic) */
 void dc_commit(CObj *comp);
 HRESULT dc_desktop_interop_qi(CObj *o, REFIID r, void **p);
+BOOL dc_mica_query_fast_policy(void);
 HRESULT dc_compositor_interop_qi(CObj *o, REFIID r, void **p);
 void dc_register_render(void);
 void dc_surface_register(void);

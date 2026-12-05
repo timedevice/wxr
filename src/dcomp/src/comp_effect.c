@@ -18,10 +18,11 @@
    animating 'OpacityEffect.Opacity'. Such a brush draws its source parameters bottom to top, each with the product of the Opacity /
    CrossFade weights above it (lop); lopname = "<effect name>." of the nearest such effect, the prefix of its animatable property.
    Blend modes, blurs, saturation ... are not applied. */
-typedef struct EffFact { CObj o; Col color; BYTE has; BYTE composite; BYTE layered; UINT32 mode; int nsrc; WCHAR names[EFF_MAXSRC][40]; float lop[EFF_MAXSRC]; WCHAR lopname[EFF_MAXSRC][40]; } EffFact;
-typedef struct EffBrush { CObj o; Col color; BYTE has; BYTE composite; BYTE layered; UINT32 mode; int nsrc; WCHAR names[EFF_MAXSRC][40]; float lop[EFF_MAXSRC]; WCHAR lopname[EFF_MAXSRC][40]; CObj *srcs[EFF_MAXSRC]; } EffBrush;
+typedef struct EffFact { CObj o; Col color; BYTE has; BYTE composite; BYTE layered; UINT32 mode; int nsrc; UINT blur_sources; WCHAR names[EFF_MAXSRC][40]; float lop[EFF_MAXSRC]; WCHAR lopname[EFF_MAXSRC][40]; } EffFact;
+typedef struct EffBrush { CObj o; Col color; BYTE has; BYTE composite; BYTE layered; UINT32 mode; int nsrc; UINT blur_sources; WCHAR names[EFF_MAXSRC][40]; float lop[EFF_MAXSRC]; WCHAR lopname[EFF_MAXSRC][40]; CObj *srcs[EFF_MAXSRC]; } EffBrush;
 
 static const GUID IID_GfxEffectD2D1Interop_ = {0x2FC57384, 0xA068, 0x44D7, {0xA3, 0x31, 0x30, 0x98, 0x2F, 0xCF, 0x71, 0x77}};
+static const GUID CLSID_D2D1GaussianBlur_ = {0x1FEB6D69, 0x2FE6, 0x4AC9, {0x8C, 0x58, 0x1D, 0x7F, 0x93, 0xE7, 0xA6, 0xA5}};
 static const GUID CLSID_D2D1Flood_ = {0x61C23C20, 0xAE69, 0x4D8E, {0x94, 0xCF, 0x50, 0x07, 0x8D, 0xF6, 0x38, 0xF2}};
 #define VT(o, k, T) ((T)(*(void ***)(o))[k])
 
@@ -80,20 +81,30 @@ static const GUID CLSID_D2D1Opacity_ = {0x811D79A4, 0xDE28, 0x4454, {0x80, 0x94,
 static const GUID CLSID_D2D1CrossFade_ = {0x12F575E8, 0x4DB1, 0x485F, {0x9A, 0x84, 0x03, 0xA0, 0x7D, 0xD3, 0x82, 0x9F}};
 static const GUID IID_GraphicsEffect_ = {0xCB51C0CE, 0x8FE6, 0x4636, {0xB2, 0x02, 0x86, 0x1F, 0xAA, 0x07, 0xD8, 0xF3}};   /* IGraphicsEffect: 6 get_Name */
 /* collects the source parameters of a graph in drawing order with their opacity; logs the graph (first few factories) */
-static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, int depth, int log)
+static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, int depth, int log, BOOL blurred)
 {
     IUnknown *ip = NULL, *sp = NULL, *ge = NULL; GUID id; UINT n = 0, i; WCHAR name[40] = L"", mine[40]; HSTRING hn = NULL; float w = 1.0f; int isop = 0, iscf = 0;
     if (!e || depth > 16) return;
     if (SUCCEEDED(e->lpVtbl->QueryInterface(e, &IID_EffSrcParam_, (void **)&sp)) && sp) {
         if (SUCCEEDED(VT(sp, 6, HRESULT (STDMETHODCALLTYPE *)(void *, HSTRING *))(sp, &hn))) { const WCHAR *s = WindowsGetStringRawBuffer(hn, NULL); lstrcpynW(name, s ? s : L"", 40); WindowsDeleteString(hn); }
         if (log) comp_log("effect graph: %*ssource parameter '%ls' (opacity %.2f, animated by '%ls*')\n", depth * 2, "", name, op, opname);
-        if (f->nsrc < EFF_MAXSRC) { int k = f->nsrc++; lstrcpynW(f->names[k], name, 40); f->lop[k] = op; lstrcpynW(f->lopname[k], opname, 40); }
+        if (name[0]) {
+            int k;
+            for (k = 0; k < f->nsrc; k++)
+                if (!_wcsicmp(f->names[k], name) && blurred && op > 0) f->blur_sources |= 1u << k;
+            if (f->nsrc < EFF_MAXSRC) {
+                k = f->nsrc++; lstrcpynW(f->names[k], name, 40);
+                f->lop[k] = op; lstrcpynW(f->lopname[k], opname, 40);
+                if (blurred && op > 0) f->blur_sources |= 1u << k;
+            }
+        }
         sp->lpVtbl->Release(sp); return; }
     if (FAILED(e->lpVtbl->QueryInterface(e, &IID_GfxEffectD2D1Interop_, (void **)&ip)) || !ip) return;
     memset(&id, 0, sizeof id); VT(ip, 3, HRESULT (STDMETHODCALLTYPE *)(void *, GUID *))(ip, &id);
     if (SUCCEEDED(e->lpVtbl->QueryInterface(e, &IID_GraphicsEffect_, (void **)&ge)) && ge) {
         if (SUCCEEDED(VT(ge, 6, HRESULT (STDMETHODCALLTYPE *)(void *, HSTRING *))(ge, &hn)) && hn) { const WCHAR *s = WindowsGetStringRawBuffer(hn, NULL); lstrcpynW(name, s ? s : L"", 38); WindowsDeleteString(hn); }
         ge->lpVtbl->Release(ge); }
+    blurred = blurred || IsEqualGUID(&id, &CLSID_D2D1GaussianBlur_);
     isop = IsEqualGUID(&id, &CLSID_D2D1Opacity_); iscf = IsEqualGUID(&id, &CLSID_D2D1CrossFade_);
     if (isop || iscf) { IUnknown *pv = NULL;      /* property 0: the opacity / the weight of source 0 (IPropertyValue::GetSingle, slot 15) */
         if (SUCCEEDED(VT(ip, 6, HRESULT (STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, 0, &pv)) && pv) { VT(pv, 15, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(pv, &w); pv->lpVtbl->Release(pv); } }
@@ -102,9 +113,9 @@ static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, i
     lstrcpynW(mine, name, 38); lstrcatW(mine, L".");
     for (i = 0; i < n && i < 16; i++) { IUnknown *src = NULL;
         if (SUCCEEDED(VT(ip, 7, HRESULT (STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &src)) && src) {
-            if (isop) eff_layers(src, f, op * w, name[0] ? mine : opname, depth + 1, log);
-            else if (iscf) eff_layers(src, f, op * (i == 0 ? w : 1.0f - w), i == 0 && name[0] ? mine : opname, depth + 1, log);
-            else eff_layers(src, f, op, opname, depth + 1, log);
+            if (isop) eff_layers(src, f, op * w, name[0] ? mine : opname, depth + 1, log, blurred);
+            else if (iscf) eff_layers(src, f, op * (i == 0 ? w : 1.0f - w), i == 0 && name[0] ? mine : opname, depth + 1, log, blurred);
+            else eff_layers(src, f, op, opname, depth + 1, log, blurred);
             src->lpVtbl->Release(src); } }
     ip->lpVtbl->Release(ip);
 }
@@ -119,10 +130,11 @@ static HRESULT make_factory(W(ICompositor) *This, void *graph, W(ICompositionEff
         hr = comp_return_default(o, (void **)result); comp_release(o); return hr; }
     eff_walk((IUnknown *)graph, acc, &found, 0);
     if (found && acc[3] > 0) {    /* un-premultiply against the accumulated coverage, then opaque */
+        eff_layers((IUnknown *)graph, f, 1.0f, L"", 0, 0, FALSE);
         f->color.R = (BYTE)(acc[0] * 255.0f + 0.5f); f->color.G = (BYTE)(acc[1] * 255.0f + 0.5f); f->color.B = (BYTE)(acc[2] * 255.0f + 0.5f); f->color.A = 255; f->has = 1;
         comp_log("effect factory: %d colour layer(s) -> solid #%02X%02X%02X (effects drawn as their colour, no blur)\n", found, f->color.R, f->color.G, f->color.B);
     } else { static LONG nl; int log = InterlockedIncrement(&nl) <= 6;
-        f->nsrc = 0; eff_layers((IUnknown *)graph, f, 1.0f, L"", 0, log);
+        f->nsrc = 0; eff_layers((IUnknown *)graph, f, 1.0f, L"", 0, log, FALSE);
         if (f->nsrc > 0) { f->layered = 1; if (log) comp_log("effect factory: %d source parameter(s), no colour layer -> drawn as layers (opacity only)\n", f->nsrc); }
         else if (log) comp_log("effect factory: no colour layer and no source parameter in the graph; its brushes draw nothing\n"); }
     hr = comp_return_default(o, (void **)result); comp_release(o); return hr;
@@ -136,7 +148,7 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionEffectFactory, CreateBrush)(W(IComposi
     EffFact *f = (EffFact *)OBJ_OF(This); CObj *o; HRESULT hr;
     if (!result) return E_POINTER; *result = NULL;
     o = comp_new(CLS_CompositionEffectBrush, f->o.comp); if (!o) return E_OUTOFMEMORY;
-    { EffBrush *b = (EffBrush *)o; b->color = f->color; b->has = f->has; b->composite = f->composite; b->layered = f->layered; b->mode = f->mode; b->nsrc = f->nsrc; memcpy(b->names, f->names, sizeof b->names); memcpy(b->lop, f->lop, sizeof b->lop); memcpy(b->lopname, f->lopname, sizeof b->lopname); }
+    { EffBrush *b = (EffBrush *)o; b->color = f->color; b->has = f->has; b->composite = f->composite; b->layered = f->layered; b->mode = f->mode; b->nsrc = f->nsrc; b->blur_sources = f->blur_sources; memcpy(b->names, f->names, sizeof b->names); memcpy(b->lop, f->lop, sizeof b->lop); memcpy(b->lopname, f->lopname, sizeof b->lopname); }
     hr = comp_return_default(o, (void **)result); comp_release(o); return hr;
 }
 static int eb_index(EffBrush *b, HSTRING name)
@@ -149,6 +161,34 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionEffectBrush, SetSourceParameter)(W(ICo
     if (i < 0) { static LONG n; if (InterlockedIncrement(&n) <= 5) comp_log("EffectBrush.SetSourceParameter('%ls'): not a parameter of a drawn graph (ignored)\n", name ? WindowsGetStringRawBuffer(name, NULL) : L""); return S_OK; }
     comp_assign(&b->srcs[i], source ? comp_obj_of_any(source, "EffectBrush.SetSourceParameter") : NULL); INVALIDATE(OBJ_OF(This)); return S_OK;
 }
+int comp_brush_uses_wallpaper(CObj *o, unsigned depth)
+{
+    int i; EffBrush *b;
+    if (!o || !depth) return 0;
+    if (o->cls == CLS_CompositionBackdropBrush) return (o->flags & OBJ_MICA_WALLPAPER) != 0;
+    if (o->cls != CLS_CompositionEffectBrush) return 0;
+    b = (EffBrush *)o;
+    for (i = 0; i < b->nsrc; i++)
+        if (comp_brush_uses_wallpaper(b->srcs[i], depth - 1)) return 1;
+    return 0;
+}
+
+/* Tint + Gaussian blur of a bound backdrop (Acrylic in WinUI 2's
+   flyouts/panes). Do not match effects that blur an image, shadow or mask. */
+BOOL comp_effect_blurs_backdrop(CObj *o)
+{
+    EffBrush *b; int i;
+    if (!o || o->cls != CLS_CompositionEffectBrush) return FALSE;
+    b = (EffBrush *)o;
+    if (!b->has || !b->blur_sources) return FALSE;
+    for (i = 0; i < b->nsrc; i++) {
+        CObj *source = b->srcs[i];
+        if ((b->blur_sources & (1u << i)) && source &&
+            source->cls == CLS_CompositionBackdropBrush) return TRUE;
+    }
+    return FALSE;
+}
+
 static void eb_destroy(CObj *o) { EffBrush *b = (EffBrush *)o; int i; for (i = 0; i < EFF_MAXSRC; i++) if (b->srcs[i]) comp_release(b->srcs[i]); }
 int comp_effect_composite(CObj *o, UINT32 *mode, CObj **srcs, int max)
 {

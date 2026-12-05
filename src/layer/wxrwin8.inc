@@ -158,16 +158,14 @@ __declspec(dllexport) HRESULT WINAPI GetUserColorPreference(DWORD *pref, BOOL re
     accent = RGB((glass >> 16) & 255, (glass >> 8) & 255, glass & 255);
   pref[0] = pref[1] = accent; return S_OK;
 }
+#include "wxraccent.h"
 __declspec(dllexport) DWORD WINAPI GetColorFromPreference(const DWORD *pref, DWORD type, BOOL b, DWORD mode) {
-  DWORD preference[2], result = 0xFF000000u; (void)b; (void)mode;
+  DWORD preference[2]; HIGHCONTRASTW contrast = {sizeof contrast}; (void)b; (void)mode;
   if (!pref) { GetUserColorPreference(preference, FALSE); pref = preference; }
-  int shade = type >= 1 && type <= 7 ? (int)type - 4 : 0;
-  for (int shift = 0; shift < 24; shift += 8) {
-    int channel = (pref[1] >> shift) & 255;
-    channel += shade < 0 ? channel * shade / 6 : (255-channel) * shade / 6;
-    result |= (DWORD)channel << shift;
-  }
-  return result;
+  if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
+      (contrast.dwFlags & HCF_HIGHCONTRASTON) && type >= 1 && type <= 7)
+    return 0xFF000000u | GetSysColor(COLOR_HIGHLIGHT);
+  return 0xFF000000u | wxr_accent_preference_color(pref[1], type);
 }
 __declspec(dllexport) BOOL WINAPI ImmDisableLegacyIME(void) { return TRUE; }
 /* RtlGetAppContainerNamedObjectPath(token, sid, relative, UNICODE_STRING *out): AppContainer object namespace does not exist on Win7;

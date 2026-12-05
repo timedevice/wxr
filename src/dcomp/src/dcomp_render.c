@@ -1,20 +1,38 @@
 /* comp_render.c - DesktopWindowTarget, ICompositorDesktopInterop, Direct2D 1.0 renderer, hit testing, hosting API */
 #include "dcomp_priv.h"
+#include "dcomp_mica.inc"
 
 #define CI_(i, m) CI_##i##_##m
 #define IID_(n) IID_Windows_UI_Composition_##n
 #define TIMER_ID 0x7C01
 #define FRAME_MS 16
+#define MICA_TIMER_ID 0x7C03
 
 struct DTarget {
-    CObj o; HWND hwnd; BOOL topmost; Visual *root; WNDPROC oldproc; BOOL subclassed; BOOL root_explicit;
+    CObj o; MicaTarget mica; BOOL mica_timer, mica_glass, mica_inactive; COLORREF mica_inactive_rgb; HWND hwnd; BOOL topmost; Visual *root; WNDPROC oldproc; BOOL subclassed; BOOL root_explicit;
     IDXGISwapChain1 *sc; ID2D1DeviceContext *rt; ID2D1Bitmap1 *back; ID2D1SolidColorBrush *solid; UINT w, h; BOOL timer; BOOL in_paint; CView dct; double last_present_ms;
+    ID2D1DeviceContext *mica_overlay_dc; int mica_overlay_dark;
     BOOL popup; RECT blur; float blurrad;   /* popups: per-pixel alpha; the Aero blur region now set */
     ID3D11Texture2D *gtex, *gstage; HDC gdc; HBITMAP gdib; HGDIOBJ gold; void *gbits;   /* GDI fallback (no swap chain): see gdi_create */
     int bd; D2D1_RECT_F bdbox, clipbox; float bdrad, cliprad;   /* while drawing: inside the system backdrop; its device box this frame; the clips' box/radius */
     D2D1_RECT_F cull;                  /* while drawing: the device rectangle anything visible must touch (target bounds narrowed by the clips above) */
 };
 static const WCHAR PROP_TARGET[] = L"wxr.comptarget";
+static const WCHAR PROP_MICA_BRUSH[] = L"wxr.micabrush";
+static const WCHAR PROP_MICA_REQUEST[] = L"wxr.micarequest";
+static const WCHAR PROP_MICA_PROBE[] = L"wxr.micaprobe";
+/* An owned menu does not deactivate its app; another top-level app does. */
+static BOOL mica_window_active(HWND h) {
+    HWND host=(HWND)GetPropW(h,L"WXR.CaptionHost");
+    HWND fg=GetForegroundWindow(), root=GetAncestor(host?host:h,GA_ROOTOWNER);
+    HWND foreground_root=fg ? GetAncestor(fg,GA_ROOTOWNER) : NULL;
+    return root && (root==fg || root==foreground_root);
+}
+static BOOL mica_policy_allows_wallpaper(void) {
+    HIGHCONTRASTW hc={sizeof(hc),0,NULL};
+    return !(SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
+             (hc.dwFlags & HCF_HIGHCONTRASTON));
+}
 
 static ID2D1Factory *get_factory(void) { return comp_d2d_factory(); }
 HRESULT dc_snapshot_png(HWND hwnd, const WCHAR *path);
@@ -22,6 +40,7 @@ HRESULT dc_snapshot_png(HWND hwnd, const WCHAR *path);
 /* ============================ renderer ============================ */
 static void release_rt(DTarget *t)
 {
+    mica_reset(&t->mica);
     if (t->solid) { ID2D1SolidColorBrush_Release(t->solid); t->solid = NULL; }
     if (t->rt) { ID2D1DeviceContext_SetTarget(t->rt, NULL); UREL(t->rt); t->rt = NULL; }
     if (t->back) { UREL(t->back); t->back = NULL; }
@@ -99,6 +118,12 @@ static void brush_desc(CObj *b, char *out, size_t n);
 /* top-level popups (WinUI 3 flyouts, menus, tooltips: PopupWindowSiteBridge) are layered / no-redirection windows on Win10, see-through
    around their rounded corners and shadows. Win7 shows a window's alpha only inside glass: blur-behind with an EMPTY region turns on
    per-pixel alpha for the whole window without any blur. Not for captioned windows (their transparent pixels would show the desktop). */
+static BOOL is_uwp_core_window(HWND h)
+{
+    WCHAR cls[40];
+    return h && GetClassNameW(h, cls, ARRAYSIZE(cls)) &&
+        !lstrcmpW(cls, L"Windows.UI.Core.CoreWindow");
+}
 static BOOL popup_alpha(HWND h)
 {
     typedef struct { DWORD dwFlags; BOOL fEnable; HRGN hRgnBlur; BOOL fTransitionOnMaximized; } BB;
@@ -139,18 +164,41 @@ static BOOL CALLBACK glass_child(HWND h, LPARAM lp)
     if (!g->any) g->box = r; else UnionRect(&g->box, &g->box, &r);
     g->any = 1; return TRUE;
 }
-static void glass_margins(DTarget *t)
+static BOOL mica_aero_active(void)
+{
+    typedef HRESULT (WINAPI *Query)(BOOL *);
+    static Query query;
+    static LONG looked;
+    BOOL on=FALSE;
+    if(!InterlockedExchange(&looked,1)){
+        HMODULE m=LoadLibraryW(L"dwmapi.dll");
+        if(m) query=(Query)GetProcAddress(m,"DwmIsCompositionEnabled");
+    }
+    return query && SUCCEEDED(query(&on)) && on;
+}
+static void glass_margins(DTarget *t, BOOL mica_glass)
 {
     typedef struct { int l, r, t, b; } M_; typedef HRESULT (WINAPI *X)(HWND, const M_ *); static X x; static LONG looked;
     HWND top = t->hwnd ? GetAncestor(t->hwnd, GA_ROOT) : NULL; ULONG_PTR sb; GlassScan g; RECT cr; M_ m; ULONG_PTR key;
-    if (!top || (sb = (ULONG_PTR)GetPropW(top, L"wxr.sysbackdrop")) < 3 || sb > 5 || !GetClientRect(top, &cr)) return;
-    memset(&g, 0, sizeof g); g.top = top; EnumChildWindows(top, glass_child, (LPARAM)&g);
-    if (!g.any) { m.l = m.r = m.t = m.b = -1; }
+    if (!top || !GetClientRect(top, &cr)) return;
+    sb=(ULONG_PTR)GetPropW(top,L"wxr.sysbackdrop");
+    if ((sb<3 || sb>5) && !mica_glass && !GetPropW(top,L"wxr.micaglass")) return;
+    memset(&g, 0, sizeof g); g.top = top;
+    if (mica_glass || (sb>=3 && sb<=5)) EnumChildWindows(top, glass_child, (LPARAM)&g);
+    if (!mica_glass && (sb<3 || sb>5)) {
+        /* Leave the host's native caption glass intact. Resetting all four
+           margins to zero makes the buttons black until WM_ACTIVATE. */
+        m.l = m.r = m.b = 0;
+        m.t = (int)(ULONG_PTR)GetPropW(top,L"WXR.CaptionGlassTop");
+    }
+    else if (!g.any) { m.l = m.r = m.t = m.b = -1; }
     else { m.l = g.box.left > 0 ? g.box.left : 0; m.t = g.box.top > 0 ? g.box.top : 0; m.r = cr.right - g.box.right > 0 ? cr.right - g.box.right : 0; m.b = cr.bottom - g.box.bottom > 0 ? cr.bottom - g.box.bottom : 0; }
     key = ((ULONG_PTR)(m.l & 0xFFF) << 36) | ((ULONG_PTR)(m.t & 0xFFF) << 24) | ((ULONG_PTR)(m.r & 0xFFF) << 12) | (ULONG_PTR)(m.b & 0xFFF) | ((ULONG_PTR)1 << 50);
     if ((ULONG_PTR)GetPropW(top, L"wxr.glassmargins") == key) return;
     if (!InterlockedExchange(&looked, 1)) { HMODULE dm = LoadLibraryW(L"dwmapi.dll"); x = dm ? (X)GetProcAddress(dm, "DwmExtendFrameIntoClientArea") : NULL; }
     if (!x) return;
+    if(mica_glass) SetPropW(top,L"wxr.micaglass",(HANDLE)1);
+    else RemovePropW(top,L"wxr.micaglass");
     SetPropW(top, L"wxr.glassmargins", (HANDLE)key);
     { HRESULT hr = x(top, &m); static LONG nl; if (InterlockedIncrement(&nl) <= 20) comp_log("glass %p: margins l%d t%d r%d b%d (%s) -> 0x%08lX\n", (void *)top, m.l, m.t, m.r, m.b, g.any ? "around non-composited children" : "whole client", (unsigned long)hr); }
 }
@@ -183,7 +231,7 @@ static BOOL ensure_rt(DTarget *t)
         if (FAILED(hr)) { comp_log("GDI target failed 0x%08lX\n", (unsigned long)hr); release_rt(t); return FALSE; }
         return TRUE; }
     IDXGIFactory2_MakeWindowAssociation(d->dxf, t->hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
-    t->popup = popup_alpha(t->hwnd); SetRectEmpty(&t->blur);
+    t->popup = (!is_uwp_core_window(t->hwnd) || !mica_enabled()) && popup_alpha(t->hwnd); SetRectEmpty(&t->blur);
     hr = ID2D1Device_CreateDeviceContext(d->d2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &t->rt);
     if (SUCCEEDED(hr)) hr = bind_backbuffer(t);
     if (FAILED(hr)) { comp_log("D2D device context / back buffer failed 0x%08lX\n", (unsigned long)hr); release_rt(t); return FALSE; }
@@ -394,6 +442,46 @@ static void draw_brush_rect(DTarget *t, CObj *b, float w, float h, float opacity
       else if (b->cls == CLS_CompositionSurfaceBrush && ((SBrush *)b)->surface && ((SBrush *)b)->surface->cls == CLS_CompositionVisualSurface) PF_T1(ms_vissurf);
       else if (b->cls == CLS_CompositionSurfaceBrush) PF_T1(ms_surf); else g_pf.depth--; }
 }
+/* Only at the screen target of an opt-in UWP Mica window. Resample the
+   same cached wallpaper at desktop coordinates instead of drawing the
+   Acrylic graph's flattened opaque tint over the window. Existing visual
+   clips (e.g. rounded flyout corners) and brush opacity still apply. */
+static BOOL draw_mica_overlay(DTarget *t, CObj *b, float w, float h, float opacity)
+{
+    D2D1_MATRIX_3X2_F world, id = id_matrix();
+    D2D1_RECT_F box = {0, 0, w, h};
+    ID2D1DeviceContext *dc = t->rt;
+    BOOL drawn;
+    if (!t->mica_overlay_dc || dc != t->mica_overlay_dc ||
+        !comp_effect_blurs_backdrop(b)) return FALSE;
+
+    DCB_(GetTransform, dc, &world);
+    /* An axis-aligned clip would overdraw a rotated or sheared brush. */
+    if (world._12 != 0.0f || world._21 != 0.0f) return FALSE;
+    drawn = !t->mica_inactive && t->mica.visible;
+    if (drawn) {
+        float v = t->mica_overlay_dark ? 0.32f : 1.0f;
+        const float amount = 0.22f;
+        D2D1_COLOR_F tint = {v, v, v, opacity * amount};
+        /* Composite the wallpaper and tint at the visual's opacity as a
+           unit, without allocating an intermediate bitmap. */
+        DCB_PushAxisAlignedClip(dc, &box, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        DCB_SetTransform(dc, &id);
+        mica_draw_cached(&t->mica, dc, (opacity * (1.0f - amount)) / (1.0f - tint.a));
+        DCB_PopAxisAlignedClip(dc);
+        DCB_SetTransform(dc, &world);
+        ID2D1SolidColorBrush_SetColor(t->solid, &tint);
+    } else {
+        float v = t->mica_overlay_dark ? 0.14f : 0.97f;
+        D2D1_COLOR_F fallback = {v, v, v, opacity * (t->mica_glass ? MAIN_TINT : 1.0f)};
+        ID2D1SolidColorBrush_SetColor(t->solid, &fallback);
+    }
+    DCB_FillRectangle(dc, &box, (ID2D1Brush *)t->solid);
+    { static LONG once;
+      if (!InterlockedExchange(&once, 1))
+          comp_log("mica UWP overlay: blurred backdrop brush on %p\n", (void *)t->hwnd); }
+    return TRUE;
+}
 static void draw_brush_rect_(DTarget *t, CObj *b, float w, float h, float opacity)
 {
     D2D1_RECT_F rc; int tmp; ID2D1Brush *br;
@@ -403,6 +491,7 @@ static void draw_brush_rect_(DTarget *t, CObj *b, float w, float h, float opacit
         if (sb->surface && sb->surface->cls == CLS_CompositionVisualSurface) { g_pf.vissurfs++; draw_vissurf(t, sb, w, h, opacity); return; }
         g_pf.surfdraws++; comp_surface_draw(t->rt, sb, w, h, opacity); return; }
     if (w <= 0 || h <= 0) return;
+    if (draw_mica_overlay(t, b, w, h, opacity)) return;
     { UINT32 m; CObj *s[1]; if (b->cls == CLS_CompositionEffectBrush && comp_effect_composite(b, &m, s, 1) > 0) { g_pf.composites++; draw_composite(t, b, w, h, opacity); return; } }
     { CObj *ls[8]; float lo[8]; int k, nl = b->cls == CLS_CompositionEffectBrush ? comp_effect_layers(b, ls, lo, 8) : 0;   /* layered effect brush: its sources, bottom to top */
       if (nl > 0) {
@@ -696,24 +785,70 @@ static void repaint_children_above(DTarget *t)
 static void draw_scene(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT h)
 {
     D2D1_COLOR_F clear = { 0, 0, 0, 0 };   /* transparent: what WinUI leaves undrawn is glass (Mica's place), black outside it */ D2D1_MATRIX_3X2_F id = id_matrix(); Mat m = mat_id(); Visual *root = t->root;
-    ID2D1DeviceContext *save = t->rt; t->rt = dc;                                         /* the draw helpers use t->rt */
+    HWND system_window = t->hwnd;
+    CObj *system_brush = system_window ? (CObj *)GetPropW(system_window, PROP_MICA_BRUSH) : NULL;
+    BOOL wallpaper = system_brush && mica_enabled() && mica_policy_allows_wallpaper() &&
+                     (comp_brush_uses_wallpaper(system_brush, 10) ||
+                      GetPropW(system_window, PROP_MICA_REQUEST));
+    ID2D1DeviceContext *save = t->rt; t->rt = dc;
+    t->mica_overlay_dc = NULL; t->mica_glass = FALSE; t->mica_inactive = FALSE;                                         /* the draw helpers use t->rt */
     t->cull.left = 0; t->cull.top = 0; t->cull.right = (float)w; t->cull.bottom = (float)h;
     t->clipbox = t->cull; t->bd = 0; t->cliprad = 0; t->bdrad = 0; memset(&t->bdbox, 0, sizeof t->bdbox);
     DCB_SetTransform(dc, &id); DCB_Clear(dc, &clear);
     /* a system backdrop requested through DWM (Mica: wxrsys DwmSetWindowAttribute 38 made the window Aero glass): Mica's fallback colour as
        a tint under the content, so pages that are transparent over it (Notepad's Settings, the area behind its dialogs) stay readable */
     /* WinUI 3 puts pages and dialogs in child islands (DesktopChildSiteBridge) that span the window: those carry the tint too */
-    if (t->hwnd && !t->popup && t->solid) { HWND top = t->hwnd; ULONG_PTR sb; RECT pc, me;
+    if (t->hwnd && (!t->popup || wallpaper) && t->solid) { HWND top = t->hwnd; ULONG_PTR sb; RECT pc, me;
+        BOOL use_mica, uwp = FALSE;
         if (GetWindowLongW(t->hwnd, GWL_STYLE) & WS_CHILD) { top = GetAncestor(t->hwnd, GA_ROOT); GetClientRect(top, &pc); GetWindowRect(t->hwnd, &me);
             if (me.right - me.left < pc.right - 2 || (me.bottom - me.top) * 4 < pc.bottom * 3) top = NULL; }   /* full width, 3/4 of the height or more (pages, dialogs: not the tab strip, toolbar or status bar) */
         sb = top ? (ULONG_PTR)GetPropW(top, L"wxr.sysbackdrop") : 0;
-        if (sb >= 3 && sb <= 5) { int dark = (ULONG_PTR)GetPropW(top, L"wxr.darkmode") != 1; D2D1_RECT_F rc = { 0, 0, (float)w, (float)h };
-            D2D1_COLOR_F k; k.r = k.g = k.b = dark ? 0x20 / 255.0f : 0xF3 / 255.0f; k.a = MAIN_TINT;
-            ID2D1SolidColorBrush_SetColor(t->solid, &k); DCB_FillRectangle(dc, &rc, (ID2D1Brush *)t->solid); } }
+        /* WXR hosts UWP CoreWindows directly. They normally never request a
+           Win11 DWM backdrop. With Mica enabled, paint behind their content
+           without changing its opacity or overriding an explicit backdrop. */
+        if (wallpaper) { top = system_window; uwp = TRUE; }
+        use_mica = (uwp || sb == 3 || sb == 5) && mica_enabled();
+        if (use_mica && !t->mica_timer) {
+            t->mica_timer = SetTimer(t->hwnd, MICA_TIMER_ID, 1500, NULL) != 0;
+            if (uwp && t->mica_timer)
+                comp_log("mica UWP CoreWindow %p: wallpaper tracking enabled\n", (void *)top);
+        }
+        else if (!use_mica && t->mica_timer) { KillTimer(t->hwnd, MICA_TIMER_ID); t->mica_timer = FALSE; }
+        if ((uwp && use_mica) || (sb >= 3 && sb <= 5)) {
+            ULONG_PTR theme = (ULONG_PTR)GetPropW(top, L"wxr.darkmode");
+            int dark = theme ? theme == 2 : !uwp;
+            if (uwp && !theme) {
+                Col color;
+                BOOL has_theme=FALSE;
+                if(system_brush->cls == CLS_CompositionColorBrush) {
+                    color=((ColorBrush *)system_brush)->color;
+                    has_theme=TRUE;
+                } else has_theme=comp_effect_brush_color(system_brush,&color);
+                if(has_theme) dark=(54*color.R+183*color.G+19*color.B)<128*256;
+            }
+            D2D1_RECT_F rc = { 0, 0, (float)w, (float)h };
+            BOOL inactive=use_mica && !mica_window_active(top);
+            BOOL drawn=use_mica && !inactive && mica_draw(&t->mica, dc, t->hwnd, top, w, h, dark);
+            BOOL glass=use_mica && !inactive && !drawn && t->sc && mica_aero_active();
+            t->mica_glass=glass; t->mica_inactive=inactive;
+            if (uwp) { t->mica_overlay_dc = dc; t->mica_overlay_dark = dark; }
+            if(!drawn && !glass) {
+                BYTE v=dark ? 0x20 : 0xF3;
+                D2D1_COLOR_F k={v/255.0f,v/255.0f,v/255.0f,inactive ? 1.0f : MAIN_TINT};
+                if(inactive) {
+                    t->mica_inactive_rgb=RGB(v,v,v);
+                    mica_poll(t->hwnd); /* prepare the current wallpaper for the next activation */
+                }
+                ID2D1SolidColorBrush_SetColor(t->solid, &k); DCB_FillRectangle(dc, &rc, (ID2D1Brush *)t->solid);
+            }
+        }
+    }
+    if (system_brush && !wallpaper)
+        draw_brush_rect(t, system_brush, (float)w, (float)h, 1.0f);
     draw_scene_under(t, dc); DCB_SetTransform(dc, &id);
     if (!root && !t->root_explicit) root = pick_root(t);
     if (root) draw_visual(t, root, (float)w, (float)h, m, 1.0f);
-    t->rt = save;
+    t->mica_overlay_dc = NULL; t->rt = save;
 }
 /* render diagnostics: tree statistics (visuals, sprites with a brush, brush classes) */
 static void tree_stats(Visual *v, int *nv, int *nspr, int *nbrush, int *nsurf, int *nhidden)
@@ -782,6 +917,8 @@ void dc_dev_lock(int on);   /* dcomp_obj.c: the rendering device's D3D lock, hel
 static void target_render(DTarget *t)
 {
     Compositor *c = (Compositor *)t->o.comp; HRESULT hr; static LONG nrender; HWND cover;
+    UINT old_mica_rev=t->mica.rev; int old_mica_dark=t->mica.dark;
+    BOOL old_mica_inactive=t->mica_inactive; COLORREF old_inactive_rgb=t->mica_inactive_rgb;
     LONG k = InterlockedIncrement(&nrender);
     if (k <= 3 || k % 200 == 0) {
         int nv = 0, nspr = 0, nb = 0, ns = 0, nh = 0; if (t->root) tree_stats(t->root, &nv, &nspr, &nb, &ns, &nh);
@@ -818,6 +955,7 @@ static void target_render(DTarget *t)
     /* the device lock covers the D3D work only (draw .. Present), after g_dc_lock (lock order) and after comp_tick: callbacks run from the
        tick can wait for the lifted compositor's thread, which needs this lock (Notepad 11 hung once its input ran on the UI thread) */
     dc_dev_lock(1);
+    /* The previous wallpaper revision is captured before rendering. */
     DCB_BeginDraw(t->rt);
     draw_scene(t, t->rt, t->w, t->h);
     QueryPerformanceCounter(&q2);
@@ -845,7 +983,19 @@ static void target_render(DTarget *t)
         if (!InterlockedExchange(&looked, 1)) { HMODULE u = GetModuleHandleA("wxrsys.dll"); fp = u ? (void (WINAPI *)(HWND))GetProcAddress(u, "WxrFramePresented") : NULL; }
         if (fp) fp(t->hwnd); repaint_children_above(t); } }
     if (t->sc && t->popup) popup_blur(t);   /* outside every lock: DWM can call back into the popup's thread */
-    if (t->sc && !t->popup) glass_margins(t);
+    if (t->sc && (!t->popup || t->mica_glass)) glass_margins(t,t->mica_glass);
+    if (old_mica_rev!=t->mica.rev || old_mica_dark!=t->mica.dark ||
+        old_mica_inactive!=t->mica_inactive ||
+        (t->mica_inactive && old_inactive_rgb!=t->mica_inactive_rgb)) {
+        if(old_mica_inactive!=t->mica_inactive)
+            comp_log("mica %p activation: %s\n",(void *)t->hwnd,t->mica_inactive?"solid":"wallpaper");
+        HWND host=(HWND)GetPropW(t->hwnd,L"WXR.CaptionHost");
+        if(host) {
+            InvalidateRect(host,NULL,FALSE);
+            if(!old_mica_rev && t->mica.rev)
+                PostMessageW(host,WM_APP+0x274,0,0); /* repaint native caption after the first wallpaper frame */
+        }
+    }
     comp_batch_fire(&c->o);
     if (c->dirty) { c->dirty = 0; if (!comp_has_active(&c->o) && IsWindow(t->hwnd)) dc_request_paint(t->hwnd); }
     ensure_timer(t, comp_has_active(&c->o));
@@ -859,12 +1009,21 @@ static LRESULT CALLBACK target_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     switch (msg) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(hwnd, &ps); if (!t->in_paint) { t->in_paint = TRUE; target_render(t); t->in_paint = FALSE; } EndPaint(hwnd, &ps); return 0; }
-    case WM_TIMER: if (wp == TIMER_ID) { if (!t->in_paint) { t->in_paint = TRUE; target_render(t); t->in_paint = FALSE; } return 0; } break;
+    case WM_TIMER: if (wp == MICA_TIMER_ID) { mica_poll(hwnd);
+            if (t->mica_inactive==mica_window_active(hwnd) ||
+                (!t->mica_inactive && t->mica.rev!=mica_current_rev())) dc_request_paint(hwnd); return 0; } if (wp == TIMER_ID) { if (!t->in_paint) { t->in_paint = TRUE; target_render(t); t->in_paint = FALSE; } return 0; } break;
+    case WM_ACTIVATE:
+    case WM_MOVE: if (t->mica_timer) dc_request_paint(hwnd); break;
+    case WM_THEMECHANGED:
+    case WM_DWMCOMPOSITIONCHANGED:
+    case WM_DISPLAYCHANGE:
+    case WM_SETTINGCHANGE: if (t->mica_timer) { InterlockedExchange(&mica_checked, 0); mica_poll(hwnd); dc_request_paint(hwnd); } break;
     case WM_SIZE:
         r = CallWindowProcW(old, hwnd, msg, wp, lp);
         if (wp != SIZE_MINIMIZED) resize_rt(t, LOWORD(lp) ? LOWORD(lp) : 1, HIWORD(lp) ? HIWORD(lp) : 1);
         dc_request_paint(hwnd); return r;
     case WM_NCDESTROY:
+        if (t->mica_timer) { KillTimer(hwnd, MICA_TIMER_ID); t->mica_timer = FALSE; }
         ensure_timer(t, FALSE); SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)old); RemovePropW(hwnd, PROP_TARGET); t->subclassed = FALSE; release_rt(t); t->hwnd = NULL;
         r = CallWindowProcW(old, hwnd, msg, wp, lp); return r;
     }
@@ -920,9 +1079,123 @@ static void target_destroy(CObj *o)
 {
     DTarget *t = (DTarget *)o;
     if (o->comp) comp_remove_target((Compositor *)o->comp, t);
-    if (t->subclassed && IsWindow(t->hwnd)) { ensure_timer(t, FALSE); SetWindowLongPtrW(t->hwnd, GWLP_WNDPROC, (LONG_PTR)t->oldproc); RemovePropW(t->hwnd, PROP_TARGET); }
+    if (t->subclassed && IsWindow(t->hwnd)) { if (t->mica_timer) KillTimer(t->hwnd, MICA_TIMER_ID); ensure_timer(t, FALSE); SetWindowLongPtrW(t->hwnd, GWLP_WNDPROC, (LONG_PTR)t->oldproc); RemovePropW(t->hwnd, PROP_TARGET); }
     release_rt(t); if (t->root) comp_release(&t->root->o);
 }
+typedef LRESULT (CALLBACK *MicaSubclass)(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+typedef BOOL (WINAPI *MicaSetSubclass)(HWND, MicaSubclass, UINT_PTR, DWORD_PTR);
+static BOOL (WINAPI *mica_remove_subclass)(HWND, MicaSubclass, UINT_PTR);
+static LRESULT (WINAPI *mica_def_subclass)(HWND, UINT, WPARAM, LPARAM);
+static LRESULT CALLBACK mica_window_cleanup(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data)
+{
+    if (m == WM_NCDESTROY) {
+        CObj *old=(CObj *)RemovePropW(h,PROP_MICA_BRUSH);
+        RemovePropW(h,PROP_MICA_REQUEST); RemovePropW(h,PROP_MICA_PROBE);
+        mica_remove_subclass(h,mica_window_cleanup,id);
+        if(old) comp_release(old);
+    }
+    return mica_def_subclass(h,m,w,l);
+}
+static BOOL mica_attach_cleanup(HWND h)
+{
+    HMODULE m = GetModuleHandleW(L"comctl32.dll");
+    MicaSetSubclass set;
+    if(!m) m=LoadLibraryW(L"comctl32.dll");
+    if(!m) return FALSE;
+    set=(MicaSetSubclass)GetProcAddress(m,"SetWindowSubclass");
+    mica_remove_subclass=(void *)GetProcAddress(m,"RemoveWindowSubclass");
+    mica_def_subclass=(void *)GetProcAddress(m,"DefSubclassProc");
+    return set && mica_remove_subclass && mica_def_subclass && set(h,mica_window_cleanup,MICA_TIMER_ID,0);
+}
+/* WinUI can set the brush before DirectComposition creates its render target.
+   The CoreWindow owns the brush until WinUI clears it or the window closes. */
+__declspec(dllexport) HRESULT WINAPI WxrDcomp_SystemBackdrop(HWND hwnd, BOOL put, void **brush)
+{
+    CObj *old;
+    if (!brush) return E_POINTER;
+    if (!mica_enabled() || !is_uwp_core_window(hwnd) ||
+        GetWindowThreadProcessId(hwnd, NULL) != GetCurrentThreadId()) return E_NOINTERFACE;
+    old=(CObj *)GetPropW(hwnd,PROP_MICA_BRUSH);
+    if (put) {
+        CObj *b = *brush ? comp_obj_of_any(*brush, "UWP SystemBackdrop") : NULL;
+        if (*brush && !b) return E_INVALIDARG;
+        if (b && b!=old) {
+            if(!old && !mica_attach_cleanup(hwnd)) return E_FAIL;
+            if(!SetPropW(hwnd,PROP_MICA_BRUSH,b)) return E_OUTOFMEMORY;
+            comp_addref(b);
+        } else if (!b && old) RemovePropW(hwnd,PROP_MICA_BRUSH);
+        if (old && old!=b) comp_release(old);
+        /* WinUI 2 may supply its down-level solid brush even after its
+           controller explicitly requested wallpaper. The Win7 renderer can
+           honor that request independently of Win10's transparency policy.
+           Clear immediately when the controller removes its backdrop. */
+        if (b && (GetPropW(hwnd, PROP_MICA_PROBE) || dc_mica_query_fast_policy()))
+            SetPropW(hwnd, PROP_MICA_REQUEST, (HANDLE)1);
+        else RemovePropW(hwnd, PROP_MICA_REQUEST);
+        dc_request_paint(hwnd);
+        comp_log("mica UWP SystemBackdrop %p: %s\n", (void *)hwnd,
+                 (comp_brush_uses_wallpaper(b, 10) || GetPropW(hwnd, PROP_MICA_REQUEST))
+                 ? "wallpaper" : b ? "fallback" : "cleared");
+        return S_OK;
+    }
+    *brush = NULL;
+    return old ? comp_qi(old, &IID_(ICompositionBrush), brush) : S_OK;
+}
+__declspec(dllexport) BOOL WINAPI WxrDcomp_MicaEnabled(void) { return mica_enabled(); }
+
+/* Same cached per-monitor material as draw_scene, for the small native
+   frame strip outside the CoreWindow region. No desktop readback. */
+__declspec(dllexport) BOOL WINAPI WxrDcomp_PaintCaptionGap(HWND child, HWND host, HDC dc, const RECT *rc)
+{
+    POINT pos={0,0};
+    wxr_mica_rect area;
+    DTarget *t;
+    UINT i;
+    int w=rc->right-rc->left, h=rc->bottom-rc->top, painted=0;
+    if(w<=0 || h<=0 || w>2048 || h>128 || !mica_enabled() ||
+       !mica_policy_allows_wallpaper() || !ClientToScreen(host,&pos)) return FALSE;
+    t=(DTarget *)GetPropW(child,PROP_TARGET);
+    if(!t || !t->mica_timer) return FALSE;
+    if(t->mica_inactive) {
+        HBRUSH brush=CreateSolidBrush(t->mica_inactive_rgb);
+        BOOL painted=brush && FillRect(dc,rc,brush);
+        if(brush) DeleteObject(brush);
+        return painted;
+    }
+    if(!t->mica.rev) return FALSE;
+    area=(wxr_mica_rect){pos.x+rc->left,pos.y+rc->top,pos.x+rc->right,pos.y+rc->bottom};
+    AcquireSRWLockShared(&mica_lock);
+    if(mica_frame) for(i=0;i<mica_frame->key.count;i++) {
+        MicaMonitor *m=&mica_frame->mon[i];
+        wxr_mica_rectf src,dst;
+        BITMAPINFO bi={0};
+        DWORD *pixels;
+        int x,y,nx,ny;
+        const BYTE *source=m->pixels[t->mica.dark];
+        if(!source || !wxr_mica_map(m->cache,area,&src,&dst)) continue;
+        nx=(int)(dst.right-dst.left); ny=(int)(dst.bottom-dst.top);
+        if(nx<=0 || ny<=0) continue;
+        pixels=malloc((size_t)nx*ny*sizeof *pixels);
+        if(!pixels) continue;
+        for(y=0;y<ny;y++) {
+            unsigned sy=(unsigned)(src.top+(y+0.5f)*(src.bottom-src.top)/ny);
+            if(sy>=m->height) sy=m->height-1;
+            for(x=0;x<nx;x++) {
+                unsigned sx=(unsigned)(src.left+(x+0.5f)*(src.right-src.left)/nx);
+                if(sx>=m->width) sx=m->width-1;
+                pixels[y*nx+x]=((const DWORD *)(source+sy*m->stride))[sx] | 0xff000000u;
+            }
+        }
+        bi.bmiHeader.biSize=sizeof bi.bmiHeader; bi.bmiHeader.biWidth=nx; bi.bmiHeader.biHeight=-ny;
+        bi.bmiHeader.biPlanes=1; bi.bmiHeader.biBitCount=32; bi.bmiHeader.biCompression=BI_RGB;
+        if(SetDIBitsToDevice(dc,rc->left+(int)dst.left,rc->top+(int)dst.top,nx,ny,
+                           0,0,0,ny,pixels,&bi,DIB_RGB_COLORS)) painted+=nx*ny;
+        free(pixels);
+    }
+    ReleaseSRWLockShared(&mica_lock);
+    return painted==w*h;
+}
+
 static HRESULT target_hook(DTarget *t, HWND hwnd)
 {
     DTarget *prev;
@@ -986,10 +1259,42 @@ static HRESULT STDMETHODCALLTYPE di_Create(void *This, HWND hwnd, BOOL topmost, 
     hr = comp_qi(t, &IID_Windows_UI_Composition_Desktop_IDesktopWindowTarget, (void **)result); comp_release(t); return hr;
 }
 static HRESULT STDMETHODCALLTYPE di_Ensure(void *This, DWORD tid) { (void)This; (void)tid; return S_OK; }
+static const GUID iid_wallpaper_compositor = {0x0d8fb190,0xf122,0x5b8d,{0x9f,0xdd,0x54,0x3b,0x0d,0x8e,0xb7,0xf3}};
+/* WinUI 2 queries the capability repeatedly while setting up the material.
+   Only report the fast wallpaper path to a UI thread that requested it. */
+static __thread BOOL mica_policy_check;
+BOOL dc_mica_query_fast_policy(void) { return mica_policy_check && mica_enabled(); }
+static HRESULT STDMETHODCALLTYPE wallpaper_brush(void *self, void **result)
+{
+    CObj *brush; HRESULT hr;
+    if (!result) return E_POINTER;
+    *result = NULL;
+    if (!mica_enabled()) return S_OK;
+    brush = comp_new(CLS_CompositionBackdropBrush, OBJ_OF(self));
+    if (!brush) return E_OUTOFMEMORY;
+    brush->flags |= OBJ_MICA_WALLPAPER;
+    hr = comp_qi(brush, &IID_(ICompositionBackdropBrush), result);
+    if(SUCCEEDED(hr)) {
+        mica_policy_check=TRUE;
+        if(is_uwp_core_window(g_dc_target_hwnd) &&
+           GetWindowThreadProcessId(g_dc_target_hwnd,NULL)==GetCurrentThreadId())
+            SetPropW(g_dc_target_hwnd,PROP_MICA_PROBE,(HANDLE)1);
+        comp_log("mica UWP wallpaper brush created for %p\n", (void *)g_dc_target_hwnd);
+    }
+    comp_release(brush);
+    return hr;
+}
+static const void *const vt_wallpaper_compositor[] = {
+    cv_QI, cv_AddRef, cv_Release, cv_GetIids, cv_GetRuntimeClassName, cv_GetTrustLevel, wallpaper_brush
+};
 static const DesktopInteropVtbl VT_DesktopInterop = { cv_QI, cv_AddRef, cv_Release, di_Create, di_Ensure };
 HRESULT dc_desktop_interop_qi(CObj *o, REFIID r, void **p)
 {
     Compositor *c = (Compositor *)o;
+    if (IsEqualGUID(r, &iid_wallpaper_compositor) && mica_enabled()) {
+        c->wallpaperInterop.vt = vt_wallpaper_compositor; c->wallpaperInterop.obj = o;
+        comp_addref(o); *p = &c->wallpaperInterop; return S_OK;
+    }
     if (IsEqualGUID(r, &IID_ICompositorDesktopInterop_)) { c->desktopInterop.vt = &VT_DesktopInterop; c->desktopInterop.obj = o; comp_addref(o); *p = &c->desktopInterop; return S_OK; }
     return E_NOINTERFACE;
 }
