@@ -90,6 +90,7 @@ static int in_is_client_mouse(const MSG *m)
   root = GetAncestor(m->hwnd, GA_ROOT);
   if (!root) root = m->hwnd;
   if (!GetPropW(root, L"WXR.CoreWindow")) return 1;   /* only a CoreWindow inside the title-bar frame (wxrshell sh_caption_host) */
+  if (m->hwnd == root) return 0;   /* the frame's own (its caption buttons hold the capture while pressed): never pointer messages */
   if (!SendMessageTimeoutW(root, WM_NCHITTEST, 0,
       MAKELPARAM((short)pt.x, (short)pt.y), SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &hit)) return 1;
   return (LRESULT)hit == HTCLIENT;

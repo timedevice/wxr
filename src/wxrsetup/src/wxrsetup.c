@@ -21,7 +21,12 @@
 #include "hive.h"
 #include "wimlib.h"          /* types only: libwim-15.dll is loaded at run time (so "check" can report it missing) */
 
-#define WXR_SETUP_VERSION L"0.2"
+#ifndef WXR_VERSION
+#define WXR_VERSION dev        /* build.ps1 passes the release version */
+#endif
+#define WXR_WSTR2(x)      L ## #x
+#define WXR_WSTR(x)       WXR_WSTR2(x)
+#define WXR_SETUP_VERSION WXR_WSTR(WXR_VERSION)
 #define VXKEX_TESTED      L"1.2.1.2229"
 #define WXR_MARKER        L"WXR environment root"
 #define ROOT_MAX_LEN      32      /* Win7 MAX_PATH is 260 and package folder names are ~60 chars: keep the root short */

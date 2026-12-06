@@ -14,6 +14,7 @@
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Targets)   # every name on the command line (with -File, a plain [string[]] takes only the first)
 if (-not $Targets) { $Targets = @('layer','launcher','broker','dcomp','rtstub','wxrpkg','wxrsetup','msa','tools') }
 $ErrorActionPreference = 'Stop'
+$Version = '0.4.0'   # the release version: setup's Programs and Features entry and Layer\layer.txt (bump before each release)
 $W = $PSScriptRoot; $src = "$W\src"; $out = "$W\out"; $deps = "$W\deps"
 $tc = "$deps\toolchain\x\mingw64\bin"; $wim = "$deps\toolchain\wimlib\bin"
 if (-not (Test-Path "$tc\gcc.exe")) { throw "toolchain missing: $tc (see README.md, 'Dependencies')" }
@@ -77,11 +78,11 @@ if ($Targets -contains 'wxrpkg') {
   Copy-Item "$mz\LICENSE" "$L\licenses\miniz" -Force
   Copy-Item "$p\third_party\storelib\WUIDRequest.xml" "$L\data\wu_sync_request.xml" -Force   # wxrpkg store: the SyncUpdates request (StoreLib, MPL-2.0)
   Copy-Item "$p\third_party\storelib\LICENSE", "$p\third_party\storelib\README.txt" "$L\licenses\storelib" -Force
-  "WXR layer 0.2" | Set-Content "$L\layer.txt" -Encoding Ascii
+  "WXR layer $Version" | Set-Content "$L\layer.txt" -Encoding Ascii
 }
 if ($Targets -contains 'wxrsetup') {
   $s = "$src\wxrsetup"; $o = "$out\wxrsetup"; New-Dirs $o, "$o\data", "$o\licenses\wimlib"
-  Run @('-O2','-Wall','-municode','-static','-I',"$wim\devel",'-o',"$o\wxrsetup.exe","$s\src\wxrsetup.c","$s\src\udf.c","$s\src\hive.c",'-ladvapi32','-lversion','-lshell32','-lole32','-luuid')
+  Run @('-O2','-Wall','-municode','-static',"-DWXR_VERSION=$Version",'-I',"$wim\devel",'-o',"$o\wxrsetup.exe","$s\src\wxrsetup.c","$s\src\udf.c","$s\src\hive.c",'-ladvapi32','-lversion','-lshell32','-lole32','-luuid')
   Copy-Item "$wim\libwim-15.dll" $o -Force
   Copy-Item "$wim\COPYING.txt", "$wim\COPYING.GPLv3.txt", "$wim\COPYING.LGPLv3.txt", "$wim\COPYING.libdivsufsort-lite.txt" "$o\licenses\wimlib" -Force
   Copy-Item "$s\data\*.txt" "$o\data" -Force

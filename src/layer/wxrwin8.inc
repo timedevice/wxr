@@ -130,6 +130,7 @@ __declspec(dllexport) LONG WINAPI TpSetWaitEx(void *wait, HANDLE h, void *timeou
    every History entry): those are logged and survived, as wine-uwp does with hosted fail-fasts. Recognised by the return address
    (ReportUnhandledError+0x191 = Windows.UI.Xaml 19041 RVA 0x723b21). Every other fail-fast is fatal. */
 static int mod_export_name_is(HMODULE hm, const char *name);
+static volatile LONG g_failfast_noted;   /* wxrcrash.log has this fail-fast already (RaiseFailFastException follows) */
 __declspec(dllexport) void WINAPI RoFailFastWithErrorContextInternal2(HRESULT hr, DWORD a, void *b, void *c) {
   void *ret = __builtin_return_address(0); HMODULE hm = NULL; WCHAR mn[MAX_PATH] = L"";
   slog("[failfast] RoFailFastWithErrorContextInternal2 hr=0x%08lX a=%lx", (unsigned long)hr, a); (void)b; (void)c;
@@ -145,6 +146,7 @@ __declspec(dllexport) void WINAPI RoFailFastWithErrorContextInternal2(HRESULT hr
       ) {
     slog("[failfast] SURVIVED: unhandled app-event error 0x%08lX reported by XAML's ErrorHelper::ReportUnhandledError (%ls); continuing", (unsigned long)hr, mn);
     return; }
+  g_failfast_noted = 1; crash_note("fail-fast (RoFailFastWithErrorContext)", hr, 0);
   RaiseFailFastException(NULL, NULL, 0); }
 /* ---- user32 / uxtheme / imm32 bits that exist on Win10 only (via ext-ms-win-* contracts) ---- */
 __declspec(dllexport) UINT WINAPI WxrGetDoubleClickTime(void) {
@@ -170,6 +172,12 @@ __declspec(dllexport) DWORD WINAPI GetColorFromPreference(const DWORD *pref, DWO
   return result;
 }
 __declspec(dllexport) BOOL WINAPI ImmDisableLegacyIME(void) { return TRUE; }
+/* uxtheme #106 (ext-ms-win-uxtheme-themes, named in ordmap): is High Contrast on. XAML asks it at every theme change to pick its
+   high-contrast or normal resources; the unimplemented thunk said "no" while SPI said "yes", and leaving High Contrast never switched
+   the app back. Win10's reads SPI_GETHIGHCONTRAST and caches it (mode 1 refreshes); this one reads it every time. */
+__declspec(dllexport) BOOL WINAPI GetIsImmersiveColorUsingHighContrast(int mode) {
+  HIGHCONTRASTW contrast = {sizeof contrast}; (void)mode;
+  return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) && (contrast.dwFlags & HCF_HIGHCONTRASTON); }
 /* RtlGetAppContainerNamedObjectPath(token, sid, relative, UNICODE_STRING *out): AppContainer object namespace does not exist on Win7;
    named objects the app creates go to the session's BaseNamedObjects instead (same visibility inside the process family). */
 __declspec(dllexport) LONG WINAPI RtlGetAppContainerNamedObjectPath(HANDLE tok, void *sid, BOOLEAN rel, struct { USHORT Length, Max; WCHAR *Buf; } *out) {

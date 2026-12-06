@@ -546,8 +546,8 @@ WA_DREF(9) WA_DREF(14) WA_DREF(15) WA_DREF(16) WA_DREF(17) WA_DREF(18) WA_DREF(1
 static HRESULT WINAPI wa_get_display(void *i, void **o) { (void)i; wa_vt_init(); *o = &wa_disp_obj; return S_OK; }
 /* TitleBarClientAdapter (window adapter slot 29): twinapi's CoreApplicationViewTitleBar asks it for Height (slot 25, double*), IsVisible
    (34, boolean*) and the system overlay insets (37 left, 38 right, double*). Without it the title bar reported Height 0 / invisible and
-   NavigationView (Calculator's mode header row) laid its header out ~80 px too low. Our window keeps Win7's own frame and caption buttons
-   outside the client area, so the extended title bar is 32 DIPs with no overlay. Other slots (colours, events) succeed and write nothing. */
+   NavigationView (Calculator's mode header row) laid its header out ~80 px too low. Height is 32 DIPs, the right
+   inset is the width of Win7's caption buttons (below), the left inset is 0. Other slots (colours, events) succeed and write nothing. */
 static const void *wa_tb_vt[64]; static const void *wa_tb_obj = wa_tb_vt;
 static BOOL g_sh_title_extended;
 static void wxr_titlebar_set_extended(BOOL extended) {
@@ -565,10 +565,188 @@ static HRESULT WINAPI wa_tb_put_extend(void *instance, unsigned char value) {
   wxr_titlebar_set_extended(value != 0);
   return S_OK;
 }
+/* The extended title bar: Win10's 32 DIPs high, as the apps are designed for (CoreApplicationViewTitleBar Height), with the frame's
+   glass and drag strip the same height. Win7's caption buttons sit in its top right corner over the app's content: the content
+   window has a hole where they are drawn (sh_fit_caption_content), and SystemOverlayRightInset tells the app how much of the row
+   they cover, so it keeps its own title-bar content clear of them. */
+/* The caption buttons as drawn, window-relative. DWM's bounds span the whole caption (frame edge + SM_CYCAPTION: 29 px at 96 DPI),
+   but Win7's Aero buttons hang from its top and are SM_CYSIZE tall (21 px); a hole the size of the bounds showed glass under them.
+   Maximized, the size frame above the screen edge is part of the bounds and the buttons fill what is left of them (18 of the 21
+   visible px at 96 DPI): the hole is the bounds below the size frame, untrimmed, so no part of the buttons is under the content. */
+/* Without desktop composition (Windows 7 Basic and Classic) nothing draws the caption buttons of a frame whose client area is the
+   whole window: DWM is off and user32's caption is gone with the non-client area (it painted a button only while hovered, at its
+   own guess of where they are). The frame then draws them itself, top right of its client area, sized like user32's own (the
+   SM_CXSIZE/SM_CYSIZE caption metrics), with the visual style's caption button parts on Basic and DrawFrameControl on Classic.
+   It hit-tests, hovers, presses and sends the SC_ command itself; user32 is kept from painting a caption over the content. */
+static int sh_frame_top(HWND window);
+static BOOL sh_composited(void) {
+  typedef HRESULT (WINAPI *IsComposited)(BOOL *);
+  static IsComposited query; static LONG looked; BOOL on = FALSE;
+  if (!InterlockedExchange(&looked, 1)) { HMODULE dwm = LoadLibraryW(L"dwmapi.dll"); query = dwm ? (IsComposited)GetProcAddress(dwm, "DwmIsCompositionEnabled") : NULL; }
+  return query && SUCCEEDED(query(&on)) && on;
+}
+static BOOL sh_themed(void) {   /* a visual style draws the frame (Basic), not Classic */
+  typedef BOOL (WINAPI *Query)(void);
+  static Query active, app; static LONG looked;
+  if (!InterlockedExchange(&looked, 1)) { HMODULE ux = GetModuleHandleW(L"uxtheme.dll"); if (!ux) ux = LoadLibraryW(L"uxtheme.dll");
+    if (ux) { active = (Query)GetProcAddress(ux, "IsThemeActive"); app = (Query)GetProcAddress(ux, "IsAppThemed"); } }
+  return active && app && active() && app();
+}
+/* minimize, maximize/restore, close: frame client coordinates. FALSE when DWM draws the buttons. The sizes are user32's for a
+   caption of these metrics, as measured on Win7 windows: Basic SM_CXSIZE-4 x SM_CYSIZE-4 with 2 px between all three, Classic
+   SM_CXSIZE-2 x SM_CYSIZE-4 with minimize and maximize touching and 2 px before close. 2 px from the top right corner. */
+static BOOL sh_own_buttons(HWND frame, RECT button[3]) {
+  RECT client; int w, h, top, right, themed;
+  if (!frame || sh_composited() || !GetClientRect(frame, &client)) return FALSE;
+  themed = sh_themed();
+  w = GetSystemMetrics(SM_CXSIZE) - (themed ? 4 : 2); h = GetSystemMetrics(SM_CYSIZE) - 4;
+  top = sh_frame_top(frame) + 2; right = client.right - 2;
+  SetRect(&button[2], right - w, top, right, top + h);
+  SetRect(&button[1], button[2].left - 2 - w, top, button[2].left - 2, top + h);
+  SetRect(&button[0], button[1].left - (themed ? 2 : 0) - w, top, button[1].left - (themed ? 2 : 0), top + h);
+  return TRUE;
+}
+static int sh_own_button_at(const RECT button[3], POINT client) { int i; for (i = 0; i < 3; i++) if (PtInRect(&button[i], client)) return i + 1; return 0; }
+static void sh_own_buttons_invalidate(HWND frame) {
+  RECT button[3], all;
+  if (sh_own_buttons(frame, button)) { UnionRect(&all, &button[0], &button[2]); InvalidateRect(frame, &all, FALSE); }
+}
+static void sh_paint_own_buttons(HWND frame, HDC dc) {
+  typedef HANDLE (WINAPI *OpenTheme)(HWND, LPCWSTR);
+  typedef HRESULT (WINAPI *DrawThemeBg)(HANDLE, HDC, int, int, const RECT *, const RECT *);
+  typedef HRESULT (WINAPI *CloseTheme)(HANDLE);
+  static OpenTheme open; static DrawThemeBg draw; static CloseTheme close_theme; static LONG looked;
+  RECT button[3]; HANDLE theme = NULL; DWORD style = (DWORD)GetWindowLongPtrW(frame, GWL_STYLE);
+  int hot = (int)(INT_PTR)GetPropW(frame, L"WXR.CaptionHot"), down = (int)(INT_PTR)GetPropW(frame, L"WXR.CaptionDown"), i;
+  if (!sh_own_buttons(frame, button)) return;
+  if (!InterlockedExchange(&looked, 1)) { HMODULE ux = GetModuleHandleW(L"uxtheme.dll"); if (!ux) ux = LoadLibraryW(L"uxtheme.dll");
+    if (ux) { open = (OpenTheme)GetProcAddress(ux, "OpenThemeData"); draw = (DrawThemeBg)GetProcAddress(ux, "DrawThemeBackground"); close_theme = (CloseTheme)GetProcAddress(ux, "CloseThemeData"); } }
+  if (open && draw && close_theme && sh_themed()) theme = open(frame, L"WINDOW");   /* NULL with the visual style off (Classic) */
+  if (theme) {   /* the parts have rounded, see-through corners: behind them, the app's title bar colour just left of the buttons */
+    HWND content = (HWND)GetPropW(frame, L"WXR.CoreWindow"); HDC cdc = content ? GetDC(content) : NULL; COLORREF under = CLR_INVALID; HBRUSH fill;
+    if (cdc) { POINT p = { button[0].left - 1, (button[0].top + button[0].bottom) / 2 }; MapWindowPoints(frame, content, &p, 1); under = GetPixel(cdc, p.x, p.y); ReleaseDC(content, cdc); }
+    fill = CreateSolidBrush(under != CLR_INVALID ? under : GetSysColor(COLOR_BTNFACE));
+    for (i = 0; i < 3; i++) FillRect(dc, &button[i], fill);
+    DeleteObject(fill);
+  }
+  for (i = 0; i < 3; i++) {
+    BOOL enabled = i == 2 || (style & (i == 0 ? WS_MINIMIZEBOX : WS_MAXIMIZEBOX));
+    BOOL pressed = down == i + 1 && hot == i + 1, lit = hot == i + 1 && (!down || pressed);
+    if (theme) {   /* WINDOW parts: 15 min, 17 max, 21 restore, 18 close; states 1 normal, 2 hot, 3 pushed, 4 disabled */
+      int part = i == 0 ? 15 : i == 2 ? 18 : IsZoomed(frame) ? 21 : 17;
+      draw(theme, dc, part, !enabled ? 4 : pressed ? 3 : lit ? 2 : 1, &button[i], NULL);
+    } else {
+      UINT kind = i == 0 ? DFCS_CAPTIONMIN : i == 2 ? DFCS_CAPTIONCLOSE : IsZoomed(frame) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX;
+      DrawFrameControl(dc, &button[i], DFC_CAPTION, kind | (!enabled ? DFCS_INACTIVE : 0) | (pressed ? DFCS_PUSHED : 0));   /* Classic buttons do not light up on hover */
+    }
+  }
+  if (theme) close_theme(theme);
+}
+/* the frame's messages for its own buttons; TRUE: handled, *result is the answer */
+static BOOL sh_own_button_msg(HWND frame, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result) {
+  static const int hit_code[4] = { 0, HTMINBUTTON, HTMAXBUTTON, HTCLOSE };
+  RECT button[3]; POINT point; int which, i, hot, down;
+  if (!sh_own_buttons(frame, button)) return FALSE;
+  hot = (int)(INT_PTR)GetPropW(frame, L"WXR.CaptionHot"); down = (int)(INT_PTR)GetPropW(frame, L"WXR.CaptionDown");
+  *result = 0;
+  switch (msg) {
+  case WM_NCHITTEST:
+    point.x = (short)LOWORD(lp); point.y = (short)HIWORD(lp); ScreenToClient(frame, &point);
+    if (!(which = sh_own_button_at(button, point))) return FALSE;
+    *result = hit_code[which]; return TRUE;
+  case WM_NCMOUSEMOVE:
+    for (which = 0, i = 1; i < 4; i++) if ((int)wp == hit_code[i]) which = i;
+    if (which != hot) { SetPropW(frame, L"WXR.CaptionHot", (HANDLE)(INT_PTR)which); sh_own_buttons_invalidate(frame); }
+    if (which) { TRACKMOUSEEVENT track = { sizeof track, TME_LEAVE | TME_NONCLIENT, frame, 0 }; TrackMouseEvent(&track); return TRUE; }
+    return FALSE;
+  case WM_NCMOUSELEAVE:
+    if (hot && !down) { SetPropW(frame, L"WXR.CaptionHot", NULL); sh_own_buttons_invalidate(frame); }
+    return FALSE;
+  case WM_NCLBUTTONDOWN: case WM_NCLBUTTONDBLCLK:
+    for (which = 0, i = 1; i < 4; i++) if ((int)wp == hit_code[i]) which = i;
+    if (!which) return FALSE;
+    SetPropW(frame, L"WXR.CaptionDown", (HANDLE)(INT_PTR)which); SetPropW(frame, L"WXR.CaptionHot", (HANDLE)(INT_PTR)which);
+    SetCapture(frame); sh_own_buttons_invalidate(frame); return TRUE;
+  case WM_NCLBUTTONUP: case WM_NCRBUTTONDOWN: case WM_NCRBUTTONUP:
+    return wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE;   /* user32's own button handling would paint its caption */
+  case WM_MOUSEMOVE:
+    if (!down) return FALSE;
+    point.x = (short)LOWORD(lp); point.y = (short)HIWORD(lp);
+    which = sh_own_button_at(button, point) == down ? down : 0;
+    if (which != hot) { SetPropW(frame, L"WXR.CaptionHot", (HANDLE)(INT_PTR)which); sh_own_buttons_invalidate(frame); }
+    return TRUE;
+  case WM_LBUTTONUP:
+    if (!down) return FALSE;
+    point.x = (short)LOWORD(lp); point.y = (short)HIWORD(lp);
+    which = sh_own_button_at(button, point);
+    RemovePropW(frame, L"WXR.CaptionDown"); ReleaseCapture();
+    if (which == down) PostMessageW(frame, WM_SYSCOMMAND, which == 1 ? SC_MINIMIZE : which == 3 ? SC_CLOSE : IsZoomed(frame) ? SC_RESTORE : SC_MAXIMIZE, 0);
+    return TRUE;
+  case WM_CAPTURECHANGED:
+    if (down) { RemovePropW(frame, L"WXR.CaptionDown"); RemovePropW(frame, L"WXR.CaptionHot"); sh_own_buttons_invalidate(frame); }
+    return FALSE;
+  case WM_NCPAINT:
+    return TRUE;   /* the frame has no non-client area worth painting: user32 would draw its caption over the content */
+  case WM_NCACTIVATE:
+    *result = DefWindowProcW(frame, msg, wp, -1);   /* -1: activate without repainting the caption */
+    sh_own_buttons_invalidate(frame); return TRUE;
+  case WM_SETTEXT: case WM_SETICON: {   /* user32 repaints its caption right away for these: not while the frame is marked hidden */
+    LONG_PTR style = GetWindowLongPtrW(frame, GWL_STYLE);
+    if (style & WS_VISIBLE) SetWindowLongPtrW(frame, GWL_STYLE, style & ~WS_VISIBLE);
+    *result = DefSubclassProc(frame, msg, wp, lp);
+    if (style & WS_VISIBLE) SetWindowLongPtrW(frame, GWL_STYLE, style);
+    return TRUE; }
+  }
+  return FALSE;
+}
+static BOOL sh_caption_buttons(HWND frame, RECT *buttons) {
+  typedef HRESULT (WINAPI *QueryFrame)(HWND, DWORD, void *, DWORD);
+  HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+  QueryFrame query = dwm ? (QueryFrame)GetProcAddress(dwm, "DwmGetWindowAttribute") : NULL;
+  RECT own[3];
+  if (sh_own_buttons(frame, own)) {   /* window-relative, as DWM's bounds are */
+    RECT window; POINT origin = { 0, 0 };
+    if (!GetWindowRect(frame, &window) || !ClientToScreen(frame, &origin)) return FALSE;
+    UnionRect(buttons, &own[0], &own[2]); OffsetRect(buttons, origin.x - window.left, origin.y - window.top);
+    return TRUE;
+  }
+  if (!frame || !query || FAILED(query(frame, 5, buttons, sizeof *buttons)) || IsRectEmpty(buttons)) return FALSE;
+  if (IsZoomed(frame)) {
+    int edge = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+    if (buttons->top < edge && edge < buttons->bottom) buttons->top = edge;
+  } else {
+    int drawn_bottom = buttons->top + GetSystemMetrics(SM_CYSIZE);
+    if (drawn_bottom > buttons->top && drawn_bottom < buttons->bottom) buttons->bottom = drawn_bottom;
+  }
+  return TRUE;
+}
+static int sh_caption_height(HWND window) { return (int)(32 * wa_scale(window) + 0.5f); }
+/* Maximized, the frame keeps its client area up to the window's top edge, the size frame above the screen included: Win7's
+   DwmDefWindowProc hit-tests (and so animates) the caption buttons of a maximized window only when the client area starts at
+   the top of the window; with any top inset it declines and user32's own guess at the buttons answered (no hover, wrong edges).
+   The content window, the glass and the drag strip start this far down the client area instead. */
+static int sh_frame_top(HWND window) {
+  return IsZoomed(window) ? GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER) : 0;
+}
+/* the width the buttons cover at the right of the client area, pixels: measured on the frame, else on the CoreWindow before it is
+   reparented (same style; the frame has no non-client area except, when maximized, the size frame: its WM_NCCALCSIZE) */
+static int g_sh_caption_inset;   /* last measurement */
+static double wxr_titlebar_right_inset_dip(void) {
+  HWND frame = g_hosted_wnd ? (HWND)GetPropW(g_hosted_wnd, L"WXR.CaptionHost") : NULL;
+  RECT buttons, window;
+  if (!frame) frame = g_hosted_wnd;
+  if (frame && !IsIconic(frame) && GetWindowRect(frame, &window) && sh_caption_buttons(frame, &buttons)) {
+    int edge = IsZoomed(frame) ? GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER) : 0;
+    int inset = (window.right - window.left) - edge - buttons.left;
+    if (inset > 0) g_sh_caption_inset = inset;
+  }
+  return g_sh_caption_inset / wa_scale(NULL);
+}
 static HRESULT WINAPI wa_tb_height(void *i, double *v) { (void)i; if (v) *v = 32.0; return S_OK; }
 static HRESULT WINAPI wa_tb_zero(void *i, double *v) { (void)i; if (v) *v = 0.0; return S_OK; }
+static HRESULT WINAPI wa_tb_right_inset(void *i, double *v) { (void)i; if (v) *v = wxr_titlebar_right_inset_dip(); return S_OK; }
 static HRESULT WINAPI wa_tb_visible(void *i, unsigned char *v) { (void)i; if (v) *v = 1; return S_OK; }
-static HRESULT WINAPI wa_get_titlebar(void *i, void **o) { (void)i; wa_vt_init(); *o = &wa_tb_obj; slog("[shell] window adapter: TitleBarClientAdapter handed out (height 32, visible, no overlay)"); return S_OK; }static const void *wa_window_vt[58];
+static HRESULT WINAPI wa_get_titlebar(void *i, void **o) { (void)i; wa_vt_init(); *o = &wa_tb_obj; slog("[shell] window adapter: TitleBarClientAdapter handed out (height 32, visible, right inset = caption buttons)"); return S_OK; }static const void *wa_window_vt[58];
 /* IApplicationViewClientAdapter */
 static int g_sh_placed; static void sh_place_default(HWND h, float minw, float minh);
 static void wa_apply_launch_size(WinAdapter *a) { float s; RECT rc; DWORD st, ex; if (!a->hwnd || a->launch.w < 100 || a->launch.h < 100 || g_sh_placed) return; s = wa_scale(a->hwnd); g_sh_placed = 1;   /* a remembered placement wins over the app's PreferredLaunchViewSize */
@@ -604,7 +782,7 @@ static void wa_vt_init(void) {
   wa_window_vt[32] = wa_ok; wa_window_vt[33] = wa_ok; wa_window_vt[34] = wa_r_34; /* 35..38 notifications: S_OK */ wa_window_vt[39] = wa_r_39;
   for (k = 40; k < 58; k += 2) { wa_window_vt[k] = wa_event_add; wa_window_vt[k + 1] = wa_event_remove; }
   for (k = 3; k < 64; k++) wa_tb_vt[k] = wa_ok; wa_tb_vt[0] = wa_sn_qi; wa_tb_vt[1] = wa_sn_ref; wa_tb_vt[2] = wa_sn_ref;
-  wa_tb_vt[25] = wa_tb_height; wa_tb_vt[34] = wa_tb_visible; wa_tb_vt[37] = wa_tb_zero; wa_tb_vt[38] = wa_tb_zero;
+  wa_tb_vt[25] = wa_tb_height; wa_tb_vt[34] = wa_tb_visible; wa_tb_vt[37] = wa_tb_zero; wa_tb_vt[38] = wa_tb_right_inset;
   wa_tb_vt[21] = wa_tb_get_extend; wa_tb_vt[22] = wa_tb_put_extend;
   for (k = 3; k < 24; k++) wa_holo_vt[k] = wa_ho_any; wa_holo_vt[0] = wa_sn_qi; wa_holo_vt[1] = wa_sn_ref; wa_holo_vt[2] = wa_sn_ref;
   { static const void *const d[24] = { wa_sn_qi, wa_sn_ref, wa_sn_ref, wa_zero_i32, wa_d_put, wa_d_orient, wa_d_orient, wa_d_scale, wa_d_scale, wa_d_9, wa_event_add, wa_event_remove,
@@ -713,28 +891,34 @@ static BOOL CALLBACK sh_notify_accent_window(HWND window, LPARAM process) {
 }
 static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref);
 static void sh_fit_caption_content(HWND window, HWND content) {
-  typedef HRESULT (WINAPI *QueryFrame)(HWND,DWORD,void *,DWORD);
-  HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
-  QueryFrame query = dwm ? (QueryFrame)GetProcAddress(dwm,"DwmGetWindowAttribute") : NULL;
   RECT client, frame, buttons;
   RECT current;
   POINT origin = {0,0};
   POINT parent_origin = {0,0};
+  int top = sh_frame_top(window);
   if (!GetClientRect(window,&client)) return;
   if (!GetClientRect(content,&current)) return;
+  if (client.bottom < top) client.bottom = top;
   ClientToScreen(content,&origin);
+  parent_origin.y = top;
   ClientToScreen(window,&parent_origin);
-  if (current.right != client.right || current.bottom != client.bottom ||
+  if (current.right != client.right || current.bottom != client.bottom - top ||
       origin.x != parent_origin.x || origin.y != parent_origin.y)
-    SetWindowPos(content,NULL,0,0,client.right,client.bottom,SWP_NOZORDER|SWP_NOACTIVATE);
+    SetWindowPos(content,NULL,0,top,client.right,client.bottom - top,SWP_NOZORDER|SWP_NOACTIVATE);
   origin.x = origin.y = 0;
-  if (query && SUCCEEDED(query(window,5,&buttons,sizeof buttons)) &&
+  if (sh_caption_buttons(window,&buttons) &&
       GetWindowRect(window,&frame) && ClientToScreen(content,&origin)) {
-    HRGN region = CreateRectRgn(0,0,client.right,client.bottom);
+    HRGN region = CreateRectRgn(0,0,client.right,client.bottom - top);
     HRGN excluded;
     HRGN previous = CreateRectRgn(0,0,0,0);
     OffsetRect(&buttons,frame.left-origin.x,frame.top-origin.y);
     excluded = CreateRectRgn(buttons.left,buttons.top,buttons.right,buttons.bottom);
+    { RECT own[3]; int i;   /* own buttons: a hole each, so the gap before Close shows the app */
+      if (excluded && sh_own_buttons(window,own)) {
+        SetRectRgn(excluded,0,0,0,0);
+        for (i = 0; i < 3; i++) { HRGN one = CreateRectRgn(own[i].left,own[i].top - top,own[i].right,own[i].bottom - top);
+          if (one) { CombineRgn(excluded,excluded,one,RGN_OR); DeleteObject(one); } }
+      } }
     if (region && excluded && CombineRgn(region,region,excluded,RGN_DIFF) != ERROR) {
       BOOL unchanged = previous && GetWindowRgn(content,previous) != ERROR && EqualRgn(previous,region);
       if (!unchanged && SetWindowRgn(content,region,TRUE)) {
@@ -758,7 +942,7 @@ static LRESULT CALLBACK sh_caption_host_proc(HWND window, UINT message, WPARAM p
   if (message == WM_PAINT) {
     PAINTSTRUCT paint;
     HDC dc = BeginPaint(window,&paint);
-    if (dc) FillRect(dc,&paint.rcPaint,(HBRUSH)GetStockObject(BLACK_BRUSH));
+    if (dc) { FillRect(dc,&paint.rcPaint,(HBRUSH)GetStockObject(BLACK_BRUSH)); sh_paint_own_buttons(window,dc); }
     EndPaint(window,&paint);
     return 0;
   }
@@ -809,10 +993,11 @@ static void sh_refresh_caption(HWND window) {
   HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
   ExtendFrame extend = dwm ? (ExtendFrame)GetProcAddress(dwm,"DwmExtendFrameIntoClientArea") : NULL;
   SetFrameAttribute attribute = dwm ? (SetFrameAttribute)GetProcAddress(dwm,"DwmSetWindowAttribute") : NULL;
-  RECT glass = {0,0,(LONG)(32 * wa_scale(window)),0};
+  RECT glass = {0,0,0,0};   /* MARGINS: left, right, top, bottom */
   int native_rendering = 2;
   if (attribute) attribute(window,2,&native_rendering,sizeof native_rendering);
   SetWindowPos(window,NULL,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
+  glass.right = sh_frame_top(window) + sh_caption_height(window);
   if (extend) extend(window,&glass);
   { HWND content = (HWND)GetPropW(window,L"WXR.CoreWindow");
     if (content) sh_fit_caption_content(window,content);
@@ -870,18 +1055,23 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
     if (msg == WM_SIZE && wp != SIZE_MINIMIZED) PostMessageW(h,WM_APP + 0x275,0,0);
     if (msg == WM_THEMECHANGED || msg == WM_DWMCOMPOSITIONCHANGED || msg == WM_ACTIVATE)
       PostMessageW(h,WM_APP + 0x274,0,0);
+    /* a theme change that turns DWM back on is still settling when these arrive: a maximized frame's glass did not take and its
+       caption buttons stayed black until the next refresh. Once more when it has settled. */
+    if (msg == WM_THEMECHANGED || msg == WM_DWMCOMPOSITIONCHANGED) SetTimer(h,0x5752,1000,NULL);
+    if (msg == WM_TIMER && wp == 0x5752) { KillTimer(h,0x5752); sh_refresh_caption(h); return 0; }
     if (msg == WM_NCCALCSIZE && wp) {
       RECT *bounds = (RECT *)lp;
       if (IsZoomed(h)) {
         int horizontal = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
         int vertical = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-        InflateRect(bounds,-horizontal,-vertical);
+        bounds->left += horizontal; bounds->right -= horizontal; bounds->bottom -= vertical;   /* not the top: sh_frame_top */
       }
       return 0;
     }
     typedef BOOL (WINAPI *DwmProc)(HWND,UINT,WPARAM,LPARAM,LRESULT *);
     static DwmProc dwm;
     LRESULT native_result = 0;
+    if (sh_own_button_msg(h,msg,wp,lp,&native_result)) return native_result;
     if (!dwm) dwm = (DwmProc)GetProcAddress(GetModuleHandleW(L"dwmapi.dll"), "DwmDefWindowProc");
     if (dwm && dwm(h,msg,wp,lp,&native_result)) return native_result;
     switch (msg) {
@@ -915,10 +1105,12 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
         }
       }
       hit = DefWindowProcW(h,msg,wp,lp);
+      if ((hit == HTMINBUTTON || hit == HTMAXBUTTON || hit == HTCLOSE || hit == HTHELP) && !sh_composited()) hit = HTCAPTION;   /* user32's guess at buttons it no longer draws */
       if (hit == HTCLIENT || hit == HTCAPTION) {
         POINT point = {(short)LOWORD(lp),(short)HIWORD(lp)};
         ScreenToClient(h,&point);
-        if (point.y >= 0 && point.y < (int)(32 * wa_scale(h))) return point.x < (int)(48 * wa_scale(h)) ? HTCLIENT : HTCAPTION;
+        point.y -= sh_frame_top(h);
+        if (point.y >= 0 && point.y < sh_caption_height(h)) return point.x < (int)(48 * wa_scale(h)) ? HTCLIENT : HTCAPTION;
       }
       return hit;
     }

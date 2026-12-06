@@ -28,12 +28,14 @@ static DSurf *ds_of(CObj *o)
 }
 
 volatile LONG g_dc_lifted_drawn;   /* a client-device (WinUI 3 lifted compositor) surface has been drawn: dcomp_render.c's tree dump trigger */
+static void a8_pair(DSurf *s, int on);
+static volatile LONG g_a8_d2d;   /* 0 unknown, 1 Direct2D converts A8, -1 it cannot */
 static void ds_free_gpu(DSurf *s)
 {
     if (s->dc) { ID2D1DeviceContext_SetTarget(s->dc, NULL); UREL(s->dc); s->dc = NULL; }
     if (s->bmp) { UREL(s->bmp); s->bmp = NULL; }
     if (s->tex) { ID3D11Texture2D_Release(s->tex); s->tex = NULL; }
-    if (s->a8) { ID3D11Texture2D_Release(s->a8); s->a8 = NULL; }
+    if (s->a8) { a8_pair(s, 0); ID3D11Texture2D_Release(s->a8); s->a8 = NULL; }
     if (s->ctex) { ID3D11Texture2D_Release(s->ctex); s->ctex = NULL; }
 }
 /* A8 (alpha-only) surfaces are backed by BGRA textures: XAML renders text into A8 masks, and D2D drawing into an A8 target crashed the
@@ -89,8 +91,17 @@ CObj *dc_surface_from_unknown(IUnknown *u)
     return (o && o->cls >= 0 && comp_is_a(o->cls, CLS_CompositionDrawingSurface)) ? o : NULL;
 }
 
+/* a8 <-> BGRA pair in wxrsys (WxrDx_PairA8): where Direct2D refuses A8 bitmaps (VBoxSVGA, feature level 9: WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT,
+   XAML's rounded-corner masks stayed empty) wxrsys writes each upload into the A8 texture to the BGRA one too, from the uploaded bytes.
+   Reading the A8 texture back instead crashed VirtualBox's driver and hung NVIDIA's. Pairs are made until Direct2D has converted one. */
+static void a8_pair(DSurf *s, int on)
+{
+    static void (WINAPI *pair)(void *, void *); static LONG looked;
+    if (!InterlockedExchange(&looked, 1)) pair = (void (WINAPI *)(void *, void *))GetProcAddress(GetModuleHandleW(L"wxrsys.dll"), "WxrDx_PairA8");
+    if (pair && s->a8) pair(s->a8, on ? s->tex : NULL);
+}
 /* the update rect of the A8 mirror -> the BGRA texture, on the GPU: the A8 texture as an opacity mask painting white into the BGRA target
-   (premultiplied white = alpha in every channel). A CPU readback (Map of a staging copy) deadlocked in the NVIDIA driver. */
+   (premultiplied white = alpha in every channel). */
 static void a8_to_bgra(DSurf *s)
 {
     IDXGISurface *ds = NULL; ID2D1Bitmap1 *ab = NULL; ID2D1SolidColorBrush *wb = NULL; D2D1_BITMAP_PROPERTIES1 bp; D2D1_COLOR_F white = { 1, 1, 1, 1 }, none = { 0, 0, 0, 0 };
@@ -98,7 +109,9 @@ static void a8_to_bgra(DSurf *s)
     if (!s->dc || !s->bmp || FAILED(ID3D11Texture2D_QueryInterface(s->a8, &IID_IDXGISurface, (void **)&ds))) return;
     memset(&bp, 0, sizeof bp); bp.pixelFormat.format = DXGI_FORMAT_A8_UNORM; bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED; bp.dpiX = 96; bp.dpiY = 96;
     hr = ID2D1DeviceContext_CreateBitmapFromDxgiSurface(s->dc, ds, &bp, &ab); IDXGISurface_Release(ds);
-    if (FAILED(hr)) { static LONG n; if (InterlockedIncrement(&n) <= 3) comp_log("surface A8 mirror: bitmap 0x%08lX\n", (unsigned long)hr); return; }
+    if (FAILED(hr)) { static LONG n; if (InterlockedIncrement(&n) <= 3) comp_log("surface A8 mirror: bitmap 0x%08lX: uploads mirrored by wxrsys instead\n", (unsigned long)hr); g_a8_d2d = -1; return; }
+    if (!g_a8_d2d) g_a8_d2d = 1;
+    if (g_a8_d2d > 0) a8_pair(s, 0);   /* Direct2D converts it: no pair needed */
     r.left = (float)s->upd.left; r.top = (float)s->upd.top; r.right = (float)s->upd.right; r.bottom = (float)s->upd.bottom;
     ID2D1DeviceContext_SetTarget(s->dc, (void *)s->bmp); DCB_BeginDraw(s->dc); DCB_SetTransform(s->dc, &id);
     DCB_PushAxisAlignedClip(s->dc, &r, D2D1_ANTIALIAS_MODE_ALIASED); DCB_Clear(s->dc, &none);
@@ -138,7 +151,8 @@ static HRESULT surf_begin(DSurf *s, const RECT *upd, REFIID iid, void **obj, POI
     if (IsEqualGUID(iid, &IID_IDXGISurface) || IsEqualGUID(iid, &IID_IDXGISurface1) || IsEqualGUID(iid, &IID_ID3D11Texture2D) || IsEqualGUID(iid, &IID_ID3D11Resource)) { ID3D11Texture2D *tx = s->tex;
         if (ds_texfmt(s) != s->fmt && s->fmt == DXGI_FORMAT_A8_UNORM) {   /* A8 backed by BGRA: XAML writes alpha bytes, so it gets a real A8 texture (kept: it mirrors the content) */
             if (!s->a8) { D3D11_TEXTURE2D_DESC td; DcDev *d = dc_dev(); ID3D11Texture2D_GetDesc(s->tex, &td); td.Format = DXGI_FORMAT_A8_UNORM; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;   /* no A8 render targets: this driver mishandles them */
-                if (!d || FAILED(hr = ID3D11Device_CreateTexture2D(d->d3d, &td, NULL, &s->a8))) { comp_log("surface A8 mirror failed 0x%08lX\n", (unsigned long)hr); return E_FAIL; } }
+                if (!d || FAILED(hr = ID3D11Device_CreateTexture2D(d->d3d, &td, NULL, &s->a8))) { comp_log("surface A8 mirror failed 0x%08lX\n", (unsigned long)hr); return E_FAIL; }
+                if (g_a8_d2d <= 0) a8_pair(s, 1); }
             tx = s->a8; }
         else if (s->cdev) {   /* client device (WinUI 3 dwmcorei): the same texture opened on its device */
             if (!s->ctex) { IDXGIResource *r = NULL; HANDLE sh = NULL;

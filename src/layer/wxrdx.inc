@@ -232,6 +232,40 @@ static void WINAPI cv_hook(void *ctx, void *view, const float *col, const RECT *
    dwmcorei, uploads texture rows with NO_OVERWRITE). The flags are hints: dropped, and the update goes through the D3D 11.0 call (slot 48). */
 static void WINAPI upd1_hook(void *ctx, void *dst, UINT sub, const void *box, const void *src, UINT rp, UINT dp, UINT flags) {
   (void)flags; VCALL(ctx, 48, void (WINAPI *)(void *, void *, UINT, const void *, const void *, UINT, UINT))(ctx, dst, sub, box, src, rp, dp); }
+/* A8 masks with a BGRA twin (dcomp: XAML writes its rounded-corner masks into an A8 texture, dcomp composes the BGRA one). dcomp converts
+   them with Direct2D; where Direct2D refuses A8 bitmaps (VirtualBox's VBoxSVGA, feature level 9) it pairs the two here and each upload
+   into the A8 texture is written to the twin as premultiplied white, from the uploaded bytes. Reading the A8 texture back instead crashed
+   VBoxSVGA and hung NVIDIA's driver. No references are held: dcomp unpairs before it releases either texture. */
+static struct { void *a8, *bgra; } g_a8p[512]; static SRWLOCK g_a8p_lock = SRWLOCK_INIT; static volatile LONG g_a8p_n;
+__declspec(dllexport) void WINAPI WxrDx_PairA8(void *a8, void *bgra) {   /* bgra NULL: unpair */
+  int i; if (!a8) return; AcquireSRWLockExclusive(&g_a8p_lock);
+  for (i = 0; i < 512 && g_a8p[i].a8 != a8; i++) ;
+  if (i < 512) { if (!bgra) { g_a8p[i].a8 = g_a8p[i].bgra = NULL; InterlockedDecrement(&g_a8p_n); } else g_a8p[i].bgra = bgra; }
+  else if (bgra) { for (i = 0; i < 512 && g_a8p[i].a8; i++) ; if (i < 512) { g_a8p[i].a8 = a8; g_a8p[i].bgra = bgra; InterlockedIncrement(&g_a8p_n); } }
+  ReleaseSRWLockExclusive(&g_a8p_lock); }
+static void *dx_a8_twin(void *a8) {   /* the twin, AddRef'd, or NULL */
+  void *t = NULL; int i; if (!g_a8p_n || !a8) return NULL; AcquireSRWLockShared(&g_a8p_lock);
+  for (i = 0; i < 512; i++) if (g_a8p[i].a8 == a8) { t = g_a8p[i].bgra; VCALL(t, 1, ULONG (WINAPI *)(void *))(t); break; }
+  ReleaseSRWLockShared(&g_a8p_lock); return t; }
+typedef void (WINAPI *PUPD_)(void *, void *, UINT, const UINT *, const void *, UINT, UINT); static PUPD_ g_upd_real;
+typedef void (WINAPI *PCSR_)(void *, void *, UINT, UINT, UINT, UINT, void *, UINT, const UINT *); static PCSR_ g_csr_real;
+static void WINAPI upd_hook(void *ctx, void *dst, UINT sub, const UINT *box, const void *src, UINT rp, UINT dp) {
+  void *tw; g_upd_real(ctx, dst, sub, box, src, rp, dp);
+  if (!sub && src && (tw = dx_a8_twin(dst))) { TexDesc_ td; UINT b[6], x, y, w, h; BYTE *px; void *tex = NULL;
+    if (box) memcpy(b, box, sizeof b); else if (SUCCEEDED(VCALL(dst, 0, PQI_)(dst, &IID_D3D11Tex2D_, &tex)) && tex) { VCALL(tex, 10, void (WINAPI *)(void *, TexDesc_ *))(tex, &td); dx_release_real(tex); b[0] = b[1] = b[2] = 0; b[3] = td.w; b[4] = td.h; b[5] = 1; }
+    else b[3] = 0;
+    w = b[3] > b[0] ? b[3] - b[0] : 0; h = b[4] > b[1] ? b[4] - b[1] : 0;
+    if (w && h && (px = (BYTE *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)w * h * 4))) {
+      for (y = 0; y < h; y++) { const BYTE *a = (const BYTE *)src + (SIZE_T)y * rp; BYTE *o = px + (SIZE_T)y * w * 4; for (x = 0; x < w; x++) memset(o + x * 4, a[x], 4); }
+      g_upd_real(ctx, tw, 0, b, px, w * 4, 0); HeapFree(GetProcessHeap(), 0, px);
+      { static LONG nl; if (InterlockedIncrement(&nl) <= 3) slog("[dx] A8 mask upload %ux%u written to its BGRA twin", w, h); } }
+    VCALL(tw, 2, ULONG (WINAPI *)(void *))(tw); } }
+static void WINAPI csr_hook(void *ctx, void *dst, UINT ds, UINT x, UINT y, UINT z, void *src, UINT ss, const UINT *box) {
+  void *tw; g_csr_real(ctx, dst, ds, x, y, z, src, ss, box);
+  if ((tw = dx_a8_twin(dst))) { static LONG nl; if (InterlockedIncrement(&nl) <= 3) slog("[dx] A8 mask written by CopySubresourceRegion: not mirrored to its BGRA twin"); VCALL(tw, 2, ULONG (WINAPI *)(void *))(tw); } }
+static void dx_hook_vt_slot(void **vt, int k, void *hook, void **real) {   /* this vtable variant's slot k -> hook, if it holds the same function as the first one seen */
+  DWORD old; if (vt[k] == hook) return; if (!*real) *real = vt[k];
+  if (vt[k] == *real && VirtualProtect(&vt[k], sizeof(void *), PAGE_READWRITE, &old)) { vt[k] = hook; VirtualProtect(&vt[k], sizeof(void *), old, &old); } }
 /* replaces a d3d11 implementation function with a jump to hook (every per-object vtable variant points at the same function) */
 static void dx_patch_impl(BYTE *fn, void *hook, const char *what) {
   static void *done[16]; static LONG nd; static CRITICAL_SECTION cs; static LONG init; int i; DWORD old; BYTE jmp[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
@@ -247,7 +281,9 @@ static void dx_patch_impl(BYTE *fn, void *hook, const char *what) {
 static void dx_hook_clearview_ctx(void *ctx) {
   void **vt; if (!ctx) return; vt = *(void ***)ctx;
   dx_patch_impl((BYTE *)vt[132], (void *)cv_hook, "ClearView (rectangles emulated on every context)");
-  if (vt[116] != vt[48]) dx_patch_impl((BYTE *)vt[116], (void *)upd1_hook, "UpdateSubresource1 (copy flags dropped)"); }
+  if (vt[116] != vt[48] && vt[116] != (void *)g_upd_real) dx_patch_impl((BYTE *)vt[116], (void *)upd1_hook, "UpdateSubresource1 (copy flags dropped)");
+  dx_hook_vt_slot(vt, 48, (void *)upd_hook, (void **)&g_upd_real); dx_hook_vt_slot(vt, 46, (void *)csr_hook, (void **)&g_csr_real);
+  { static void *upd1_first; dx_hook_vt_slot(vt, 116, (void *)upd1_hook, &upd1_first); } }   /* UpdateSubresource1 -> slot 48 too, when it shares slot 48's function */
 /* a context state's vtable variant: swap the new state in briefly, patch its ClearView, swap back */
 static void dx_hook_clearview_state(void *dev, void *state) {
   void *ctx = NULL, *prev = NULL; if (!dev || !state) return;  VCALL(dev, 40, void (WINAPI *)(void *, void **))(dev, &ctx); if (!ctx) return;   /* ID3D11Device::GetImmediateContext (real) */

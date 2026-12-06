@@ -53,6 +53,26 @@ static void slog(const char *fmt, ...) {
     f = fopen(path, "a"); if (f) { fprintf(f, "[%lu/%lu] %lu.%03lu %s\n", GetCurrentProcessId(), GetCurrentThreadId(), t / 1000, t % 1000, b); fclose(f); } }
   SetLastError(le);
 }
+/* <layer dir>\wxrcrash.log: what ended an app (fail-fast), written by every build including retail, so a user's report can carry
+   the cause. One line per event; the file starts over past 256 KB. Never on a hot path. */
+static char g_crashpath[MAX_PATH];
+static void crash_note(const char *what, HRESULT hr, int skip) {
+  char b[1800], exe[MAX_PATH] = "?", *e; void *bt[24]; USHORT n, i; int k; SYSTEMTIME st; FILE *f; DWORD le = GetLastError(); WIN32_FILE_ATTRIBUTE_DATA fa;
+  if (!g_crashpath[0]) return;
+  GetModuleFileNameA(NULL, exe, MAX_PATH); e = strrchr(exe, '\\'); GetLocalTime(&st);
+  k = _snprintf(b, 300, "%04u-%02u-%02u %02u:%02u:%02u %s (pid %lu): %s 0x%08lX, stack:", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+                e ? e + 1 : exe, GetCurrentProcessId(), what, (unsigned long)hr); if (k < 0) k = 0;
+  n = RtlCaptureStackBackTrace((ULONG)skip + 1, 24, bt, NULL);
+  for (i = 0; i < n && k < 1700; i++) { HMODULE m = NULL; char p[MAX_PATH]; const char *s; int w;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)bt[i], &m) && m && GetModuleFileNameA(m, p, MAX_PATH)) {
+      s = strrchr(p, '\\'); w = _snprintf(b + k, 1790 - k, " %s+0x%llx", s ? s + 1 : p, (unsigned long long)((BYTE *)bt[i] - (BYTE *)m)); }
+    else w = _snprintf(b + k, 1790 - k, " %p", bt[i]);
+    if (w < 0) break; k += w; }
+  b[k < 1790 ? k : 1790] = 0;
+  f = fopen(g_crashpath, GetFileAttributesExA(g_crashpath, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 256 * 1024 ? "w" : "a");
+  if (f) { fprintf(f, "%s\n", b); fclose(f); }
+  SetLastError(le);
+}
 __declspec(dllexport) void WINAPI WxrLog(const char *s) { if (s) slog("%s", s); }   /* wxrstub's rt_log writes here too */
 #define STUB_LOG(n) slog("[stub] %s called", n)
 /* the first n times only: for calls that come many times a second (wxrsys.log is not bounded) */
@@ -125,6 +145,7 @@ __declspec(dllexport) BOOL WINAPI NtUserDestroyActivationObject(void *h) { (void
 __declspec(dllexport) void *WINAPI GetManagedRuntimeService(const GUID *id, void *arg) { (void)id; (void)arg; RaiseException(0x505, 0, 0, NULL); return NULL; }
 BOOL WINAPI DllMain(HINSTANCE h, DWORD r, LPVOID x) { (void)x; if (r == DLL_PROCESS_ATTACH) { char *s; g_self = h;
     if (GetModuleFileNameA(h, g_logpath, MAX_PATH - 12) && (s = strrchr(g_logpath, '\\'))) strcpy(s, "\\wxrsys.log"); else g_logpath[0] = 0;
+    if (g_logpath[0]) { lstrcpynA(g_crashpath, g_logpath, MAX_PATH); strcpy(strrchr(g_crashpath, '\\'), "\\wxrcrash.log"); }
     wxr_start(h); } return TRUE; }
 
 

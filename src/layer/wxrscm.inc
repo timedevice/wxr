@@ -44,5 +44,6 @@ __declspec(dllexport) VOID WINAPI RaiseFailFastException(PEXCEPTION_RECORD r, PC
   slog("[failfast] code=0x%08lX flags=0x%lx params=%llx,%llx,%llx,%llx", r ? r->ExceptionCode : 0, flags, r && r->NumberParameters > 0 ? (unsigned long long)r->ExceptionInformation[0] : 0ull,
        r && r->NumberParameters > 1 ? (unsigned long long)r->ExceptionInformation[1] : 0ull, r && r->NumberParameters > 2 ? (unsigned long long)r->ExceptionInformation[2] : 0ull, r && r->NumberParameters > 3 ? (unsigned long long)r->ExceptionInformation[3] : 0ull);
   log_frames("failfast", 0);
+  if (!g_failfast_noted) crash_note("fail-fast (RaiseFailFastException), code", r ? (HRESULT)r->ExceptionCode : 0, 0);
   if (f) f(r, c, flags); TerminateProcess(GetCurrentProcess(), 0xC0000409);
 }

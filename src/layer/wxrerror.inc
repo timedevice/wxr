@@ -41,7 +41,7 @@ __declspec(dllexport) BOOL WINAPI RoOriginateLanguageException(HRESULT hr, void 
 { typedef BOOL (WINAPI *F)(HRESULT, void *, IUnknown *); static F f; UINT32 n = 0; const WCHAR *s = msg && hs_init() ? p_raw(msg, &n) : NULL;
   err_log("RoOriginateLanguageException", hr, s, n, __builtin_return_address(0));
   { HMODULE cm = NULL; WCHAR cp[MAX_PATH] = L""; if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)__builtin_return_address(0), &cm)
-      && GetModuleFileNameW(cm, cp, MAX_PATH) && wcsstr(cp, L"\\WindowsApps\\") && !wcsstr(cp, L"Microsoft.UI.Xaml")) { static LONG k; if (InterlockedIncrement(&k) <= 20) { log_callers("language exception");
+      && GetModuleFileNameW(cm, cp, MAX_PATH) && wcsstr(cp, L"\\WindowsApps\\") && !wcsstr(cp, L"Microsoft.UI.Xaml")) { static LONG k; if (InterlockedIncrement(&k) <= 20) { slog("[err] app language exception 0x%08lX: %.*ls", (unsigned long)hr, (int)(n > 300 ? 300 : n), s ? s : L""); log_callers("language exception");
         /* .NET Native's exception object gives the stack where it was THROWN (ILanguageExceptionStackBackTrace); the stack above is often
            only the async continuation that reports it */
         static const GUID IID_ILangBT = { 0xCBE53FB5, 0xF967, 0x4258, { 0x8D, 0x34, 0x42, 0xF5, 0xE2, 0x58, 0x33, 0xDE } }; IUnknown *bt = NULL;
