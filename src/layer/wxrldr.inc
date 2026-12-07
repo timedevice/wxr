@@ -739,11 +739,27 @@ static void wxr_fix_customdevice(WxrMod_ *r) {
     c += wxr_iat_swap(r, (void *)GetProcAddress(m, "CancelIoEx"), (void *)wxr_cd_cancel); }
   b = wxr_iat_swap(r, (void *)CreateFileW, (void *)wxr_cd_open);   /* the layer's (forced) CreateFileW */
   slog("[ldr] Windows.Devices.Custom: device I/O logged (%d/%d/%d import(s))", a, b, c); }
+/* CoreMessaging 19041 (UserAdapter): work at its lowest priority ("after input and paint") is scheduled with SetTimer(adapter, 1, 0)
+   (helper at RVA 0x137C4: hwnd, elapse). Win7 delivers that WM_TIMER at the next timer tick, 10..16 ms later, and XAML hands its deferred
+   messages to CoreMessaging one per such round: the few hundred IsEnabledChanged of a page of buttons (Calculator's mode switch) took
+   4..5 s, a key press's chain of work up to a second or two. A zero-elapse request is noted for the thread here; the pump
+   (CoMsgWaitInProcessEvents) posts that WM_TIMER itself as soon as no input, posted message or paint is queued. The real timer stays as
+   the fallback (the handler's own SetTimer(.., 0x7FFFFFFF) replaces it once the posted one has run). */
+WXR_THREAD_VAR(HWND, t_cmzero)
+#define t_cmzero (*t_cmzero_ptr())
+typedef UINT_PTR (*PCMST_)(HWND, UINT);
+static PCMST_ g_cm_settimer;
+static UINT_PTR wxr_cm_settimer(HWND h, UINT el) { t_cmzero = el ? NULL : h; return g_cm_settimer(h, el); }
+static void wxr_fix_coremessaging(WxrMod_ *r) {
+  static const BYTE pro[] = { 0x48, 0x83, 0xEC, 0x28, 0x45, 0x33, 0xC9, 0x44, 0x8B, 0xC2, 0x41, 0x8D, 0x51, 0x01 };
+  if (r->size > 0x13800 && !g_cm_settimer) g_cm_settimer = (PCMST_)wxr_hook(r->base + 0x137C4, pro, sizeof pro, (void *)wxr_cm_settimer);
+  slog("[ldr] CoreMessaging: zero-delay dispatch timer %s", g_cm_settimer ? "run by the pump" : "not hooked (unknown build)"); }
 /* module fixups that used to be file patches or fixed-address code elsewhere */
 static void wxr_fixups(WxrMod_ *r) {
   const WCHAR *n = r->path, *p; for (p = r->path; *p; p++) if (*p == L'\\' || *p == L'/') n = p + 1;
   if (!lstrcmpiW(n, L"Windows.UI.Xaml.dll")) { wxr_fix_alphamask(r); wxr_hook_xaml_failures(r); }
   else if (!lstrcmpiW(n, L"twinapi.appcore.dll")) wxr_fix_titlebar(r);
+  else if (!lstrcmpiW(n, L"CoreMessaging.dll") || !lstrcmpiW(n, L"CoreMessagingXP.dll")) wxr_fix_coremessaging(r);
   else if (!lstrcmpiW(n, L"Microsoft.UI.Input.dll")) wxr_fix_winui_input(r);
   else if (!lstrcmpiW(n, L"propsys.dll")) wxr_fix_propsys(r);
   else if (!lstrcmpiW(n, L"StructuredQuery.dll")) wxr_fix_structuredquery(r);

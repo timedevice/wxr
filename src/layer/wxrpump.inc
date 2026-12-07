@@ -36,6 +36,8 @@ __declspec(dllexport) DWORD WINAPI CoMsgWaitInProcessEvents(void *ctx, DWORD n, 
     wxr_listener_poll();
     cm_poll();   /* CoreMessaging port packets -> 0x60/1 posted to its adapter window, seen below as input */
     { DWORD qs = qs_peek(mask); static volatile LONG nret; if (((flags & 4) ? (DWORD)(qs | (qs >> 16)) : (DWORD)HIWORD(qs)) & mask) { if (InterlockedIncrement(&nret) <= 30) slog("[pump] CoMsgWait tid %lu: input qs=%08lx -> return %lu", GetCurrentThreadId(), qs, n); return WAIT_OBJECT_0 + n; } }
+    if (t_cmzero && !(LOWORD(GetQueueStatus(QS_ALLINPUT)) & (QS_INPUT | QS_POSTMESSAGE | QS_SENDMESSAGE | QS_PAINT))) {   /* see wxr_fix_coremessaging */
+      HWND z = t_cmzero; t_cmzero = NULL; if (PostMessageW(z, WM_TIMER, 1, 0)) continue; }
     el = GetTickCount() - t0; if (ms != INFINITE && el >= ms) return WAIT_TIMEOUT;
     slice = 2; if (ms != INFINITE && ms - el < slice) slice = ms - el;
     if (n) { r = WaitForMultipleObjectsEx(n, h, FALSE, slice, TRUE); if (r != WAIT_TIMEOUT) return r; } else SleepEx(slice, TRUE);
