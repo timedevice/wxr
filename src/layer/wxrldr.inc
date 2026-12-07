@@ -563,6 +563,32 @@ static void wxr_fix_alphamask(WxrMod_ *r) {
     else if (VirtualProtect(e + 16, 1, PAGE_EXECUTE_READWRITE, &old)) { e[16] = 0x3B; VirtualProtect(e + 16, 1, old, &old); FlushInstructionCache(GetCurrentProcess(), e + 16, 1);
       slog("[ldr] XAML EndDraw: non-device-lost D2D errors no longer fail-fast"); } } }
 
+/* Windows.UI.Xaml 19041.3803: OnFailure<423> (RVA 0x26B130) is XAML's failure tracer - every failing IFC level calls it with the HRESULT,
+   so its callers are XAML's failure chain (the one HRESULT RoReportUnhandledError shows comes from the outermost level). Logged with the
+   caller (each site at most 3 times), then the original runs. Its prologue has a RIP-relative load (the stack cookie) at +9: the trampoline
+   carries it as an absolute load. */
+static void (*g_xfail_real)(HRESULT);
+static void xfail_hook(HRESULT hr) {
+  static void *site[512]; static volatile LONG seen[512]; static BYTE *base; void *ra = __builtin_return_address(0); unsigned h = (unsigned)(((ULONG_PTR)ra >> 2) ^ (unsigned)hr) & 511;
+  if (!base) GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)ra, (HMODULE *)&base);
+  if (site[h] != ra) { site[h] = ra; seen[h] = 0; }   /* a colliding site restarts the slot's count: at worst a few more lines */
+  if (InterlockedIncrement(&seen[h]) <= 3) slog("[xamlfail] 0x%08lX at Windows.UI.Xaml.dll+0x%llx", (unsigned long)hr, (unsigned long long)((BYTE *)ra - base));
+  g_xfail_real(hr); }
+static void wxr_hook_xaml_failures(WxrMod_ *r) {
+  static const BYTE pro[] = { 0x40, 0x53, 0x48, 0x81, 0xEC, 0x00, 0x05, 0x00, 0x00, 0x48, 0x8B, 0x05 };
+  BYTE *f = r->base + 0x26B130, *t; DWORD old; LONG disp;
+  if (r->size < 0x26B200 || memcmp(f, pro, sizeof pro)) { slog("[ldr] XAML failure log: unknown code, not hooked"); return; }
+  disp = *(LONG *)(f + 12);   /* mov rax, [rip+disp] ends at f+16 */
+  t = (BYTE *)VirtualAlloc(NULL, 64, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE); if (!t) return;
+  memcpy(t, pro, 9);                                                                     /* push rbx; sub rsp, 0x500 */
+  t[9] = 0x48; t[10] = 0xB8; *(BYTE **)(t + 11) = f + 16 + disp; t[19] = 0x48; t[20] = 0x8B; t[21] = 0x00;   /* mov rax, &cookie; mov rax, [rax] */
+  t[22] = 0x49; t[23] = 0xBB; *(BYTE **)(t + 24) = f + 16; t[32] = 0x41; t[33] = 0xFF; t[34] = 0xE3;         /* mov r11, f+16; jmp r11 */
+  g_xfail_real = (void (*)(HRESULT))t;
+  if (!VirtualProtect(f, 12, PAGE_EXECUTE_READWRITE, &old)) return;
+  f[0] = 0x48; f[1] = 0xB8; *(void **)(f + 2) = (void *)xfail_hook; f[10] = 0xFF; f[11] = 0xE0;   /* mov rax, hook; jmp rax */
+  VirtualProtect(f, 12, old, &old); FlushInstructionCache(GetCurrentProcess(), f, 12);
+  slog("[ldr] XAML failure log: OnFailure hooked"); }
+
 /* generic inline hook: the first n prologue bytes (n >= 12, whole instructions, nothing RIP-relative) must equal `pro`; returns the
    trampoline that runs the original, or NULL (logged by the caller) */
 static void *wxr_hook(BYTE *f, const BYTE *pro, int n, void *hook) {
@@ -716,7 +742,7 @@ static void wxr_fix_customdevice(WxrMod_ *r) {
 /* module fixups that used to be file patches or fixed-address code elsewhere */
 static void wxr_fixups(WxrMod_ *r) {
   const WCHAR *n = r->path, *p; for (p = r->path; *p; p++) if (*p == L'\\' || *p == L'/') n = p + 1;
-  if (!lstrcmpiW(n, L"Windows.UI.Xaml.dll")) wxr_fix_alphamask(r);
+  if (!lstrcmpiW(n, L"Windows.UI.Xaml.dll")) { wxr_fix_alphamask(r); wxr_hook_xaml_failures(r); }
   else if (!lstrcmpiW(n, L"twinapi.appcore.dll")) wxr_fix_titlebar(r);
   else if (!lstrcmpiW(n, L"Microsoft.UI.Input.dll")) wxr_fix_winui_input(r);
   else if (!lstrcmpiW(n, L"propsys.dll")) wxr_fix_propsys(r);

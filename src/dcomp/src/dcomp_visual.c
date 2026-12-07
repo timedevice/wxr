@@ -173,6 +173,7 @@ HRESULT STDMETHODCALLTYPE dcD_GetFrameStatistics(void *This, DCFrameStats *st)
     LARGE_INTEGER n, f; (void)This; if (!st) return E_POINTER; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f);
     st->lastFrameTime = n; st->currentCompositionRate.Numerator = 60; st->currentCompositionRate.Denominator = 1; st->currentTime = n; st->timeFrequency = f; st->nextEstimatedFrameTime.QuadPart = n.QuadPart + f.QuadPart / 60; return S_OK;
 }
+/* valid through a D3D device loss, as in DComp (the device is the compositor connection): the D3D loss reaches XAML through ID3D11Device4's removal event */
 HRESULT STDMETHODCALLTYPE dcD_CheckDeviceState(void *This, BOOL *valid) { (void)This; if (valid) *valid = TRUE; return S_OK; }
 HRESULT STDMETHODCALLTYPE dcD_EnableWhitePixelOptimization(void *This, BOOL on) { (void)This; (void)on; return S_OK; }
 HRESULT STDMETHODCALLTYPE dcD_DisableD2DStatePreservation(void *This) { (void)This; return S_OK; }

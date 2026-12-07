@@ -83,7 +83,70 @@ static BOOL CALLBACK dev_default(PINIT_ONCE io, PVOID p, PVOID *c)
             ((BOOL (STDMETHODCALLTYPE *)(void *, BOOL))(*(void ***)mt)[5])(mt, TRUE); ((IUnknown *)mt)->lpVtbl->Release((IUnknown *)mt); } }
     ID3D11Device_QueryInterface(d3d, &IID_IDXGIDevice, (void **)&dx); if (dx) { dev_from_dxgi(dx, d3d); IDXGIDevice_Release(dx); } ID3D11Device_Release(d3d); return TRUE;
 }
-DcDev *dc_dev(void) { InitOnceExecuteOnce(&g_dev_once, dev_default, NULL, NULL); return g_dev.d2d ? &g_dev : NULL; }
+/* After a device loss (driver reset or update, adapter disabled, VirtualBox's VBoxSVGA dropping it) XAML makes a new D3D11 device and
+   hands the compositor its new ID2D1Device. The primary device then moves to a new snapshot: XAML's new D3D11 device (the recent device
+   that pairs with that ID2D1Device; any other healthy device may be d2d1's WARP device) with a D2D device of the SAME factory - geometries made earlier
+   stay usable (a new factory: D2DERR_WRONG_FACTORY at EndDraw). Surfaces and targets rebuild themselves on it (gen). Retired snapshots
+   are kept: another thread may still hold one, and device losses are rare. */
+static DcDev *volatile g_cur; static SRWLOCK g_recover_lock = SRWLOCK_INIT;
+DcDev *dc_dev(void) { DcDev *c; InitOnceExecuteOnce(&g_dev_once, dev_default, NULL, NULL); c = g_cur; return c ? c : g_dev.d2d ? &g_dev : NULL; }
+static BOOL dev_pairs(ID3D11Device *d3d, ID2D1Device *d2d)   /* is d2d made on d3d: a bitmap of its texture is accepted */
+{
+    D3D11_TEXTURE2D_DESC td; ID3D11Texture2D *tex = NULL; IDXGISurface *ds = NULL; ID2D1DeviceContext *dc = NULL; ID2D1Bitmap1 *bmp = NULL; D2D1_BITMAP_PROPERTIES1 bp; HRESULT hr;
+    memset(&td, 0, sizeof td); td.Width = td.Height = 1; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1; td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    memset(&bp, 0, sizeof bp); bp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM; bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED; bp.dpiX = bp.dpiY = 96;
+    hr = ID3D11Device_CreateTexture2D(d3d, &td, NULL, &tex);
+    if (SUCCEEDED(hr)) hr = ID3D11Texture2D_QueryInterface(tex, &IID_IDXGISurface, (void **)&ds);
+    if (SUCCEEDED(hr)) hr = ID2D1Device_CreateDeviceContext(d2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc);
+    if (SUCCEEDED(hr)) hr = ID2D1DeviceContext_CreateBitmapFromDxgiSurface(dc, ds, &bp, &bmp);
+    if (bmp) UREL(bmp); if (dc) UREL(dc); if (ds) IDXGISurface_Release(ds); if (tex) ID3D11Texture2D_Release(tex);
+    return SUCCEEDED(hr);
+}
+/* the current device is removed and XAML has not handed over a new one yet */
+BOOL dc_dev_lost(void)   /* the real reason: wxrsys answers S_OK to everyone else until the GPU is back (WxrDx_RealRemovedReason) */
+{
+    typedef HRESULT (WINAPI *PRR)(void *); static PRR rr; static LONG looked; DcDev *c = dc_dev();
+    if (!c || !c->d3d) return FALSE;
+    if (!InterlockedExchange(&looked, 1)) rr = (PRR)GetProcAddress(GetModuleHandleW(L"wxrsys.dll"), "WxrDx_RealRemovedReason");
+    return (rr ? rr(c->d3d) : ID3D11Device_GetDeviceRemovedReason(c->d3d)) != S_OK;
+}
+/* ... and a hardware device can be made again (wxrsys WxrDx_GpuReady): only then is the loss reported to XAML (BeginDraw). Before that its
+   recovery fails (Win7 lists no adapter while the GPU is disabled) and XAML stops rendering for good, so drawing on the dead device
+   meanwhile "succeeds" (nothing reaches the screen) */
+BOOL dc_dev_loss_reportable(void)
+{
+    typedef BOOL (WINAPI *PGR)(void); static PGR gr; static LONG looked;
+    if (!dc_dev_lost()) return FALSE;
+    if (!InterlockedExchange(&looked, 1)) gr = (PGR)GetProcAddress(GetModuleHandleW(L"wxrsys.dll"), "WxrDx_GpuReady");
+    return !gr || gr();
+}
+BOOL dc_dev_recover(IUnknown *d2d_hint)
+{
+    typedef HRESULT (WINAPI *PGA)(int, REFIID, void **); static PGA at; ID2D1Device *hint = NULL; DcDev *c, *n = NULL; ID3D11Device *pick = NULL; HRESULT why; int i; BOOL moved = FALSE;
+    if (!(c = dc_dev()) || !c->d3d || (why = ID3D11Device_GetDeviceRemovedReason(c->d3d)) == S_OK) return FALSE;
+    if (!at) at = (PGA)GetProcAddress(GetModuleHandleW(L"wxrsys.dll"), "WxrDx_GetDeviceAt");
+    if (d2d_hint) IUnknown_QueryInterface(d2d_hint, &IID_ID2D1Device, (void **)&hint);
+    AcquireSRWLockExclusive(&g_recover_lock);
+    if (dc_dev() != c) { moved = TRUE; goto done; }   /* another thread moved first */
+    for (i = 0; at && i < 8 && !pick; i++) { ID3D11Device *d = NULL;
+        if (FAILED(at(i, &IID_ID3D11Device, (void **)&d)) || !d) continue;
+        if (hint && d != c->d3d && ID3D11Device_GetDeviceRemovedReason(d) == S_OK && dev_pairs(d, hint)) pick = d; else ID3D11Device_Release(d); }
+    if (!pick) { static LONG nl; if (InterlockedIncrement(&nl) <= 5) comp_log("device %p removed (0x%08lX): no replacement yet\n", (void *)c->d3d, (unsigned long)why); goto done; }
+    if (!(n = (DcDev *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *n))) { ID3D11Device_Release(pick); goto done; }
+    n->d3d = pick; n->given = c->given; n->gen = c->gen + 1; n->f1 = c->f1; if (n->f1) ID2D1Factory1_AddRef(n->f1);
+    { HRESULT hr = ID3D11Device_QueryInterface(pick, &IID_IDXGIDevice, (void **)&n->dxgi); IDXGIAdapter *ad = NULL;
+      if (SUCCEEDED(hr)) hr = n->f1 ? ID2D1Factory1_CreateDevice(n->f1, n->dxgi, &n->d2d) : E_FAIL;
+      if (SUCCEEDED(hr) && SUCCEEDED(IDXGIDevice_GetAdapter(n->dxgi, &ad))) { IDXGIAdapter_GetParent(ad, &IID_IDXGIFactory2, (void **)&n->dxf); IDXGIAdapter_Release(ad); }
+      comp_log("device %p removed (0x%08lX): moved to %p (pairs with XAML's new D2D device), D2D device %p on the same factory -> 0x%08lX, generation %ld\n", (void *)c->d3d, (unsigned long)why, (void *)pick,
+               (void *)n->d2d, (unsigned long)hr, n->gen);
+      if (FAILED(hr) || !n->d2d) goto done; }
+    InterlockedExchangePointer((void *volatile *)&g_cur, n); n = NULL; moved = TRUE;
+done:
+    ReleaseSRWLockExclusive(&g_recover_lock);
+    if (n) { if (n->d2d) UREL(n->d2d); if (n->dxgi) IDXGIDevice_Release(n->dxgi); if (n->dxf) IDXGIFactory2_Release(n->dxf); if (n->f1) ID2D1Factory1_Release(n->f1); if (n->d3d) ID3D11Device_Release(n->d3d); HeapFree(GetProcessHeap(), 0, n); }
+    if (hint) UREL(hint);
+    return moved;
+}
 /* The rendering device's own lock (ID3D10Multithread::Enter/Leave; wxrsys switches on multithread protection for every device that is not
    single-threaded). A frame (D2D draw + Present) runs on the UI thread, often on a client's device: WinUI 3's lifted compositor (dwmcorei)
    renders on that same device from its own thread, and the two interleaved on one immediate context - NVIDIA's driver crashed tearing down
@@ -108,7 +171,8 @@ void dc_dev_lock(int on)
 HRESULT dc_set_rendering_device(IUnknown *u)
 {
     IDXGIDevice *dx = NULL; ID3D11Device *d3d = NULL; ID2D1Device *d2 = NULL; HRESULT hr;
-    if (!u) return E_POINTER; if (g_dev.d2d) return S_FALSE;                                       /* first device wins (XAML's own, normally) */
+    if (!u) return E_POINTER;
+    if (g_dev.d2d) { dc_dev_recover(u); return S_FALSE; }   /* first device wins (XAML's own), until it is removed: then its replacement */
     ID3D11Device_QueryInterface((ID3D11Device *)u, &IID_ID3D11Device, (void **)&d3d);
     if (d3d) hr = ID3D11Device_QueryInterface(d3d, &IID_IDXGIDevice, (void **)&dx);
     else hr = IUnknown_QueryInterface(u, &IID_IDXGIDevice, (void **)&dx);

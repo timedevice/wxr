@@ -43,8 +43,9 @@ HRESULT dc_stub(const char *table, int slot, const char *name, HRESULT hr);   /*
 const char *dc_guid(const GUID *g, char *buf);
 
 /* ---- shared devices ---- */
-typedef struct DcDev { ID3D11Device *d3d; IDXGIDevice *dxgi; ID2D1Factory1 *f1; ID2D1Device *d2d; IDXGIFactory2 *dxf; BOOL given; } DcDev;
+typedef struct DcDev { ID3D11Device *d3d; IDXGIDevice *dxgi; ID2D1Factory1 *f1; ID2D1Device *d2d; IDXGIFactory2 *dxf; BOOL given; LONG gen; } DcDev;
 DcDev *dc_dev(void);                                                    /* the primary device (created on demand) */
+BOOL dc_dev_recover(IUnknown *d2d_hint); BOOL dc_dev_lost(void); BOOL dc_dev_loss_reportable(void);                                /* the primary device was removed: move to its replacement (TRUE: moved) */
 HRESULT dc_set_rendering_device(IUnknown *dev);                         /* the device XAML hands us: becomes the primary one if nothing is using the default yet */
 ID2D1Factory *comp_d2d_factory(void);
 void dc_note_client_device(CObj *comp, IUnknown *dev);                  /* a dcomp device made with a D3D device other than the primary */

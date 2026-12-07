@@ -153,9 +153,47 @@ DXSHADER(12, "CreateVertexShader") DXSHADER(15, "CreatePixelShader")
 static HRESULT WINAPI ctxt_map(DxT *t, void *res, UINT sub, UINT type, UINT flags, void *m) {
   HRESULT hr = VCALL(t->real, 14, HRESULT (WINAPI *)(void *, void *, UINT, UINT, UINT, void *))(t->real, res, sub, type, flags, m);
   if (FAILED(hr)) DXFAIL("Map sub %u type %u flags 0x%x -> 0x%08lX", sub, type, flags, (unsigned long)hr); return hr; }
-/* ID3D11Device4 (slots 65/66): XAML's CD3D11Device::RegisterDeviceRemovedEvent. Win7 has no removal notification: hand out a cookie, never signal */
-static HRESULT WINAPI devt_reg_removed(DxT *t, HANDLE ev, DWORD *cookie) { static LONG c; (void)t; (void)ev; if (!cookie) return E_INVALIDARG; *cookie = (DWORD)InterlockedIncrement(&c); return S_OK; }
-static void WINAPI devt_unreg_removed(DxT *t, DWORD cookie) { (void)t; (void)cookie; }
+/* ID3D11Device4 (slots 65/66): XAML's CD3D11Device::RegisterDeviceRemovedEvent - how XAML learns of a device loss and rebuilds its devices
+   (an idle app draws nothing, so no failing call tells it). Win7 has no removal notification: a timer asks each registered device
+   GetDeviceRemovedReason (slot 39, free-threaded) twice a second and signals its event once - but only when a hardware device can be made
+   again. While the adapter is disabled Win7's DXGI lists no adapter at all (Win10 still has its Basic Render Driver): XAML's recovery then
+   failed in EnsureDXGIAdapters (DXGI_ERROR_NOT_FOUND) and it never rendered again. dcomp waits the same way (WxrDx_GpuReady). */
+static BOOL dx_gpu_ready(void) {   /* the real d3d11 (no hook, no record); re-checked at most every 500 ms */
+  typedef HRESULT (WINAPI *F)(void *, int, HMODULE, UINT, const void *, UINT, UINT, void **, void *, void **); static F f; static volatile LONG ready, at; static SRWLOCK lk = SRWLOCK_INIT;
+  DWORD now = GetTickCount();
+  if (at && now - (DWORD)at < 500) return ready;
+  AcquireSRWLockExclusive(&lk);
+  if (!at || now - (DWORD)at >= 500) { void *d = NULL;
+    if (!f) f = (F)GetProcAddress(LoadLibraryA("d3d11.dll"), "D3D11CreateDevice");
+    ready = f && SUCCEEDED(f(NULL, 1 /* hardware */, NULL, 0, NULL, 0, 7, &d, NULL, NULL)) && d; if (d) VCALL(d, 2, ULONG (WINAPI *)(void *))(d);
+    at = (LONG)(now | 1); }
+  ReleaseSRWLockExclusive(&lk); return ready; }
+__declspec(dllexport) BOOL WINAPI WxrDx_GpuReady(void) { return dx_gpu_ready(); }
+typedef struct DxRemovedWatch { void *dev; HANDLE ev; DWORD cookie; } DxRemovedWatch;
+static DxRemovedWatch g_rmw[16]; static SRWLOCK g_rmw_lock = SRWLOCK_INIT; static PTP_TIMER g_rmw_timer;
+static void rmw_drop(int i) { VCALL(g_rmw[i].dev, 2, ULONG (WINAPI *)(void *))(g_rmw[i].dev); CloseHandle(g_rmw[i].ev); g_rmw[i].dev = NULL; g_rmw[i].ev = NULL; g_rmw[i].cookie = 0; }
+static void CALLBACK rmw_tick(PTP_CALLBACK_INSTANCE ci, PVOID ctx, PTP_TIMER tm) {
+  int i; (void)ci; (void)ctx; (void)tm;
+  AcquireSRWLockExclusive(&g_rmw_lock);
+  for (i = 0; i < 16; i++) { HRESULT why;
+    if (!g_rmw[i].dev || (why = VCALL(g_rmw[i].dev, 39, HRESULT (WINAPI *)(void *))(g_rmw[i].dev)) == S_OK) continue;
+    if (!dx_gpu_ready()) { static LONG nw; if (InterlockedIncrement(&nw) <= 3) slog("[dx] device %p removed (0x%08lX): no hardware device can be made yet, removal event held", g_rmw[i].dev, (unsigned long)why); continue; }
+    slog("[dx] device %p removed (0x%08lX): removal event of cookie %lu signalled", g_rmw[i].dev, (unsigned long)why, (unsigned long)g_rmw[i].cookie);
+    SetEvent(g_rmw[i].ev); rmw_drop(i); }
+  ReleaseSRWLockExclusive(&g_rmw_lock); }
+static HRESULT WINAPI devt_reg_removed(DxT *t, HANDLE ev, DWORD *cookie) {
+  static LONG c; HANDLE dup = NULL; int i; if (!cookie || !ev) return E_INVALIDARG; *cookie = 0;
+  if (!DuplicateHandle(GetCurrentProcess(), ev, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS)) return HRESULT_FROM_WIN32(GetLastError());
+  AcquireSRWLockExclusive(&g_rmw_lock);
+  for (i = 0; i < 16 && g_rmw[i].dev; i++) {}
+  if (i < 16) { VCALL(t->real, 1, ULONG (WINAPI *)(void *))(t->real); g_rmw[i].dev = t->real; g_rmw[i].ev = dup; g_rmw[i].cookie = *cookie = (DWORD)InterlockedIncrement(&c); dup = NULL;
+    if (!g_rmw_timer && (g_rmw_timer = CreateThreadpoolTimer(rmw_tick, NULL, NULL)) != NULL) { FILETIME due; LONGLONG d = -5000000LL; due.dwLowDateTime = (DWORD)d; due.dwHighDateTime = (DWORD)(d >> 32); SetThreadpoolTimer(g_rmw_timer, &due, 500, 100); } }
+  ReleaseSRWLockExclusive(&g_rmw_lock);
+  if (dup) { CloseHandle(dup); *cookie = (DWORD)InterlockedIncrement(&c); }   /* table full: a cookie that is never signalled */
+  return S_OK; }
+static void WINAPI devt_unreg_removed(DxT *t, DWORD cookie) {
+  int i; (void)t; if (!cookie) return;
+  AcquireSRWLockExclusive(&g_rmw_lock); for (i = 0; i < 16; i++) if (g_rmw[i].dev && g_rmw[i].cookie == cookie) rmw_drop(i); ReleaseSRWLockExclusive(&g_rmw_lock); }
 /* ID3D11Device5 (67 OpenSharedFence, 68 CreateFence) and ID3D11DeviceContext4 (147 Signal, 148 Wait): Win7 has no fences */
 static HRESULT WINAPI devt_open_fence(DxT *t, HANDLE h, REFIID r, void **o) { (void)t; (void)h; (void)r; if (o) *o = NULL; dx_log("OpenSharedFence refused (no fences on Win7)"); return E_NOTIMPL; }
 static HRESULT WINAPI devt_create_fence(DxT *t, UINT64 v, UINT f, REFIID r, void **o) { (void)t; (void)v; (void)f; (void)r; if (o) *o = NULL; dx_log("CreateFence refused (no fences on Win7)"); return E_NOTIMPL; }
@@ -608,6 +646,15 @@ static void dx_hook_subsurf(void *dev) {   /* dev: Win7's real ID3D11Device */
     slog("[dx] IDXGIResource1::CreateSubresourceSurface hook %s (vtable %p)", g_real_subsurf ? "installed" : "NOT installed", *(void **)res); dx_release_real(res); }
   else slog("[dx] CreateSubresourceSurface hook: no IDXGIResource1 on a test texture");
   dx_release_real(tex); }
+/* ID3D11Device::GetDeviceRemovedReason (slot 39): S_OK while the device is removed and no hardware device can be made yet (dx_gpu_ready).
+   XAML checks its device before each frame (CD3D11Device::TakeLockAndCheckDeviceLost); seeing the loss it drops its DXGI factory and
+   adapters and rebuilds them on its device thread - with the GPU disabled Win7 lists no adapter, and that thread fail-fasts
+   (DXGI_ERROR_NOT_FOUND). So the app keeps its last picture until the GPU is back, then sees the loss and rebuilds. The removal event
+   (rmw_tick) goes through this too, so it fires at that moment. dcomp reads the real reason (WxrDx_RealRemovedReason). */
+typedef HRESULT (WINAPI *PGDRR_)(void *); static PGDRR_ g_real_gdrr;
+static HRESULT WINAPI gdrr_hook(void *dev) { HRESULT hr = g_real_gdrr(dev); return hr != S_OK && !dx_gpu_ready() ? S_OK : hr; }
+__declspec(dllexport) HRESULT WINAPI WxrDx_RealRemovedReason(void *dev) {   /* dev: an ID3D11Device */
+  return !dev ? E_POINTER : g_real_gdrr ? g_real_gdrr(dev) : VCALL(dev, 39, PGDRR_)(dev); }
 static void dx_hook_device(void *dev) {
   void *dxgi = NULL, *ctx = NULL; PQI_ qi;
   if (!dev) return; dx_tables(); qi = VCALL(dev, 0, PQI_);
@@ -617,6 +664,7 @@ static void dx_hook_device(void *dev) {
   VCALL(dev, 40, void (WINAPI *)(void *, void **))(dev, &ctx); if (ctx) { slog("[dx] device %p immediate context %p (vtbl %p)", dev, ctx, *(void **)ctx); dx_patch(ctx, &g_qi_ctx, ctx_qi_hook);
     dx_release_real(ctx); }
   dx_patch_slot(dev, 5, (void **)&g_real_tex2d, (void *)real_tex2d_hook);
+  dx_patch_slot_each(dev, 39, (void **)&g_real_gdrr, (void *)gdrr_hook);
   dx_hook_subsurf(dev);
   if (dx_patch(dev, &g_qi_dev, dev_qi_hook)) { static LONG once; if (!InterlockedExchange(&once, 1)) slog("[dx] hooked QueryInterface of the DXGI device, D3D11 device and immediate context (11.2/11.3 tear-offs)"); } }
 
@@ -766,14 +814,22 @@ static HRESULT WINAPI sc2_hook(void *f, void *dev, const UINT *d, void *out, voi
   if (SUCCEEDED(hr)) { void *real = *sc; *sc = NULL; hr = sct_wrap(real, w, d[0], d[1], sc); }
   slog("[dx] CreateSwapChainForComposition(%ux%u fmt %u alpha %u): Win7 refuses; stand-in on hidden window %p -> 0x%08lX", d[0], d[1], d[2], d[10], (void *)w, (unsigned long)hr);
   if (FAILED(hr)) DestroyWindow(w); return hr; }
+/* IDXGIFactory1::IsCurrent (slot 13): XAML's render thread asks every frame (CD3D11DeviceInstance::EnsureDXGIAdapters) and, when stale,
+   makes a new factory and enumerates adapters. While the GPU is disabled Win7 lists none -> DXGI_ERROR_NOT_FOUND -> XAML stops rendering
+   for good. So "current" until a hardware device can be made again (dx_gpu_ready); then the real answer, and XAML finds the adapter. */
+typedef BOOL (WINAPI *PFCUR_)(void *); static PFCUR_ g_fcur_real;
+static BOOL WINAPI fcur_hook(void *f) {
+  BOOL cur = g_fcur_real(f);
+  if (!cur && !dx_gpu_ready()) { static LONG nl; if (InterlockedIncrement(&nl) <= 3) slog("[dx] IDXGIFactory::IsCurrent: stale, but no hardware device can be made yet -> TRUE"); return TRUE; }
+  return cur; }
 static void dx_patch_sc(void *anyfactory) {
   void *f2 = NULL, **vt; DWORD old; static LONG done;
   if (!anyfactory || done) return;
   if (FAILED(VCALL(anyfactory, 0, PQI_)(anyfactory, &IID_DXGIFactory2_, &f2)) || !f2) return;
   vt = *(void ***)f2;
   if (vt[10] != (void *)sc0_hook && VirtualProtect(&vt[10], 15 * sizeof(void *), PAGE_READWRITE, &old)) {
-    g_sc0_real = (PSC0_)vt[10]; g_sc1_real = (PSC1_)vt[15]; g_sc2_real = (PSC2_)vt[24]; vt[10] = (void *)sc0_hook; vt[15] = (void *)sc1_hook; vt[24] = (void *)sc2_hook;
-    VirtualProtect(&vt[10], 15 * sizeof(void *), old, &old); InterlockedExchange(&done, 1); slog("[dx] Win7 factory swap-chain creators patched (vtable %p)", (void *)vt); }
+    g_sc0_real = (PSC0_)vt[10]; g_sc1_real = (PSC1_)vt[15]; g_sc2_real = (PSC2_)vt[24]; g_fcur_real = (PFCUR_)vt[13]; vt[13] = (void *)fcur_hook; vt[10] = (void *)sc0_hook; vt[15] = (void *)sc1_hook; vt[24] = (void *)sc2_hook;
+    VirtualProtect(&vt[10], 15 * sizeof(void *), old, &old); InterlockedExchange(&done, 1); slog("[dx] Win7 factory swap-chain creators and IsCurrent patched (vtable %p)", (void *)vt); }
   dx_release_real(f2); }
 static HRESULT dx_factory(UINT flags, REFIID riid, void **o, int ver) {
   typedef HRESULT (WINAPI *F1)(REFIID, void **); static F1 f1; HRESULT hr; void *real = NULL; (void)flags;
@@ -882,6 +938,15 @@ __declspec(dllexport) LONG WINAPI RegGetValueW(HKEY key, LPCWSTR sub, LPCWSTR va
 static void *volatile g_dx_lifted_dev;   /* the last device dwmcorei.dll created (held) */
 __declspec(dllexport) HRESULT WINAPI WxrDx_GetLiftedDevice(REFIID riid, void **out);
 static void *g_dx_first_dev;   /* the first device created (XAML's): dcomp renders on it when XAML hands it only an ID2D1Device */
+/* the last devices created, newest first (held): after a device loss XAML makes a new one, and dcomp finds which one pairs with the
+   ID2D1Device XAML hands it (WxrDx_GetDeviceAt). Evicted devices are released. */
+static void *g_dx_recent[8]; static SRWLOCK g_dx_recent_lock = SRWLOCK_INIT;
+static void dx_note_recent(void *dev) {
+  void *out; int i; VCALL(dev, 1, ULONG (WINAPI *)(void *))(dev);
+  AcquireSRWLockExclusive(&g_dx_recent_lock); out = g_dx_recent[7];
+  for (i = 7; i > 0; i--) g_dx_recent[i] = g_dx_recent[i - 1]; g_dx_recent[0] = dev;
+  ReleaseSRWLockExclusive(&g_dx_recent_lock);
+  if (out) VCALL(out, 2, ULONG (WINAPI *)(void *))(out); }
 __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, HMODULE sw, UINT flags, const void *levels, UINT nlev, UINT sdk, void **dev, void *lvl, void **ctx) {
   typedef HRESULT (WINAPI *F)(void *, int, HMODULE, UINT, const void *, UINT, UINT, void **, void *, void **); static F f; HRESULT hr;
   UINT keep[16], nk = 0, k;
@@ -926,6 +991,7 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
         && (b = wcsrchr(mp, L'\\')) && !lstrcmpiW(b + 1, L"dwmcorei.dll")) { void *old; VCALL(*dev, 1, ULONG (WINAPI *)(void *))(*dev);
       old = InterlockedExchangePointer(&g_dx_lifted_dev, *dev); if (old) VCALL(old, 2, ULONG (WINAPI *)(void *))(old); slog("[dx] lifted compositor (dwmcorei) device %p recorded", *dev); } }
   if (SUCCEEDED(hr)) dw_install_fontsubst();
+  if (SUCCEEDED(hr) && dev && *dev) dx_note_recent(*dev);
   if (SUCCEEDED(hr) && dev && *dev) { dx_hook_device(*dev); if (!g_dx_first_dev && InterlockedCompareExchangePointer(&g_dx_first_dev, *dev, NULL) == NULL) VCALL(*dev, 1, ULONG (WINAPI *)(void *))(*dev); }
   if (SUCCEEDED(hr) && dev && *dev) { void *ic = NULL; VCALL(*dev, 40, void (WINAPI *)(void *, void **))(*dev, &ic); if (ic) { dx_hook_clearview_ctx(ic); dx_release_real(ic); } }
 
@@ -943,5 +1009,9 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
 /* WxrDx_GetDevice(riid, out): XAML's D3D11 device (an ID2D1Device does not expose its D3D device publicly; dcomp needs it for surfaces) */
 __declspec(dllexport) HRESULT WINAPI WxrDx_GetLiftedDevice(REFIID riid, void **out) {
   void *d = g_dx_lifted_dev; if (!out) return E_POINTER; *out = NULL; if (!d) return E_FAIL; return VCALL(d, 0, PQI_)(d, riid, out); }
+__declspec(dllexport) HRESULT WINAPI WxrDx_GetDeviceAt(int index, REFIID riid, void **out) {   /* index 0 = the newest device */
+  void *d; HRESULT hr = E_FAIL; if (!out) return E_POINTER; *out = NULL; if (index < 0 || index > 7) return E_INVALIDARG;
+  AcquireSRWLockShared(&g_dx_recent_lock); d = g_dx_recent[index]; if (d) hr = VCALL(d, 0, PQI_)(d, riid, out); ReleaseSRWLockShared(&g_dx_recent_lock);
+  return hr; }
 __declspec(dllexport) HRESULT WINAPI WxrDx_GetDevice(REFIID riid, void **out) {
   void *d = g_dx_first_dev; if (!out) return E_POINTER; *out = NULL; if (!d) return E_FAIL; return VCALL(d, 0, PQI_)(d, riid, out); }

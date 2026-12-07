@@ -17,6 +17,7 @@ typedef struct DSurf {
     BYTE gdi;                 /* texture made GDI-compatible on first BeginDraw(IDXGISurface1) - see surf_begin */
     ID3D11Device *cdev;       /* the creating compositor's client device (dc_client_device), no reference */
     ID3D11Texture2D *ctex;    /* tex opened on cdev (shared handle): what BeginDraw(ID3D11Texture2D) hands a client device */
+    LONG gen;                 /* the primary device generation tex/dc/bmp were made on (dc_dev_recover) */
 } DSurf;
 /* the surface whose pixels a composition surface shows: itself, or the one XAML attached to it as a wrapper; NULL if o is no drawing surface */
 static DSurf *ds_of(CObj *o)
@@ -47,8 +48,9 @@ static DXGI_FORMAT ds_texfmt(DSurf *s)
 static HRESULT ds_ensure(DSurf *s)
 {
     DcDev *d = dc_dev(); D3D11_TEXTURE2D_DESC td; IDXGISurface *ds = NULL; D2D1_BITMAP_PROPERTIES1 bp; HRESULT hr;
-    if (s->bmp && s->dc) return S_OK; if (!d) return E_FAIL; if (s->w <= 0 || s->h <= 0) return E_FAIL;
-    ds_free_gpu(s);
+    if (d && s->bmp && s->dc && s->gen == d->gen) return S_OK; if (!d) return E_FAIL; if (s->w <= 0 || s->h <= 0) return E_FAIL;
+    ds_free_gpu(s);   /* also: made on a removed device, so the content is gone; XAML redraws after its own recovery */
+    s->gen = d->gen;
     memset(&td, 0, sizeof td); td.Width = (UINT)s->w; td.Height = (UINT)s->h; td.MipLevels = 1; td.ArraySize = 1; td.Format = ds_texfmt(s); td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     /* GDI-compatible ONLY on request (s->gdi, set by BeginDraw(IDXGISurface1): WinUI 3's title bar draws caption text with GDI ->
@@ -57,7 +59,7 @@ static HRESULT ds_ensure(DSurf *s)
     if (!s->cdev) s->cdev = dc_client_device(s->o.comp);
     if (s->cdev && !(td.MiscFlags & D3D11_RESOURCE_MISC_GDI_COMPATIBLE)) td.MiscFlags |= D3D11_RESOURCE_MISC_SHARED;   /* opened on the client device in BeginDraw */
     hr = ID3D11Device_CreateTexture2D(d->d3d, &td, NULL, &s->tex);
-    if (FAILED(hr) && td.MiscFlags) { td.MiscFlags = 0; hr = ID3D11Device_CreateTexture2D(d->d3d, &td, NULL, &s->tex); } if (FAILED(hr)) { comp_log("surface texture %dx%d fmt %d failed 0x%08lX\n", s->w, s->h, (int)s->fmt, (unsigned long)hr); return hr; }
+        if (FAILED(hr) && td.MiscFlags) { td.MiscFlags = 0; hr = ID3D11Device_CreateTexture2D(d->d3d, &td, NULL, &s->tex); } if (FAILED(hr)) { comp_log("surface texture %dx%d fmt %d failed 0x%08lX\n", s->w, s->h, (int)s->fmt, (unsigned long)hr); return hr; }
     hr = ID3D11Texture2D_QueryInterface(s->tex, &IID_IDXGISurface, (void **)&ds); if (FAILED(hr)) return hr;
     memset(&bp, 0, sizeof bp); bp.pixelFormat.format = ds_texfmt(s); bp.pixelFormat.alphaMode = s->am == DXGI_ALPHA_MODE_IGNORE ? D2D1_ALPHA_MODE_IGNORE : D2D1_ALPHA_MODE_PREMULTIPLIED; bp.dpiX = 96; bp.dpiY = 96; bp.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
     hr = ID2D1Device_CreateDeviceContext(d->d2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &s->dc);
@@ -131,6 +133,7 @@ static HRESULT surf_begin(DSurf *s, const RECT *upd, REFIID iid, void **obj, POI
     { static LONG nlog; char g[40]; if (InterlockedIncrement(&nlog) <= 400) comp_log("surface BeginDraw dc %p %dx%d fmt %d iid %s upd %s(%ld,%ld,%ld,%ld) clear %d\n", (void *)s->dc, s->w, s->h, (int)s->fmt, dc_guid(iid, g),
         upd ? "" : "null ", upd ? upd->left : 0, upd ? upd->top : 0, upd ? upd->right : 0, upd ? upd->bottom : 0, clear); }
     if (s->drawing) return E_FAIL;
+    if (dc_dev_loss_reportable()) return DXGI_ERROR_DEVICE_REMOVED;   /* what DComp returns: XAML's device-lost path takes over */
     /* WinUI 3's lifted compositor (dwmcorei) draws on its own D3D device: hand it the texture opened on that device (shared). Recognised by
        the caller module; the device comes from wxrsys (WxrDx_GetLiftedDevice). The texture is recreated SHARED the first time. */
     if (!s->cdev && caller && (IsEqualGUID(iid, &IID_ID3D11Texture2D) || IsEqualGUID(iid, &IID_ID3D11Resource))) { HMODULE cm = NULL; WCHAR mp[MAX_PATH]; const WCHAR *b;
@@ -175,7 +178,8 @@ static HRESULT surf_end(DSurf *s)
 {
     HRESULT hr = S_OK; if (!s->drawing) return E_FAIL;
     if (s->drawing == 1) { DCB_PopAxisAlignedClip(s->dc);
-        hr = DCB_EndDraw(s->dc, NULL, NULL); ID2D1DeviceContext_SetTarget(s->dc, NULL); if (FAILED(hr)) comp_log("surface EndDraw failed 0x%08lX\n", (unsigned long)hr); }
+        hr = DCB_EndDraw(s->dc, NULL, NULL); ID2D1DeviceContext_SetTarget(s->dc, NULL); if (FAILED(hr)) comp_log("surface EndDraw failed 0x%08lX\n", (unsigned long)hr);
+        if (FAILED(hr) && dc_dev_lost() && !dc_dev_loss_reportable()) hr = S_OK; }   /* the GPU is not back yet: see dc_dev_loss_reportable */
     if (s->drawing == 2 && s->a8) a8_to_bgra(s);
     if (s->drawing == 2 && s->ctex && s->cdev) { ID3D11DeviceContext *cx = NULL;   /* the client's commands must reach the GPU before we compose */
         ID3D11Device_GetImmediateContext(s->cdev, &cx); if (cx) { ID3D11DeviceContext_Flush(cx); ID3D11DeviceContext_Release(cx); }
@@ -204,6 +208,7 @@ HRESULT STDMETHODCALLTYPE dcS_Scroll(void *This, const RECT *scroll, const RECT 
 {
     DSurf *s = SU(This); RECT sc, dst; D3D11_BOX box; DcDev *d = dc_dev(); ID3D11DeviceContext *ctx = NULL;
     if (!s->tex || !d || s->drawing) return E_FAIL;
+    if (s->gen != d->gen) { ds_ensure(s); s->version++; INVALIDATE(&s->o); return S_OK; }   /* made on a removed device: nothing to scroll */
     sc.left = sc.top = 0; sc.right = s->w; sc.bottom = s->h; if (scroll) sc = *scroll;
     dst.left = sc.left + dx; dst.right = sc.right + dx; dst.top = sc.top + dy; dst.bottom = sc.bottom + dy;
     if (clip) { if (dst.left < clip->left) dst.left = clip->left; if (dst.top < clip->top) dst.top = clip->top; if (dst.right > clip->right) dst.right = clip->right; if (dst.bottom > clip->bottom) dst.bottom = clip->bottom; }
@@ -221,7 +226,8 @@ HRESULT STDMETHODCALLTYPE dcS_Scroll(void *This, const RECT *scroll, const RECT 
 }
 HRESULT STDMETHODCALLTYPE dcS_Resize(void *This, UINT w, UINT h)
 {
-    DSurf *s = SU(This); ID3D11Texture2D *old = s->tex; int ow = s->w, oh = s->h; HRESULT hr; if (s->drawing) return E_FAIL;
+    DSurf *s = SU(This); ID3D11Texture2D *old = s->tex; int ow = s->w, oh = s->h; HRESULT hr; DcDev *cur = dc_dev(); if (s->drawing) return E_FAIL;
+    if (old && (!cur || s->gen != cur->gen)) old = NULL;   /* made on a removed device: its pixels are not kept */
     if (w > 16384 || h > 16384) return E_INVALIDARG;
     if (old) { ID3D11Texture2D_AddRef(old); } ds_free_gpu(s); s->w = (int)w; s->h = (int)h; hr = (w && h) ? ds_ensure(s) : S_OK;
     if (SUCCEEDED(hr) && old && s->tex) {                                                     /* DComp keeps the pixels */
@@ -234,6 +240,7 @@ HRESULT STDMETHODCALLTYPE dcS_CopySurface(void *This, void *src, const RECT *src
 {
     DSurf *s = SU(This); CObj *so = dc_surface_from_unknown((IUnknown *)src); DSurf *ss = (DSurf *)so; DcDev *d = dc_dev(); ID3D11DeviceContext *ctx = NULL; D3D11_BOX box;
     if (!so || !d || !ss->tex || FAILED(ds_ensure(s))) return E_INVALIDARG;
+    if (ss->gen != s->gen) return S_OK;   /* the source was made on a removed device: nothing to copy */
     box.left = srcRect ? srcRect->left : 0; box.top = srcRect ? srcRect->top : 0; box.right = srcRect ? srcRect->right : ss->w; box.bottom = srcRect ? srcRect->bottom : ss->h; box.front = 0; box.back = 1;
     ID3D11Device_GetImmediateContext(d->d3d, &ctx); ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)s->tex, 0, (UINT)dx, (UINT)dy, 0, (ID3D11Resource *)ss->tex, 0, &box); ID3D11DeviceContext_Release(ctx);
     s->valid = 1; s->version++; INVALIDATE(&s->o); return S_OK;

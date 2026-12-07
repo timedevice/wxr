@@ -13,6 +13,7 @@ struct DTarget {
     ID3D11Texture2D *gtex, *gstage; HDC gdc; HBITMAP gdib; HGDIOBJ gold; void *gbits;   /* GDI fallback (no swap chain): see gdi_create */
     int bd; D2D1_RECT_F bdbox, clipbox; float bdrad, cliprad;   /* while drawing: inside the system backdrop; its device box this frame; the clips' box/radius */
     D2D1_RECT_F cull;                  /* while drawing: the device rectangle anything visible must touch (target bounds narrowed by the clips above) */
+    LONG gen;                          /* the primary device generation the swap chain / GDI target was made on */
 };
 static const WCHAR PROP_TARGET[] = L"wxr.comptarget";
 
@@ -170,8 +171,11 @@ static void popup_blur(DTarget *t)
 static BOOL ensure_rt(DTarget *t)
 {
     RECT rc; DcDev *d; DXGI_SWAP_CHAIN_DESC1 sd; HRESULT hr;
+    if (dc_dev_lost()) return FALSE;   /* until XAML hands over its new device */
+    d = dc_dev();
+    if (t->rt && d && t->gen != d->gen) release_rt(t);   /* made on a removed device */
     if (t->rt) return TRUE;
-    d = dc_dev(); if (!d || !d->dxf || !IsWindow(t->hwnd)) return FALSE;
+    if (!d || !d->dxf || !IsWindow(t->hwnd)) return FALSE; t->gen = d->gen;
     GetClientRect(t->hwnd, &rc); t->w = (UINT)(rc.right > 0 ? rc.right : 1); t->h = (UINT)(rc.bottom > 0 ? rc.bottom : 1);
     memset(&sd, 0, sizeof sd); sd.Width = t->w; sd.Height = t->h; sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM; sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 1;
     sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD; sd.Scaling = DXGI_SCALING_STRETCH; sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;      /* Win7 platform update: bitblt model only (no flip) */
