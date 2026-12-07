@@ -110,13 +110,22 @@ BOOL dc_dev_lost(void)   /* the real reason: wxrsys answers S_OK to everyone els
     if (!InterlockedExchange(&looked, 1)) rr = (PRR)GetProcAddress(GetModuleHandleW(L"wxrsys.dll"), "WxrDx_RealRemovedReason");
     return (rr ? rr(c->d3d) : ID3D11Device_GetDeviceRemovedReason(c->d3d)) != S_OK;
 }
+/* dc_dev_lost for every frame: the removed reason is a kernel call (D3DKMT through gdi32), a large part of a frame's CPU time. A healthy
+   answer is kept for 250 ms; the loss itself is still noticed by the error paths, which ask dc_dev_lost directly */
+BOOL dc_dev_lost_cached(void)
+{
+    static volatile LONG ok_until; LONG now = (LONG)GetTickCount();
+    if (ok_until && now - ok_until < 0) return FALSE;
+    if (dc_dev_lost()) { ok_until = 0; return TRUE; }
+    ok_until = now + 250; if (!ok_until) ok_until = 1; return FALSE;
+}
 /* ... and a hardware device can be made again (wxrsys WxrDx_GpuReady): only then is the loss reported to XAML (BeginDraw). Before that its
    recovery fails (Win7 lists no adapter while the GPU is disabled) and XAML stops rendering for good, so drawing on the dead device
    meanwhile "succeeds" (nothing reaches the screen) */
 BOOL dc_dev_loss_reportable(void)
 {
     typedef BOOL (WINAPI *PGR)(void); static PGR gr; static LONG looked;
-    if (!dc_dev_lost()) return FALSE;
+    if (!dc_dev_lost_cached()) return FALSE;
     if (!InterlockedExchange(&looked, 1)) gr = (PGR)GetProcAddress(GetModuleHandleW(L"wxrsys.dll"), "WxrDx_GpuReady");
     return !gr || gr();
 }

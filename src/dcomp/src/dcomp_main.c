@@ -9,7 +9,7 @@ void comp_register_impls(void)
 {
     static LONG done; if (InterlockedExchange(&done, 1)) return;
     comp_register_impls_visual(); comp_register_impls_anim(); comp_register_impls_shapes(); comp_register_impls_batch(); comp_register_impls_expr();
-    dc_surface_register(); dc_register_render(); comp_register_impls_brush2(); comp_register_impls_effect();
+    dc_surface_register(); dc_register_render(); comp_register_impls_brush2(); comp_register_impls_effect(); dc_wallpaper_register();
     g_impl[CLS_Visual].qi_extra = dc_visual_qi_extra;
     g_impl[CLS_Compositor].qi_extra = dc_compositor_qi_extra;
     g_impl[CLS_KeyFrameAnimation].qi_extra = dc_kfanim_qi_extra;
@@ -192,5 +192,7 @@ HRESULT WINAPI DllGetActivationFactory(HSTRING id, void **factory)
 /* CompositionCapabilities: effects UNSUPPORTED so XAML takes its plain-brush paths */
 HRESULT STDMETHODCALLTYPE CI_(ICompositionCapabilitiesStatics, GetForCurrentView)(W(ICompositionCapabilitiesStatics) *This, W(ICompositionCapabilities) **r)
 { CObj *o; HRESULT hr; (void)This; if (!r) return E_POINTER; o = comp_new(CLS_CompositionCapabilities, g_last_comp); if (!o) return E_OUTOFMEMORY; hr = comp_qi(o, &IID_(ICompositionCapabilities), (void **)r); comp_release(o); return hr; }
-HRESULT STDMETHODCALLTYPE CI_(ICompositionCapabilities, AreEffectsSupported)(W(ICompositionCapabilities) *This, boolean *r) { (void)This; if (!r) return E_POINTER; *r = 0; return S_OK; }
-HRESULT STDMETHODCALLTYPE CI_(ICompositionCapabilities, AreEffectsFast)(W(ICompositionCapabilities) *This, boolean *r) { (void)This; if (!r) return E_POINTER; *r = 0; return S_OK; }
+/* both FALSE, except in a process that asked for Mica's blurred wallpaper (AreEffectsFast as PR #6): WinUI's Mica policy shows its fallback
+   colour unless effects are supported and fast, and the effects it builds are drawn for real (dcomp_wallpaper.c). Other apps are unchanged. */
+HRESULT STDMETHODCALLTYPE CI_(ICompositionCapabilities, AreEffectsSupported)(W(ICompositionCapabilities) *This, boolean *r) { (void)This; if (!r) return E_POINTER; *r = dc_wallpaper_asked() ? 1 : 0; return S_OK; }
+HRESULT STDMETHODCALLTYPE CI_(ICompositionCapabilities, AreEffectsFast)(W(ICompositionCapabilities) *This, boolean *r) { (void)This; if (!r) return E_POINTER; *r = dc_wallpaper_asked() ? 1 : 0; return S_OK; }

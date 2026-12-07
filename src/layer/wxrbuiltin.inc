@@ -82,6 +82,18 @@ static HRESULT WINAPI ui_animations_enabled(void *instance, BYTE *enabled) {
   *enabled = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && animate;
   return S_OK;
 }
+/* UISettings.AdvancedEffectsEnabled (IUISettings4 slot 6): Win10's Windows.UI asks the shell's app theme service, which Win7 lacks - its
+   placeholder says FALSE, and WinUI then never shows Mica (MicaController keeps its fallback colour). Win7's own switch for the same thing:
+   Aero composition on and "Enable transparency" in Window Color (DwmGetColorizationColor: not an opaque blend). */
+static HRESULT WINAPI ui_effects_enabled(void *instance, BYTE *enabled) {
+  typedef HRESULT (WINAPI *PComp)(BOOL *); typedef HRESULT (WINAPI *PGlass)(DWORD *, BOOL *);
+  HMODULE dwm = GetModuleHandleW(L"dwmapi.dll"); PComp comp; PGlass glass; BOOL on = FALSE, opaque = TRUE; DWORD c;
+  (void)instance; if (!enabled) return E_POINTER;
+  if (!dwm) dwm = LoadLibraryW(L"dwmapi.dll");
+  comp = dwm ? (PComp)GetProcAddress(dwm, "DwmIsCompositionEnabled") : NULL; glass = dwm ? (PGlass)GetProcAddress(dwm, "DwmGetColorizationColor") : NULL;
+  *enabled = comp && glass && SUCCEEDED(comp(&on)) && on && SUCCEEDED(glass(&c, &opaque)) && !opaque;
+  return S_OK;
+}
 static void uisettings_patch(void *instance) {
   static const GUID settings = {0x85361600,0x1c63,0x4627,{0xbc,0xb1,0x3a,0x89,0xe0,0xbc,0x9c,0x55}};
   static const GUID settings3 = {0x03021BE4,0x5254,0x4781,{0x81,0x94,0x51,0x68,0xF7,0xD0,0x6D,0x7B}};
@@ -96,6 +108,16 @@ static void uisettings_patch(void *instance) {
     ReleaseSRWLockExclusive(&accent_patch_lock);
     ((IUnknown *)p)->lpVtbl->Release((IUnknown *)p); p = NULL;
   }
+  { static const GUID settings4 = {0x52BB3002,0x919B,0x4D6B,{0x9B,0x78,0x8D,0xD6,0x6F,0xF4,0xB9,0x3B}};
+    if (SUCCEEDED(((IUnknown *)instance)->lpVtbl->QueryInterface((IUnknown *)instance, &settings4, &p)) && p) {
+      void **table = *(void ***)p; DWORD protection;
+      AcquireSRWLockExclusive(&accent_patch_lock);
+      if (table[6] != (void *)ui_effects_enabled && VirtualProtect(&table[6], sizeof(void *), PAGE_READWRITE, &protection)) {
+        InterlockedExchangePointer(&table[6], (void *)ui_effects_enabled);
+        VirtualProtect(&table[6], sizeof(void *), protection, &protection);
+      }
+      ReleaseSRWLockExclusive(&accent_patch_lock);
+      ((IUnknown *)p)->lpVtbl->Release((IUnknown *)p); p = NULL; } }
   if (SUCCEEDED(((IUnknown *)instance)->lpVtbl->QueryInterface((IUnknown *)instance, &settings3, &p)) && p) {
     void **table = *(void ***)p; DWORD protection;
     AcquireSRWLockExclusive(&accent_patch_lock);
@@ -207,6 +229,38 @@ static HRESULT get_factory(void *hs, void **f) {
    S_OK). C++/WinRT relies on that answer: it calls CoIncrementMTAUsage and retries, so the thread joins the implicit MTA. Notepad 11 reads
    ApplicationData.Current from a static initializer, before main initializes COM: with KxCom's S_OK no MTA was ever created, and
    CoreApplication (twinapi.appcore CreateInternal, which needs an apartment) failed -> ERROR_ENVVAR_NOT_FOUND -> the app quit. */
+/* Windows 11 XAML's Window also answers ICompositionSupportsSystemBackdrop {397DAFE4-B6C2-5BB9-951D-F5707DE8B7BC}: WinUI 2's Mica
+   (BackdropMaterial -> MicaController::SetTarget(Window.Current)) keeps a weak reference to it and puts the Mica brush there. 19041's
+   Window has no such interface, so Mica never showed. As in PR #6: IWindowStatics::get_Current of the Windows.UI.Xaml.Window factory is
+   wrapped, and the QueryInterface of the Window it returns; when XAML refuses that IID, dcomp's host (WxrDcomp_SystemBackdropHost)
+   answers and draws the brush under the window's content. Nothing changes for apps that never ask. */
+typedef HRESULT (WINAPI *PWinQI_)(void *, REFIID, void **); typedef HRESULT (WINAPI *PWinCur_)(void *, void **);
+static PWinQI_ g_winqi_real; static PWinCur_ g_wincur_real; static SRWLOCK g_win_patch = SRWLOCK_INIT; static void **g_win_vt, **g_winst_vt;
+static BOOL win_write_slot(void **slot, void *fn) { DWORD old, x; if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) return FALSE; InterlockedExchangePointer(slot, fn); VirtualProtect(slot, sizeof *slot, old, &x); return TRUE; }
+static HRESULT WINAPI win_qi_hook(void *self, REFIID iid, void **pp) {
+  static const GUID sb = {0x397DAFE4, 0xB6C2, 0x5BB9, {0x95, 0x1D, 0xF5, 0x70, 0x7D, 0xE8, 0xB7, 0xBC}};
+  typedef HRESULT (WINAPI *PHost)(void *, void **); static PHost host; static LONG looked;
+  HRESULT hr = g_winqi_real(self, iid, pp);
+  if (hr != E_NOINTERFACE || !pp || !IsEqualGUID(iid, &sb)) return hr;
+  if (!InterlockedExchange(&looked, 1)) {
+    HMODULE mods[512]; DWORD need = 0, i; typedef BOOL (WINAPI *PEnum)(HANDLE, HMODULE *, DWORD, DWORD *); PEnum en = (PEnum)GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32EnumProcessModules");
+    if (en && en(GetCurrentProcess(), mods, sizeof mods, &need)) for (i = 0; i < need / sizeof(HMODULE) && !host; i++) host = (PHost)GetProcAddress(mods[i], "WxrDcomp_SystemBackdropHost");
+    slog("[xaml] Window: ICompositionSupportsSystemBackdrop asked (WinUI Mica), dcomp host %s", host ? "found" : "not found"); }
+  return host ? host(self, pp) : hr; }
+static HRESULT WINAPI win_current_hook(void *factory, void **out) {
+  HRESULT hr = g_wincur_real(factory, out);
+  if (SUCCEEDED(hr) && out && *out) { void **vt = *(void ***)*out;
+    AcquireSRWLockExclusive(&g_win_patch);
+    if (!g_win_vt) { g_winqi_real = (PWinQI_)vt[0]; if (win_write_slot(vt, (void *)win_qi_hook)) { g_win_vt = vt; slog("[xaml] Window.Current: QueryInterface wrapped (system backdrop)"); } }
+    ReleaseSRWLockExclusive(&g_win_patch); }
+  return hr; }
+static void xaml_window_factory(IUnknown *f) {
+  static const GUID statics = {0x93328409, 0x4EA1, 0x4AFA, {0x83, 0xDC, 0x0C, 0x4E, 0x73, 0xE8, 0x8B, 0xB1}};   /* IWindowStatics: 6 get_Current */
+  IUnknown *st = NULL;
+  if (g_winst_vt || FAILED(f->lpVtbl->QueryInterface(f, &statics, (void **)&st)) || !st) return;
+  AcquireSRWLockExclusive(&g_win_patch);
+  if (!g_winst_vt) { void **vt = *(void ***)st; g_wincur_real = (PWinCur_)vt[6]; if (win_write_slot(&vt[6], (void *)win_current_hook)) g_winst_vt = vt; }
+  ReleaseSRWLockExclusive(&g_win_patch); st->lpVtbl->Release(st); }
 __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID *iid, void **out) {
   void *f = NULL; HRESULT hr; PRoGet h; APTTYPE at; APTTYPEQUALIFIER aq;
   if (!out) return E_INVALIDARG; *out = NULL;
@@ -215,7 +269,7 @@ __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID
     return CO_E_NOTINITIALIZED; }
   hr = get_factory(hs, &f);
   { static int trace = -1; if (trace < 0) trace = GetEnvironmentVariableA("WXR_LOGACT", NULL, 0) ? 1 : 0; if (trace) { char gs[48]; guid_str(iid, gs); slog("[rgaf] %ls %s -> factory 0x%08lX", p_raw(hs, NULL), gs, (unsigned long)hr); } }
-  if (SUCCEEDED(hr) && f) { void **vt = *(void ***)f; HRESULT (WINAPI *qi)(void *, const GUID *, void **) = (void *)vt[0]; ULONG (WINAPI *rel)(void *) = (void *)vt[2]; hr = qi(f, iid, out); rel(f); if (FAILED(hr)) { char gs[48]; guid_str(iid, gs); slog("[act] %ls: factory QI %s -> 0x%08lX", p_raw(hs, NULL), gs, (unsigned long)hr); }
+  if (SUCCEEDED(hr) && f) { void **vt = *(void ***)f; HRESULT (WINAPI *qi)(void *, const GUID *, void **) = (void *)vt[0]; ULONG (WINAPI *rel)(void *) = (void *)vt[2]; hr = qi(f, iid, out); if (SUCCEEDED(hr) && *out && !lstrcmpW(p_raw(hs, NULL), L"Windows.UI.Xaml.Window")) xaml_window_factory((IUnknown *)f); rel(f); if (FAILED(hr)) { char gs[48]; guid_str(iid, gs); slog("[act] %ls: factory QI %s -> 0x%08lX", p_raw(hs, NULL), gs, (unsigned long)hr); }
 
     return hr; }
   /* only Windows.* classes can live in the host; KxCom says S_OK for e.g. WinUI's CBSPackageDetector,

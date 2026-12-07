@@ -14,6 +14,7 @@ struct DTarget {
     int bd; D2D1_RECT_F bdbox, clipbox; float bdrad, cliprad;   /* while drawing: inside the system backdrop; its device box this frame; the clips' box/radius */
     D2D1_RECT_F cull;                  /* while drawing: the device rectangle anything visible must touch (target bounds narrowed by the clips above) */
     LONG gen;                          /* the primary device generation the swap chain / GDI target was made on */
+    Visual *cur, *stop; int stopped, bdpass;   /* the visual whose brush is drawn; an in-app backdrop pass: drawing ends at `stop` */
 };
 static const WCHAR PROP_TARGET[] = L"wxr.comptarget";
 
@@ -171,7 +172,7 @@ static void popup_blur(DTarget *t)
 static BOOL ensure_rt(DTarget *t)
 {
     RECT rc; DcDev *d; DXGI_SWAP_CHAIN_DESC1 sd; HRESULT hr;
-    if (dc_dev_lost()) return FALSE;   /* until XAML hands over its new device */
+    if (dc_dev_lost_cached()) return FALSE;   /* until XAML hands over its new device */
     d = dc_dev();
     if (t->rt && d && t->gen != d->gen) release_rt(t);   /* made on a removed device */
     if (t->rt) return TRUE;
@@ -206,6 +207,32 @@ static D2D1_MATRIX_3X2_F to_d2d(Mat m) { D2D1_MATRIX_3X2_F r; r._11 = m.a; r._12
 static D2D1_COLOR_F to_color(Col c, float opacity) { D2D1_COLOR_F r; r.r = c.R / 255.0f; r.g = c.G / 255.0f; r.b = c.B / 255.0f; r.a = c.A / 255.0f * opacity; return r; }
 static int stop_cmp(const void *a, const void *b) { float x = (*(Stop *const *)a)->offset, y = (*(Stop *const *)b)->offset; return x < y ? -1 : x > y; }
 
+/* gradient stop collections by content (stops, extend mode, device). Each is a texture on the GPU: made anew for every gradient brush of
+   every frame (WinUI 2.8's control borders are gradients), they were the costliest part of a frame. Opacity is the brush's, not the stops'. */
+typedef struct GradKey { void *dev; UINT32 n, extend; D2D1_GRADIENT_STOP s[32]; } GradKey;
+typedef struct GradEnt { GradKey k; ID2D1GradientStopCollection *c; DWORD used; } GradEnt;
+#define GRAD_CACHE 256
+static GradEnt g_gc[GRAD_CACHE]; static DWORD g_gc_clock; static SRWLOCK g_gc_lock = SRWLOCK_INIT;
+static ID2D1GradientStopCollection *grad_stops(ID2D1DeviceContext *rt, const D2D1_GRADIENT_STOP *gs, UINT32 n, UINT32 extend)
+{
+    GradKey k; ID2D1Device *dev = NULL; ID2D1GradientStopCollection *c = NULL, *old = NULL; const BYTE *p; size_t len; UINT h = 2166136261u, i, s; GradEnt *v = NULL;
+    memset(&k, 0, sizeof k); ID2D1DeviceContext_GetDevice(rt, &dev); k.dev = dev; if (dev) UREL(dev);   /* only a key: cached collections keep their device alive */
+    k.n = n; k.extend = extend; memcpy(k.s, gs, n * sizeof *gs);
+    len = offsetof(GradKey, s) + n * sizeof *gs; for (p = (const BYTE *)&k, i = 0; i < len; i++) h = (h ^ p[i]) * 16777619u;
+    s = h % GRAD_CACHE;
+    AcquireSRWLockExclusive(&g_gc_lock);
+    for (i = 0; i < 4; i++) { GradEnt *e = &g_gc[(s + i) % GRAD_CACHE];
+        if (e->c && !memcmp(&e->k, &k, len)) { c = e->c; ID2D1GradientStopCollection_AddRef(c); e->used = ++g_gc_clock; break; } }
+    ReleaseSRWLockExclusive(&g_gc_lock);
+    if (c) return c;
+    if (FAILED(rt->lpVtbl->Base.CreateGradientStopCollection((ID2D1RenderTarget *)rt, gs, n, D2D1_GAMMA_2_2, (D2D1_EXTEND_MODE)extend, &c))) return NULL;
+    AcquireSRWLockExclusive(&g_gc_lock);
+    for (i = 0; i < 4; i++) { GradEnt *e = &g_gc[(s + i) % GRAD_CACHE]; if (!e->c) { v = e; break; } if (!v || e->used < v->used) v = e; }
+    old = v->c; v->k = k; v->c = c; ID2D1GradientStopCollection_AddRef(c); v->used = ++g_gc_clock;
+    ReleaseSRWLockExclusive(&g_gc_lock);
+    if (old) ID2D1GradientStopCollection_Release(old);
+    return c;
+}
 /* Build a D2D brush for composition brush `b` covering the box (x,y,w,h) in the current drawing space.  *tmp = 1 when the caller must Release it. */
 static ID2D1Brush *make_brush(DTarget *t, CObj *b, float x, float y, float w, float h, float opacity, int *tmp)
 {
@@ -219,8 +246,8 @@ static ID2D1Brush *make_brush(DTarget *t, CObj *b, float x, float y, float w, fl
         ID2D1GradientStopCollection *coll = NULL; ID2D1LinearGradientBrush *lb = NULL; D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES lp; D2D1_BRUSH_PROPERTIES bp;
         if (!sc || sc->n == 0) return NULL;
         n = sc->n > 32 ? 32 : sc->n; for (i = 0; i < n; i++) sorted[i] = sc->s[i]; qsort(sorted, n, sizeof(Stop *), stop_cmp);
-        for (i = 0; i < n; i++) { gs[i].position = sorted[i]->offset; gs[i].color = to_color(sorted[i]->color, opacity); }
-        if (FAILED(rt->lpVtbl->Base.CreateGradientStopCollection((ID2D1RenderTarget *)rt, gs, n, D2D1_GAMMA_2_2, g->extend == 1 ? D2D1_EXTEND_MODE_WRAP : g->extend == 2 ? D2D1_EXTEND_MODE_MIRROR : D2D1_EXTEND_MODE_CLAMP, &coll))) return NULL;
+        for (i = 0; i < n; i++) { gs[i].position = sorted[i]->offset; gs[i].color = to_color(sorted[i]->color, 1.0f); }
+        if (!(coll = grad_stops(rt, gs, n, g->extend == 1 ? D2D1_EXTEND_MODE_WRAP : g->extend == 2 ? D2D1_EXTEND_MODE_MIRROR : D2D1_EXTEND_MODE_CLAMP))) return NULL;
         if (g->mapping == Windows_UI_Composition_CompositionMappingMode_Absolute) { lp.startPoint.x = g->start.X; lp.startPoint.y = g->start.Y; lp.endPoint.x = g->end.X; lp.endPoint.y = g->end.Y; }
         else { lp.startPoint.x = x + g->start.X * w; lp.startPoint.y = y + g->start.Y * h; lp.endPoint.x = x + g->end.X * w; lp.endPoint.y = y + g->end.Y * h; } /* Relative */
         Mat transform = {g->tm.M11, g->tm.M12, g->tm.M21, g->tm.M22, g->tm.M31, g->tm.M32};
@@ -229,7 +256,7 @@ static ID2D1Brush *make_brush(DTarget *t, CObj *b, float x, float y, float w, fl
         if (g->rotation) transform = mat_mul(transform, mat_rotate(g->rotation));
         transform = mat_mul(transform, mat_translate(g->center.X + g->offset.X - g->anchor.X * w,
                                                        g->center.Y + g->offset.Y - g->anchor.Y * h));
-        bp.opacity = 1.0f; bp.transform = to_d2d(transform);
+        bp.opacity = opacity; bp.transform = to_d2d(transform);
         if (SUCCEEDED(DCB_CreateLinearGradientBrush(rt, &lp, &bp, coll, &lb))) *tmp = 1;
         ID2D1GradientStopCollection_Release(coll); return (ID2D1Brush *)lb;
     }
@@ -282,6 +309,17 @@ static void draw_masked(DTarget *t, MaskB *m, float w, float h, float opacity)
     bbp.extendModeX = D2D1_EXTEND_MODE_CLAMP; bbp.extendModeY = D2D1_EXTEND_MODE_CLAMP; bbp.interpolationMode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
     if (m->mask->cls == CLS_CompositionSurfaceBrush) {
         /* surface mask (A8 glyph runs): its bitmap brush is the opacity brush directly (d2d1 cannot DrawBitmap an A8 bitmap: 0x88982F80) */
+        /* a colour or gradient through it (text, icon glyphs: most masks of a frame): one FillOpacityMask instead of a layer each */
+        if (m->src->cls == CLS_CompositionColorBrush || m->src->cls == CLS_CompositionLinearGradientBrush) {
+            D2D1_RECT_F d, s, box = { 0, 0, w, h }; void *bm = comp_surface_mask_rect((SBrush *)m->mask, w, h, &d, &s); int tmp = 0; ID2D1Brush *br;
+            if (!bm) return;
+            if (d.right - d.left > 0 && d.bottom - d.top > 0 && (br = make_brush(t, m->src, 0, 0, w, h, opacity, &tmp)) != NULL) {
+                int clip = d.left < 0 || d.top < 0 || d.right > w || d.bottom > h; D2D1_ANTIALIAS_MODE am = DCB_(GetAntialiasMode, rt);
+                if (clip) DCB_PushAxisAlignedClip(rt, &box, D2D1_ANTIALIAS_MODE_ALIASED);
+                DCB_(SetAntialiasMode, rt, D2D1_ANTIALIAS_MODE_ALIASED); DCB_(FillOpacityMask, rt, (ID2D1Bitmap *)bm, br, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &d, &s); DCB_(SetAntialiasMode, rt, am);
+                if (clip) DCB_PopAxisAlignedClip(rt);
+                if (tmp) ID2D1Brush_Release(br); }
+            return; }
         ob = (ID2D1BitmapBrush *)comp_surface_make_brush(rt, (SBrush *)m->mask, 0, 0, w, h, 1.0f); if (!ob) return;
         goto layer;
     }
@@ -293,6 +331,14 @@ static void draw_masked(DTarget *t, MaskB *m, float w, float h, float opacity)
         DCB_EndDraw(mdc, NULL, NULL); t->rt = rt;
         brt->lpVtbl->GetBitmap(brt, &mb);
     }
+    /* a colour or gradient through the mask: one FillOpacityMask instead of a layer */
+    if (mb && (m->src->cls == CLS_CompositionColorBrush || m->src->cls == CLS_CompositionLinearGradientBrush)) {
+        int tmp = 0; ID2D1Brush *br = make_brush(t, m->src, 0, 0, w, h, opacity, &tmp);
+        if (br) { D2D1_RECT_F d = { 0, 0, w, h }; D2D1_ANTIALIAS_MODE am = DCB_(GetAntialiasMode, rt);
+            DCB_(SetAntialiasMode, rt, D2D1_ANTIALIAS_MODE_ALIASED); DCB_(FillOpacityMask, rt, mb, br, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, &d, &d); DCB_(SetAntialiasMode, rt, am);
+            if (tmp) ID2D1Brush_Release(br);
+            ((IUnknown *)mb)->lpVtbl->Release((IUnknown *)mb); if (mdc) ((IUnknown *)mdc)->lpVtbl->Release((IUnknown *)mdc); if (brt) ((IUnknown *)brt)->lpVtbl->Release((IUnknown *)brt);
+            return; } }
     if (mb) DCB_(CreateBitmapBrush, rt, mb, &bbp, NULL, &ob);
 layer:
     if (ob && SUCCEEDED(DCB_CreateLayer(rt, NULL, &layer))) {
@@ -389,6 +435,97 @@ static void draw_composite(DTarget *t, CObj *b, float w, float h, float opacity)
     for (i = 0; i < n; i++) if (bm[i]) ((IUnknown *)bm[i])->lpVtbl->Release((IUnknown *)bm[i]);
 }
 
+/* ---- effect graphs drawn with real D2D effects: those with a backdrop source (Mica: tint and luminosity over the blurred wallpaper,
+   dcomp_wallpaper.c; acrylic: blur, tint and noise over what is behind - in-app, or the host's, here the wallpaper) ---- */
+BOOL dc_wallpaper_brush(CObj *b); ID2D1Image *dc_wallpaper_image(ID2D1DeviceContext *rt, HWND target); CObj *dc_system_backdrop(DWORD tid);
+/* CreateBackdropBrush: what the window shows behind (0,0,w,h) - the scene drawn again into a bitmap of that device box, up to the visual
+   whose brush this is (t->cur). Reading the target does not do: clips and opacity are D2D layers, whose content reaches the target only
+   when they are popped. One pass at a time (an in-app backdrop inside one falls back); NULL when none of it is visible */
+static void draw_scene_content(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT h, float ox, float oy);
+static ID2D1Image *inapp_backdrop(DTarget *t, float w, float h)
+{
+    ID2D1DeviceContext *rt = t->rt, *mdc = NULL; ID2D1BitmapRenderTarget *brt = NULL; ID2D1Bitmap *bm = NULL; ID2D1Image *out = NULL;
+    D2D1_MATRIX_3X2_F m, s, keep; D2D1_SIZE_U px; D2D1_SIZE_F sz; D2D1_COLOR_F clear = { 0, 0, 0, 0 }; float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; int i;
+    if (t->bdpass || !t->cur) return NULL;
+    DCB_(GetTransform, rt, &m);
+    for (i = 0; i < 4; i++) { float x = (i & 1) ? w : 0, y = (i & 2) ? h : 0, dx = x * m._11 + y * m._21 + m._31, dy = x * m._12 + y * m._22 + m._32;
+        if (dx < x0) x0 = dx; if (dx > x1) x1 = dx; if (dy < y0) y0 = dy; if (dy > y1) y1 = dy; }
+    if (x0 < t->cull.left) x0 = t->cull.left; if (y0 < t->cull.top) y0 = t->cull.top; if (x1 > t->cull.right) x1 = t->cull.right; if (y1 > t->cull.bottom) y1 = t->cull.bottom;
+    x0 = floorf(x0); y0 = floorf(y0); x1 = ceilf(x1); y1 = ceilf(y1);
+    if (x1 - x0 < 1 || y1 - y0 < 1 || x1 - x0 > 4096 || y1 - y0 > 4096) return NULL;
+    px.width = (UINT32)(x1 - x0); px.height = (UINT32)(y1 - y0); sz.width = (float)px.width; sz.height = (float)px.height;
+    if (FAILED(DCB_(CreateCompatibleRenderTarget, rt, &sz, &px, NULL, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, &brt))) return NULL;
+    if (SUCCEEDED(((IUnknown *)brt)->lpVtbl->QueryInterface((IUnknown *)brt, &IID_ID2D1DeviceContext, (void **)&mdc))) {
+        Visual *cur = t->cur; D2D1_RECT_F cull0 = t->cull, clip0 = t->clipbox, bdbox0 = t->bdbox; int bd0 = t->bd; float crad0 = t->cliprad, brad0 = t->bdrad;
+        t->rt = mdc; t->stop = cur; t->stopped = 0; t->bdpass = 1;
+        t->cull.left = 0; t->cull.top = 0; t->cull.right = sz.width; t->cull.bottom = sz.height; t->clipbox = t->cull; t->bd = 0;
+        DCB_BeginDraw(mdc); DCB_Clear(mdc, &clear);
+        draw_scene_content(t, mdc, t->w, t->h, -x0, -y0);
+        DCB_EndDraw(mdc, NULL, NULL);
+        t->rt = rt; t->stop = NULL; t->stopped = 0; t->bdpass = 0; t->cur = cur;
+        t->cull = cull0; t->clipbox = clip0; t->bdbox = bdbox0; t->bd = bd0; t->cliprad = crad0; t->bdrad = brad0;
+        brt->lpVtbl->GetBitmap(brt, &bm); UREL(mdc); }
+    UREL(brt);
+    keep = m; DCB_SetTransform(rt, &keep);
+    if (bm) { s._11 = 1; s._12 = 0; s._21 = 0; s._22 = 1; s._31 = x0; s._32 = y0; out = (ID2D1Image *)dc_place_image(rt, bm, &s); UREL(bm); }
+    return out;
+}
+static const GUID CLSID_D2D1Opacity_r = {0x811D79A4, 0xDE28, 0x4454, {0x80, 0x94, 0xC6, 0x46, 0x85, 0xF8, 0xBD, 0x4C}};
+static const GUID CLSID_D2D1ColorMatrix_r = {0x921F03D6, 0x641C, 0x47DF, {0x85, 0x2D, 0xB4, 0xBB, 0x61, 0x53, 0xAE, 0x11}};
+typedef struct GraphRun { DTarget *t; const EffGraph *g; CObj **srcs; int ns; float w, h; ID2D1Image *param[8]; IUnknown *keep[64]; int nkeep, failed; } GraphRun;
+static void gr_keep(GraphRun *r, void *u) { if (!u) return; if (r->nkeep < 64) r->keep[r->nkeep++] = (IUnknown *)u; else ((IUnknown *)u)->lpVtbl->Release((IUnknown *)u); }
+#define FXSET(fx, i, ty, p, n) FX(fx, 9, HRESULT (STDMETHODCALLTYPE *)(void *, UINT32, D2D1_PROPERTY_TYPE, const BYTE *, UINT32))(fx, i, ty, (const BYTE *)(p), n)
+/* the image of node k (or of source parameter -(k+1)); NULL = nothing (an unset parameter, an effect that cannot be made) */
+static ID2D1Image *gr_node(GraphRun *r, int k)
+{
+    ID2D1DeviceContext *rt = r->t->rt; const EffNode *nd; IUnknown *fx = NULL; ID2D1Image *in[8], *out = NULL; int i, opac = 0;
+    if (k < 0) { int p = -k - 1; CObj *b = p < r->ns ? r->srcs[p] : NULL;
+        if (p >= 8 || !b) return NULL;
+        if (!r->param[p]) { int bk = dc_backdrop_kind(b); int iw, ih; void *sbm;
+            if (bk >= 2) r->param[p] = dc_wallpaper_image(rt, r->t->hwnd);   /* the host backdrop: Win7 has no picture of the windows behind; the wallpaper */
+            else if (bk == 1) r->param[p] = inapp_backdrop(r->t, r->w, r->h);
+            else if (b->cls == CLS_CompositionSurfaceBrush && ((SBrush *)b)->stretch == 0 && (sbm = comp_surface_bitmap((SBrush *)b, &iw, &ih)) != NULL) {
+                r->param[p] = (ID2D1Image *)sbm; ((IUnknown *)sbm)->lpVtbl->AddRef((IUnknown *)sbm); }   /* natural size: acrylic's noise, tiled by a Border effect */
+            else { OffArg a; a.what = b; a.w = r->w; a.h = r->h; a.off.X = a.off.Y = 0; r->param[p] = (ID2D1Image *)offscreen(r->t, &a, 0); }
+            if (bk && !r->param[p]) r->failed = 1;
+            gr_keep(r, r->param[p]); }
+        return r->param[p]; }
+    nd = &r->g->node[k];
+    for (i = 0; i < nd->nin; i++) in[i] = gr_node(r, nd->in[i]);
+    if (FAILED(rt->lpVtbl->CreateEffect(rt, &nd->clsid, (ID2D1Effect **)&fx)) || !fx) {
+        fx = NULL;
+        if (IsEqualGUID(&nd->clsid, &CLSID_D2D1Opacity_r) && SUCCEEDED(rt->lpVtbl->CreateEffect(rt, &CLSID_D2D1ColorMatrix_r, (ID2D1Effect **)&fx)) && fx) opac = 1;   /* Windows 10's Opacity: alpha scaled by a colour matrix */
+        else { static LONG nl; if (InterlockedIncrement(&nl) <= 8) comp_log("effect graph: D2D effect {%08lX-%04X} not available here: its first input is passed through\n", (unsigned long)nd->clsid.Data1, nd->clsid.Data2);
+            return nd->nin > 0 ? in[0] : NULL; } }
+    if (opac) { float m[20] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1, 0,0,0,0 };
+        for (i = 0; i < nd->nprop; i++) if (nd->prop[i].idx == 0 && nd->prop[i].size == 4) m[15] = *(const float *)nd->prop[i].data;
+        FXSET(fx, 0, D2D1_PROPERTY_TYPE_MATRIX_5X4, m, sizeof m); }
+    else for (i = 0; i < nd->nprop; i++) { D2D1_PROPERTY_TYPE ty = FX(fx, 6, D2D1_PROPERTY_TYPE (STDMETHODCALLTYPE *)(void *, UINT32))(fx, nd->prop[i].idx);   /* ID2D1Properties::GetType: an untyped SetValue was accepted and ignored */
+        HRESULT hr = FXSET(fx, nd->prop[i].idx, ty, nd->prop[i].data, nd->prop[i].size);
+        if (FAILED(hr)) { static LONG nl; if (InterlockedIncrement(&nl) <= 12) comp_log("effect graph: {%08lX} property %u (%u bytes) rejected 0x%08lX\n", (unsigned long)nd->clsid.Data1, nd->prop[i].idx, nd->prop[i].size, (unsigned long)hr); } }
+    if (nd->nin > 0 && !opac) FX(fx, 15, HRESULT (STDMETHODCALLTYPE *)(void *, UINT32))(fx, (UINT32)nd->nin);   /* variable-input effects; fixed ones refuse, harmlessly */
+    for (i = 0; i < nd->nin && (!opac || i < 1); i++) FX(fx, 14, void (STDMETHODCALLTYPE *)(void *, UINT32, ID2D1Image *, BOOL))(fx, (UINT32)i, in[i], TRUE);
+    FX(fx, 18, void (STDMETHODCALLTYPE *)(void *, ID2D1Image **))(fx, &out);
+    gr_keep(r, fx); gr_keep(r, out); return out;
+}
+static int graph_wanted(CObj **srcs, int n) { int i; for (i = 0; i < n; i++) if (dc_backdrop_kind(srcs[i])) return 1; return 0; }
+/* FALSE: a backdrop could not be made (the caller draws the brush's fallback instead) */
+static BOOL draw_graph(DTarget *t, const EffGraph *g, CObj **srcs, int ns, float w, float h, float opacity)
+{
+    GraphRun r; ID2D1Image *img; D2D1_RECT_F clip; ID2D1Layer *layer = NULL; int i;
+    if (w < 1 || h < 1) return TRUE;
+    memset(&r, 0, sizeof r); r.t = t; r.g = g; r.srcs = srcs; r.ns = ns; r.w = w; r.h = h;
+    img = gr_node(&r, g->root);
+    if (img && !r.failed) { clip.left = 0; clip.top = 0; clip.right = w; clip.bottom = h;
+        DCB_PushAxisAlignedClip(t->rt, &clip, D2D1_ANTIALIAS_MODE_ALIASED);
+        if (opacity < 0.999f && SUCCEEDED(DCB_CreateLayer(t->rt, NULL, &layer))) { D2D1_LAYER_PARAMETERS lp; memset(&lp, 0, sizeof lp); lp.contentBounds = clip; lp.maskTransform = id_matrix(); lp.opacity = opacity; DCB_PushLayer(t->rt, &lp, layer); }
+        t->rt->lpVtbl->DrawImage(t->rt, img, NULL, NULL, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        if (layer) { DCB_PopLayer(t->rt); ID2D1Layer_Release(layer); }
+        DCB_PopAxisAlignedClip(t->rt); }
+    for (i = r.nkeep - 1; i >= 0; i--) r.keep[i]->lpVtbl->Release(r.keep[i]);
+    return !r.failed;
+}
+
 /* fill (0,0,w,h) of the current drawing space with any composition brush */
 static void draw_brush_rect(DTarget *t, CObj *b, float w, float h, float opacity)
 {
@@ -407,6 +544,12 @@ static void draw_brush_rect_(DTarget *t, CObj *b, float w, float h, float opacit
         if (sb->surface && sb->surface->cls == CLS_CompositionVisualSurface) { g_pf.vissurfs++; draw_vissurf(t, sb, w, h, opacity); return; }
         g_pf.surfdraws++; comp_surface_draw(t->rt, sb, w, h, opacity); return; }
     if (w <= 0 || h <= 0) return;
+    if (dc_wallpaper_brush(b)) { ID2D1Image *img = dc_wallpaper_image(t->rt, t->hwnd); D2D1_RECT_F clip; if (!img) return;   /* the bare blurred wallpaper */
+        clip.left = 0; clip.top = 0; clip.right = w; clip.bottom = h; DCB_PushAxisAlignedClip(t->rt, &clip, D2D1_ANTIALIAS_MODE_ALIASED);
+        t->rt->lpVtbl->DrawImage(t->rt, img, NULL, NULL, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER); DCB_PopAxisAlignedClip(t->rt);
+        ((IUnknown *)img)->lpVtbl->Release((IUnknown *)img); return; }
+    { CObj *gs[8]; int gn = 0; const EffGraph *g = b->cls == CLS_CompositionEffectBrush ? comp_effect_graph(b, gs, 8, &gn) : NULL;
+      if (g && graph_wanted(gs, gn)) { g_pf.composites++; if (draw_graph(t, g, gs, gn, w, h, opacity)) return; } }
     { UINT32 m; CObj *s[1]; if (b->cls == CLS_CompositionEffectBrush && comp_effect_composite(b, &m, s, 1) > 0) { g_pf.composites++; draw_composite(t, b, w, h, opacity); return; } }
     { CObj *ls[8]; float lo[8]; int k, nl = b->cls == CLS_CompositionEffectBrush ? comp_effect_layers(b, ls, lo, 8) : 0;   /* layered effect brush: its sources, bottom to top */
       if (nl > 0) {
@@ -494,6 +637,28 @@ static void draw_shape(DTarget *t, CObj *sh, Mat pm, float opacity)
     }
 }
 
+/* Rounded clips (XAML's corner radii, dozens per frame) are D2D layers with a geometric mask, rebuilt on every push: most of a frame's
+   CPU time. They only change what is drawn where something reaches into a corner: XAML draws rounded faces through masks that are
+   already round, so only other content counts. Does any sprite (other than a mask brush) or shape in this subtree touch one of the four
+   corner boxes cn (device space)? Unusual trees answer yes: the layer stays. */
+static D2D1_RECT_F dev_bbox(const Mat *m, float l, float tp, float r, float b);
+static int rect_hits(const D2D1_RECT_F *a, const D2D1_RECT_F *b);
+static int reaches_corner(Visual *v, Mat world, float ew, float eh, const D2D1_RECT_F *cn, int depth, int *budget)
+{
+    int i, own = 0;
+    if (!v->visible || v->opacity <= 0.0f) return 0;
+    if (--*budget < 0 || depth > 8) return 1;
+    if (comp_is_a(v->o.cls, CLS_SpriteVisual) && ((Sprite *)v)->brush) own = ((Sprite *)v)->brush->cls != CLS_CompositionMaskBrush;
+    else if (v->o.cls == CLS_ShapeVisual) own = 1;
+    else if (!comp_is_a(v->o.cls, CLS_ContainerVisual)) return 1;   /* anything else (layer, redirect visuals ...) */
+    if (own) { D2D1_RECT_F bb = dev_bbox(&world, 0, 0, ew, eh); for (i = 0; i < 4; i++) if (rect_hits(&bb, &cn[i])) return 1; }
+    if (comp_is_a(v->o.cls, CLS_ContainerVisual)) { Container *c = (Container *)v;
+        for (i = 0; i < c->nkids; i++) { Visual *k = c->kids[i]; float kw, kh; Mat lm;
+            if (k->parentForTransform && k->parentForTransform != k->parent) return 1;
+            lm = visual_local_matrix(k, 0, 0, ew, eh, &kw, &kh);
+            if (reaches_corner(k, mat_mul(lm, world), kw, kh, cn, depth + 1, budget)) return 1; } }
+    return 0;
+}
 /* clip a visual: returns 0 none, 1 axis-aligned clip pushed, 2 layer pushed (caller pops; *layer / *geo to release) */
 static int push_clip(DTarget *t, Visual *v, Mat world, float ew, float eh, ID2D1Layer **layer, ID2D1Geometry **geo)
 {
@@ -504,6 +669,11 @@ static int push_clip(DTarget *t, Visual *v, Mat world, float ew, float eh, ID2D1
         if (c->rect) { r.left = c->L; r.top = c->T; r.right = c->R; r.bottom = c->B; for (k = 0; k < 4; k++) { if (c->rad[k].X > rx) rx = c->rad[k].X; if (c->rad[k].Y > ry) ry = c->rad[k].Y; } }   /* RectangleClip: absolute; one radius for all corners */
         else { r.left = c->l; r.top = c->t; r.right = ew - c->r; r.bottom = eh - c->b; }
         if (r.right < r.left) r.right = r.left; if (r.bottom < r.top) r.bottom = r.top;
+        if ((rx > 0 || ry > 0) && fabsf(world.b) < 1e-6f && fabsf(world.c) < 1e-6f) {   /* a plain rectangle clip when no corner is reached */
+            float ry2 = ry > 0 ? ry : rx, rx2 = rx > 0 ? rx : ry; int budget = 48; D2D1_RECT_F cn[4];
+            cn[0] = dev_bbox(&world, r.left, r.top, r.left + rx2, r.top + ry2); cn[1] = dev_bbox(&world, r.right - rx2, r.top, r.right, r.top + ry2);
+            cn[2] = dev_bbox(&world, r.left, r.bottom - ry2, r.left + rx2, r.bottom); cn[3] = dev_bbox(&world, r.right - rx2, r.bottom - ry2, r.right, r.bottom);
+            if (!reaches_corner(v, world, ew, eh, cn, 0, &budget)) rx = ry = 0; }
         if ((rx > 0 || ry > 0) && f) { D2D1_ROUNDED_RECT rr; ID2D1RoundedRectangleGeometry *rg = NULL; rr.rect = r; rr.radiusX = rx; rr.radiusY = ry > 0 ? ry : rx;
             if (SUCCEEDED(ID2D1Factory_CreateRoundedRectangleGeometry(f, &rr, &rg))) g = (ID2D1Geometry *)rg; }
         else if (fabsf(world.b) < 1e-6f && fabsf(world.c) < 1e-6f) {
@@ -527,7 +697,11 @@ static int push_clip(DTarget *t, Visual *v, Mat world, float ew, float eh, ID2D1
       /* pre-transform the mask into device space: unambiguous whatever the render target's transform semantics are */
       if (FAILED(ID2D1Factory_CreateTransformedGeometry(f, g, &wm, &tg)) || FAILED(DCB_CreateLayer(rt, NULL, layer))) { ID2D1Geometry_Release(g); if (tg) ID2D1TransformedGeometry_Release(tg); return 0; }
       ID2D1Geometry_Release(g); *geo = (ID2D1Geometry *)tg; DCB_SetTransform(rt, &id);
-      lp.contentBounds.left = -FLT_MAX; lp.contentBounds.top = -FLT_MAX; lp.contentBounds.right = FLT_MAX; lp.contentBounds.bottom = FLT_MAX;
+      /* the layer only as large as its mask's device box within what is visible */
+      if (FAILED(ID2D1Geometry_GetBounds(*geo, NULL, &lp.contentBounds))) { lp.contentBounds.left = -FLT_MAX; lp.contentBounds.top = -FLT_MAX; lp.contentBounds.right = FLT_MAX; lp.contentBounds.bottom = FLT_MAX; }
+      if (lp.contentBounds.left < t->cull.left) lp.contentBounds.left = t->cull.left; if (lp.contentBounds.top < t->cull.top) lp.contentBounds.top = t->cull.top;
+      if (lp.contentBounds.right > t->cull.right) lp.contentBounds.right = t->cull.right; if (lp.contentBounds.bottom > t->cull.bottom) lp.contentBounds.bottom = t->cull.bottom;
+      if (lp.contentBounds.right < lp.contentBounds.left) lp.contentBounds.right = lp.contentBounds.left; if (lp.contentBounds.bottom < lp.contentBounds.top) lp.contentBounds.bottom = lp.contentBounds.top;
       lp.geometricMask = *geo; lp.maskAntialiasMode = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE; lp.maskTransform = id; lp.opacity = 1.0f; lp.opacityBrush = NULL; lp.layerOptions = D2D1_LAYER_OPTIONS_NONE;
       DCB_PushLayer(rt, &lp, *layer); g_pf.layers++; }
     return 2;
@@ -558,6 +732,7 @@ static void draw_visual(DTarget *t, Visual *v, float pw, float ph, Mat pm, float
 {
     ID2D1DeviceContext *rt = t->rt; Mat lm, world; float ew, eh, op; int i, pushed, self = 1; ID2D1Layer *layer = NULL; ID2D1Geometry *geo = NULL; D2D1_RECT_F cull0 = t->cull, clip0 = t->clipbox; int bd0 = t->bd; float crad0 = t->cliprad;
     if (!v->visible) return;
+    if (t->stop && (t->stopped || v == t->stop)) { t->stopped = 1; return; }   /* an in-app backdrop: only what is behind `stop` */
     g_pf.visuals++;
     /* ParentForTransform (dcomp SetTransformParent/2): the visual is positioned relative to that visual instead of its tree parent. XAML hangs
        scrolled content off a visual that carries the scroll offset this way (ScrollViewer contents stayed put while the thumb moved) */
@@ -614,7 +789,7 @@ static void draw_visual(DTarget *t, Visual *v, float pw, float ph, Mat pm, float
         DCB_SetTransform(rt, &wm);
         DCB_SetAntialiasMode(rt, v->borderMode == Windows_UI_Composition_CompositionBorderMode_Hard ? D2D1_ANTIALIAS_MODE_ALIASED : D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         if (((Sprite *)v)->brush) g_pf.sprites++;
-        fill_sprite(t, (Sprite *)v, ew, eh, t->bd ? op * (t->popup ? POPUP_TINT : MAIN_TINT) : op);
+        t->cur = v; fill_sprite(t, (Sprite *)v, ew, eh, t->bd ? op * (t->popup ? POPUP_TINT : MAIN_TINT) : op);
     }
     if (self && v->o.cls == CLS_ShapeVisual) {
         PCol *pc = (PCol *)((ShapeVisual *)v)->shapes; UINT32 k; PF_T0; if (pc) for (k = 0; k < pc->n; k++) draw_shape(t, pc->s[k], world, op); PF_T1(ms_shape);
@@ -697,13 +872,12 @@ static void repaint_children_above(DTarget *t)
         if (!GetPropW(s, PROP_TARGET) || !IsWindowVisible(s) || !GetWindowRect(s, &r) || r.right <= me.left || r.left >= me.right || r.bottom <= me.top || r.top >= me.bottom) continue;
         InvalidateRect(s, NULL, FALSE); }
 }
-static void draw_scene(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT h)
+/* what draw_scene draws after the clear; (ox, oy) = where the window's (0,0) is in dc (an in-app backdrop pass draws a part of it) */
+static void draw_scene_content(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT h, float ox, float oy)
 {
-    D2D1_COLOR_F clear = { 0, 0, 0, 0 };   /* transparent: what WinUI leaves undrawn is glass (Mica's place), black outside it */ D2D1_MATRIX_3X2_F id = id_matrix(); Mat m = mat_id(); Visual *root = t->root;
-    ID2D1DeviceContext *save = t->rt; t->rt = dc;                                         /* the draw helpers use t->rt */
-    t->cull.left = 0; t->cull.top = 0; t->cull.right = (float)w; t->cull.bottom = (float)h;
-    t->clipbox = t->cull; t->bd = 0; t->cliprad = 0; t->bdrad = 0; memset(&t->bdbox, 0, sizeof t->bdbox);
-    DCB_SetTransform(dc, &id); DCB_Clear(dc, &clear);
+    D2D1_MATRIX_3X2_F id = id_matrix(); Mat m = mat_id(); Visual *root = t->root;
+    id._31 = ox; id._32 = oy; m.e = ox; m.f = oy;
+    DCB_SetTransform(dc, &id);
     /* a system backdrop requested through DWM (Mica: wxrsys DwmSetWindowAttribute 38 made the window Aero glass): Mica's fallback colour as
        a tint under the content, so pages that are transparent over it (Notepad's Settings, the area behind its dialogs) stay readable */
     /* WinUI 3 puts pages and dialogs in child islands (DesktopChildSiteBridge) that span the window: those carry the tint too */
@@ -714,9 +888,24 @@ static void draw_scene(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT h)
         if (sb >= 3 && sb <= 5) { int dark = (ULONG_PTR)GetPropW(top, L"wxr.darkmode") != 1; D2D1_RECT_F rc = { 0, 0, (float)w, (float)h };
             D2D1_COLOR_F k; k.r = k.g = k.b = dark ? 0x20 / 255.0f : 0xF3 / 255.0f; k.a = MAIN_TINT;
             ID2D1SolidColorBrush_SetColor(t->solid, &k); DCB_FillRectangle(dc, &rc, (ID2D1Brush *)t->solid); } }
-    draw_scene_under(t, dc); DCB_SetTransform(dc, &id);
+    /* a XAML window's system backdrop (WinUI 2 Mica through ICompositionSupportsSystemBackdrop, dcomp_wallpaper.c): under everything, over
+       the whole window (child targets that span it carry it too) */
+    if (t->hwnd && !t->popup) { HWND top = t->hwnd; RECT pc, me; CObj *sb;
+        if (GetWindowLongW(t->hwnd, GWL_STYLE) & WS_CHILD) { top = GetAncestor(t->hwnd, GA_ROOT); GetClientRect(top, &pc); GetWindowRect(t->hwnd, &me);
+            if (me.right - me.left < pc.right - 2 || (me.bottom - me.top) * 4 < pc.bottom * 3) top = NULL; }
+        if (top && (sb = dc_system_backdrop(GetWindowThreadProcessId(top, NULL))) != NULL) { draw_brush_rect(t, sb, (float)w, (float)h, 1.0f); comp_release(sb); DCB_SetTransform(dc, &id); } }
+    if (!t->stop) { draw_scene_under(t, dc); DCB_SetTransform(dc, &id); }
     if (!root && !t->root_explicit) root = pick_root(t);
     if (root) draw_visual(t, root, (float)w, (float)h, m, 1.0f);
+}
+static void draw_scene(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT h)
+{
+    D2D1_COLOR_F clear = { 0, 0, 0, 0 };   /* transparent: what WinUI leaves undrawn is glass (Mica's place), black outside it */ D2D1_MATRIX_3X2_F id = id_matrix();
+    ID2D1DeviceContext *save = t->rt; t->rt = dc;                                         /* the draw helpers use t->rt */
+    t->cull.left = 0; t->cull.top = 0; t->cull.right = (float)w; t->cull.bottom = (float)h;
+    t->clipbox = t->cull; t->bd = 0; t->cliprad = 0; t->bdrad = 0; memset(&t->bdbox, 0, sizeof t->bdbox);
+    DCB_SetTransform(dc, &id); DCB_Clear(dc, &clear);
+    draw_scene_content(t, dc, w, h, 0, 0);
     t->rt = save;
 }
 /* render diagnostics: tree statistics (visuals, sprites with a brush, brush classes) */

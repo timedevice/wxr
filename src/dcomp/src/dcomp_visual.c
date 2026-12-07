@@ -560,7 +560,8 @@ HRESULT dc_compositor_qi_extra(CObj *o, REFIID r, void **p)
             {0xa48130a1,0xb7c4,0x46f7,{0xb9,0xbf,0xda,0xf4,0x3a,0x44,0xe6,0xee}}, {0x3b64a6bf,0x5f97,0x4c94,{0x86,0xe5,0x04,0x2d,0xd3,0x86,0xb2,0x7d}} };
         int k; for (k = 0; k < DC_NPROBE; k++) if (IsEqualGUID(r, &probe[k])) { char g[40]; comp_log("Compositor QI %s -> probe table Q%d\n", dc_guid(r, g), k); return give(c, 20 + k, DCVT_Q[k], o, p); }
     }
-    if (IsEqualGUID(r, &DCIID_RefuseMica) || IsEqualGUID(r, &DCIID_RefusePointer)) return E_NOINTERFACE;               /* must stay refused (wine-uwp): answering makes WinUI use Mica / crashes the light code */
+    if (dc_wallpaper_compositor_qi(o, r, p) == S_OK) return S_OK;                                                    /* Mica's blurred wallpaper (dcomp_wallpaper.c) */
+    if (IsEqualGUID(r, &DCIID_RefusePointer)) return E_NOINTERFACE;                                                  /* must stay refused (wine-uwp): answering crashes the light code */
     if (dc_desktop_interop_qi(o, r, p) == S_OK) return S_OK;
     return dc_compositor_interop_qi(o, r, p);
 }

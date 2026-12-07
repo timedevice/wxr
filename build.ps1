@@ -52,7 +52,7 @@ if ($Targets -contains 'dcomp') {
     function CC([string[]]$a) { & $cc @FL @a; if ($LASTEXITCODE) { throw "compile failed: $a" } }
     Remove-Item "$o\*.o" -ErrorAction SilentlyContinue
     CC @('-DDllGetActivationFactory=comp_engine_GetFactory','-c','src/comp_core.c','-o',"$o/comp_core.o")
-    foreach ($f in 'comp_visual','comp_brush2','comp_effect','comp_anim','comp_shapes','comp_batch','comp_expr','comp_eval','comp_light','comp_interact','dcomp_obj','dcomp_render','dcomp_surface','dcomp_visual','dcomp_textproxy','dcomp_manip','dcomp_main') { CC @('-c',"src/$f.c",'-o',"$o/$f.o") }
+    foreach ($f in 'comp_visual','comp_brush2','comp_effect','comp_anim','comp_shapes','comp_batch','comp_expr','comp_eval','comp_light','comp_interact','dcomp_obj','dcomp_render','dcomp_surface','dcomp_visual','dcomp_textproxy','dcomp_manip','dcomp_wallpaper','dcomp_main') { CC @('-c',"src/$f.c",'-o',"$o/$f.o") }
     foreach ($f in 'dcomp_tables','dcomp_iids') { CC @('-c',"gen/$f.c",'-o',"$o/$f.o") }
     # generated stubs only for CI_ methods no hand-written source defines: a method implemented in src\ loses its stub here
     $defs = & nm (Get-ChildItem "$o\comp_*.o","$o\dcomp_*.o" | Where-Object { $_.Name -notin 'comp_gen.o','comp_stubs.o' } | ForEach-Object FullName) |

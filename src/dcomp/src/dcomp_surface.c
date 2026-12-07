@@ -432,6 +432,18 @@ void *comp_surface_bitmap(SBrush *b, int *w, int *h)
     s = b ? ds_of(b->surface) : NULL; if (!s || !s->w || !s->h || FAILED(ds_ensure(s))) return NULL;
     *w = s->w; *h = s->h; return s->bmp;
 }
+/* a surface brush as an opacity mask over (0,0,w,h): its bitmap (not AddRef'd) and where it lands (the same placement as
+   comp_surface_make_brush); NULL when it has no drawable surface */
+void *comp_surface_mask_rect(SBrush *b, float w, float h, D2D1_RECT_F *dst, D2D1_RECT_F *src)
+{
+    DSurf *s; float dx, dy, dw, dh;
+    sb_resolve(b);
+    s = ds_of(b->surface); if (!s || !s->w || !s->h || FAILED(ds_ensure(s))) return NULL;
+    sb_dest(b, (float)s->w, (float)s->h, w, h, &dx, &dy, &dw, &dh);
+    dst->left = dx; dst->top = dy; dst->right = dx + dw; dst->bottom = dy + dh;
+    src->left = 0; src->top = 0; src->right = (float)s->w; src->bottom = (float)s->h;
+    return s->bmp;
+}
 /* diagnostics (tree dump): has the surface been drawn (valid, version), and how many pixels have non-zero alpha (GPU copy to a staging texture) */
 int comp_surface_census(SBrush *b, int *valid, LONG *version)
 {

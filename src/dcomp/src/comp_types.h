@@ -102,6 +102,14 @@ void comp_register_impls_effect(void);
 /* comp_effect.c: the solid colour an effect brush (acrylic) is drawn with; 0 = draws nothing */
 int comp_effect_brush_color(CObj *b, Col *out);
 int comp_effect_layers(CObj *b, CObj **srcs, float *op, int max);          /* layered effect brush: sources bottom to top + opacities */
+/* an effect graph as D2D effects (snapshot taken by CreateEffectFactory): node inputs are node indices, or -(k+1) for source parameter k */
+#define EFFG_MAXNODE 24
+#define EFFG_MAXPROP 12
+typedef struct EffProp { UINT32 idx, size; BYTE data[80]; } EffProp;
+typedef struct EffNode { GUID clsid; int nin; int in[8]; int nprop; EffProp prop[EFFG_MAXPROP]; } EffNode;
+typedef struct EffGraph { int n, root; EffNode node[EFFG_MAXNODE]; } EffGraph;
+void dc_backdrop_set_host(CObj *b);   /* CreateHostBackdropBrush's brush (dcomp_wallpaper.c) */
+const EffGraph *comp_effect_graph(CObj *b, CObj **srcs, int max, int *nsrc);   /* NULL = the brush's factory has no translated graph */
 int comp_effect_prop(CObj *b, const WCHAR *path, int set, float *v);       /* 'OpacityEffect.Opacity' of a layered effect brush */
 typedef struct Stop { CObj o; float offset; Col color; } Stop;
 typedef struct StopColl { CObj o; Stop **s; UINT32 n, cap; } StopColl;

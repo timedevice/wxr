@@ -4,7 +4,9 @@
  * are not rendered here (a real blur costs every frame). Instead the factory walks the
  * graph once, collects every colour layer (D2D1 Flood effects = Win2D ColorSourceEffect), composites them in graph order and makes the result
  * opaque; brushes from that factory fill with it. This is what acrylic looks like when Windows itself falls back (transparency effects off).
- * A graph without colour layers keeps drawing nothing, as before. */
+ * A graph without colour layers keeps drawing nothing, as before.
+ * Every factory also keeps its graph as D2D effects (eff_build_graph); a brush one of whose sources is a backdrop brush (Mica's blurred
+ * wallpaper, acrylic's in-app or host backdrop) is drawn through that graph with real D2D effects instead of the fallbacks above. */
 #include "comp_types.h"
 
 #define CI_(i, m) CI_##i##_##m
@@ -18,8 +20,8 @@
    animating 'OpacityEffect.Opacity'. Such a brush draws its source parameters bottom to top, each with the product of the Opacity /
    CrossFade weights above it (lop); lopname = "<effect name>." of the nearest such effect, the prefix of its animatable property.
    Blend modes, blurs, saturation ... are not applied. */
-typedef struct EffFact { CObj o; Col color; BYTE has; BYTE composite; BYTE layered; UINT32 mode; int nsrc; WCHAR names[EFF_MAXSRC][40]; float lop[EFF_MAXSRC]; WCHAR lopname[EFF_MAXSRC][40]; } EffFact;
-typedef struct EffBrush { CObj o; Col color; BYTE has; BYTE composite; BYTE layered; UINT32 mode; int nsrc; WCHAR names[EFF_MAXSRC][40]; float lop[EFF_MAXSRC]; WCHAR lopname[EFF_MAXSRC][40]; CObj *srcs[EFF_MAXSRC]; } EffBrush;
+typedef struct EffFact { CObj o; Col color; BYTE has; BYTE composite; BYTE layered; UINT32 mode; int nsrc; WCHAR names[EFF_MAXSRC][40]; float lop[EFF_MAXSRC]; WCHAR lopname[EFF_MAXSRC][40]; EffGraph *graph; } EffFact;
+typedef struct EffBrush { CObj o; Col color; BYTE has; BYTE composite; BYTE layered; UINT32 mode; int nsrc; WCHAR names[EFF_MAXSRC][40]; float lop[EFF_MAXSRC]; WCHAR lopname[EFF_MAXSRC][40]; CObj *srcs[EFF_MAXSRC]; CObj *fact; } EffBrush;
 
 static const GUID IID_GfxEffectD2D1Interop_ = {0x2FC57384, 0xA068, 0x44D7, {0xA3, 0x31, 0x30, 0x98, 0x2F, 0xCF, 0x71, 0x77}};
 static const GUID CLSID_D2D1Flood_ = {0x61C23C20, 0xAE69, 0x4D8E, {0x94, 0xCF, 0x50, 0x07, 0x8D, 0xF6, 0x38, 0xF2}};
@@ -108,6 +110,94 @@ static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, i
             src->lpVtbl->Release(src); } }
     ip->lpVtbl->Release(ip);
 }
+/* The graph as D2D effects (IGraphicsEffectD2D1Interop hands out D2D CLSIDs, D2D property indices and values already converted to D2D's
+   units), for dcomp_render.c to build with real effects. IPropertyValue: 6 get_Type, 15 GetSingle, 11 GetInt32, 12 GetUInt32, 16 GetDouble,
+   17 GetChar16, 18 GetBoolean, 33 GetSingleArray. Returns the node index, -(k+1) for source parameter k, or EFFG_FAIL. */
+#define EFFG_FAIL (-1000)
+static int eff_param(EffFact *f, const WCHAR *name)
+{
+    int i; for (i = 0; i < f->nsrc; i++) if (!_wcsicmp(f->names[i], name)) return i;
+    if (f->nsrc >= EFF_MAXSRC) return -1;
+    lstrcpynW(f->names[f->nsrc], name, 40); f->lop[f->nsrc] = 1.0f; f->lopname[f->nsrc][0] = 0; return f->nsrc++;
+}
+static int eff_prop(IUnknown *pv, EffProp *o)
+{
+    int ty = 0; HRESULT hr = E_FAIL;
+    if (FAILED(VT(pv, 6, HRESULT (STDMETHODCALLTYPE *)(void *, int *))(pv, &ty))) return 0;
+    switch (ty) {
+    case 4: hr = VT(pv, 11, HRESULT (STDMETHODCALLTYPE *)(void *, INT32 *))(pv, (INT32 *)o->data); o->size = 4; break;     /* Int32 */
+    case 5: hr = VT(pv, 12, HRESULT (STDMETHODCALLTYPE *)(void *, UINT32 *))(pv, (UINT32 *)o->data); o->size = 4; break;   /* UInt32 */
+    case 8: hr = VT(pv, 15, HRESULT (STDMETHODCALLTYPE *)(void *, float *))(pv, (float *)o->data); o->size = 4; break;      /* Single */
+    case 9: { double d = 0; hr = VT(pv, 16, HRESULT (STDMETHODCALLTYPE *)(void *, double *))(pv, &d); *(float *)o->data = (float)d; o->size = 4; break; }
+    case 11: { BYTE b = 0; hr = VT(pv, 18, HRESULT (STDMETHODCALLTYPE *)(void *, BYTE *))(pv, &b); *(BOOL *)o->data = b != 0; o->size = 4; break; }   /* Boolean */
+    case 1032: { UINT32 n = 0; float *v = NULL; hr = VT(pv, 33, HRESULT (STDMETHODCALLTYPE *)(void *, UINT32 *, float **))(pv, &n, &v);              /* SingleArray */
+        if (SUCCEEDED(hr) && v && n && n * 4 <= sizeof o->data) { memcpy(o->data, v, n * 4); o->size = n * 4; } else hr = E_FAIL;
+        if (v) CoTaskMemFree(v); break; }
+    }
+    return SUCCEEDED(hr);
+}
+static int eff_graph(IUnknown *e, EffFact *f, EffGraph *g, int depth)
+{
+    IUnknown *ip = NULL, *sp = NULL; HSTRING hn = NULL; UINT n = 0, np = 0, i; int k, r = EFFG_FAIL; EffNode *nd;
+    if (!e || depth > 16) return EFFG_FAIL;
+    if (SUCCEEDED(e->lpVtbl->QueryInterface(e, &IID_EffSrcParam_, (void **)&sp)) && sp) {
+        WCHAR name[40] = L"";
+        if (SUCCEEDED(VT(sp, 6, HRESULT (STDMETHODCALLTYPE *)(void *, HSTRING *))(sp, &hn))) { const WCHAR *s = WindowsGetStringRawBuffer(hn, NULL); lstrcpynW(name, s ? s : L"", 40); WindowsDeleteString(hn); }
+        sp->lpVtbl->Release(sp); k = eff_param(f, name); return k < 0 ? EFFG_FAIL : -(k + 1); }
+    if (g->n >= EFFG_MAXNODE || FAILED(e->lpVtbl->QueryInterface(e, &IID_GfxEffectD2D1Interop_, (void **)&ip)) || !ip) return EFFG_FAIL;
+    k = g->n++; nd = &g->node[k]; memset(nd, 0, sizeof *nd);
+    if (FAILED(VT(ip, 3, HRESULT (STDMETHODCALLTYPE *)(void *, GUID *))(ip, &nd->clsid))) goto out;
+    VT(ip, 8, HRESULT (STDMETHODCALLTYPE *)(void *, UINT *))(ip, &n); if (n > 8) goto out;
+    for (i = 0; i < n; i++) { IUnknown *src = NULL; int s = EFFG_FAIL;
+        if (SUCCEEDED(VT(ip, 7, HRESULT (STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &src)) && src) { s = eff_graph(src, f, g, depth + 1); src->lpVtbl->Release(src); }
+        if (s == EFFG_FAIL) goto out; nd->in[i] = s; }
+    nd->nin = (int)n;
+    VT(ip, 5, HRESULT (STDMETHODCALLTYPE *)(void *, UINT *))(ip, &np);
+    for (i = 0; i < np && nd->nprop < EFFG_MAXPROP; i++) { IUnknown *pv = NULL;
+        if (SUCCEEDED(VT(ip, 6, HRESULT (STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &pv)) && pv) {
+            EffProp *o = &nd->prop[nd->nprop]; o->idx = i; if (eff_prop(pv, o)) nd->nprop++; pv->lpVtbl->Release(pv); } }
+    {   /* Windows.UI.Composition draws BlendEffectMode Color as D2D Luminosity and Luminosity as Color, and WinUI's Mica and Acrylic
+           graphs are written for that ("names ... are flipped" in MicaController.cpp): do the same, or Mica loses the wallpaper's hue */
+        static const GUID blend = { 0x81C5B77B, 0x13F8, 0x4CDD, { 0xAD, 0x20, 0xC8, 0x90, 0x54, 0x7A, 0xC6, 0x5D } };
+        if (IsEqualGUID(&nd->clsid, &blend)) for (i = 0; i < (UINT)nd->nprop; i++) if (nd->prop[i].idx == 0 && nd->prop[i].size == 4) {
+            UINT32 m; memcpy(&m, nd->prop[i].data, 4); if (m == 22 || m == 23) { m = 45 - m; memcpy(nd->prop[i].data, &m, 4); } } }
+    r = k;
+out:
+    ip->lpVtbl->Release(ip); return r;
+}
+static void eff_graph_log(const EffGraph *g, int k, int depth, const EffFact *f)
+{
+    const EffNode *nd; int i;
+    if (k < 0) { comp_log("effect graph: %*ssource parameter '%ls'\n", depth * 2, "", f->names[-k - 1]); return; }
+    nd = &g->node[k]; comp_log("effect graph: %*s{%08lX-%04X} %d input(s), %d propert%s\n", depth * 2, "", (unsigned long)nd->clsid.Data1, nd->clsid.Data2, nd->nin, nd->nprop, nd->nprop == 1 ? "y" : "ies");
+    for (i = 0; i < nd->nin; i++) eff_graph_log(g, nd->in[i], depth + 1, f);
+}
+/* after the mode is chosen: every parameter it did not record yet is added (a solid-colour graph records none), so SetSourceParameter keeps them */
+static void eff_build_graph(EffFact *f, IUnknown *graph)
+{
+    EffGraph *g = (EffGraph *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(EffGraph)); int saved = f->nsrc, root; static LONG nl;
+    if (!g) return;
+    root = eff_graph(graph, f, g, 0);
+    if (root < 0) { f->nsrc = saved; HeapFree(GetProcessHeap(), 0, g); return; }   /* not translatable (or a bare parameter): the modes above stay */
+    g->root = root; f->graph = g;
+    if (InterlockedIncrement(&nl) <= 6) { comp_log("effect factory: graph of %d D2D effect(s) kept (drawn with real effects over the blurred wallpaper)\n", g->n); eff_graph_log(g, root, 1, f); }
+}
+/* Reveal (XAML's RevealBrush: list items, DropDownButtons - Programmer mode's radix rows, Bitwise / Bit shift): its graph lights a flat
+   grey surface with a SceneLightingEffect (pointer and ambient lights) and turns the lit result into alpha. Its colour layers are the
+   lighting's inputs, not colours to show: flattened they made opaque #7F7F7F boxes. Lights are not rendered here, so such a graph draws
+   nothing - what Reveal shows on Windows while no light falls on the element. */
+static const GUID IID_SceneLighting_ = {0x91BB5E52, 0x95D1, 0x4F8B, {0x9A, 0x5A, 0x64, 0x08, 0xB2, 0x4B, 0x8C, 0x6A}};
+static int eff_lit(IUnknown *e, int depth)
+{
+    IUnknown *ip = NULL; UINT n = 0, i; int lit = 0;
+    if (!e || depth > 16) return 0;
+    if (SUCCEEDED(e->lpVtbl->QueryInterface(e, &IID_SceneLighting_, (void **)&ip)) && ip) { ip->lpVtbl->Release(ip); return 1; }
+    if (FAILED(e->lpVtbl->QueryInterface(e, &IID_GfxEffectD2D1Interop_, (void **)&ip)) || !ip) return 0;
+    if (SUCCEEDED(VT(ip, 8, HRESULT (STDMETHODCALLTYPE *)(void *, UINT *))(ip, &n)))
+        for (i = 0; i < n && i < 16 && !lit; i++) { IUnknown *src = NULL;
+            if (SUCCEEDED(VT(ip, 7, HRESULT (STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &src)) && src) { lit = eff_lit(src, depth + 1); src->lpVtbl->Release(src); } }
+    ip->lpVtbl->Release(ip); return lit;
+}
 static HRESULT make_factory(W(ICompositor) *This, void *graph, W(ICompositionEffectFactory) **result)
 {
     CObj *c = OBJ_OF(This), *o; EffFact *f; HRESULT hr; float acc[4] = { 0, 0, 0, 0 }; int found = 0;
@@ -116,6 +206,9 @@ static HRESULT make_factory(W(ICompositor) *This, void *graph, W(ICompositionEff
     f = (EffFact *)o;
     if (eff_composite((IUnknown *)graph, f)) { static LONG n; f->composite = 1;
         if (InterlockedIncrement(&n) <= 5) comp_log("effect factory: Composite mode %u over %d source parameter(s) ('%ls', '%ls') -> drawn with D2D Composite\n", f->mode, f->nsrc, f->names[0], f->nsrc > 1 ? f->names[1] : L"");
+        eff_build_graph(f, (IUnknown *)graph); hr = comp_return_default(o, (void **)result); comp_release(o); return hr; }
+    if (eff_lit((IUnknown *)graph, 0)) { static LONG n;
+        if (InterlockedIncrement(&n) <= 3) comp_log("effect factory: lit by a SceneLightingEffect (Reveal) -> draws nothing (no lights rendered)\n");
         hr = comp_return_default(o, (void **)result); comp_release(o); return hr; }
     eff_walk((IUnknown *)graph, acc, &found, 0);
     if (found && acc[3] > 0) {    /* un-premultiply against the accumulated coverage, then opaque */
@@ -125,6 +218,7 @@ static HRESULT make_factory(W(ICompositor) *This, void *graph, W(ICompositionEff
         f->nsrc = 0; eff_layers((IUnknown *)graph, f, 1.0f, L"", 0, log);
         if (f->nsrc > 0) { f->layered = 1; if (log) comp_log("effect factory: %d source parameter(s), no colour layer -> drawn as layers (opacity only)\n", f->nsrc); }
         else if (log) comp_log("effect factory: no colour layer and no source parameter in the graph; its brushes draw nothing\n"); }
+    eff_build_graph(f, (IUnknown *)graph);
     hr = comp_return_default(o, (void **)result); comp_release(o); return hr;
 }
 HRESULT STDMETHODCALLTYPE CI_(ICompositor, CreateEffectFactory)(W(ICompositor) *This, Windows_Graphics_Effects_IGraphicsEffect *g, W(ICompositionEffectFactory) **r)
@@ -136,6 +230,7 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionEffectFactory, CreateBrush)(W(IComposi
     EffFact *f = (EffFact *)OBJ_OF(This); CObj *o; HRESULT hr;
     if (!result) return E_POINTER; *result = NULL;
     o = comp_new(CLS_CompositionEffectBrush, f->o.comp); if (!o) return E_OUTOFMEMORY;
+    ((EffBrush *)o)->fact = &f->o; comp_addref(&f->o);
     { EffBrush *b = (EffBrush *)o; b->color = f->color; b->has = f->has; b->composite = f->composite; b->layered = f->layered; b->mode = f->mode; b->nsrc = f->nsrc; memcpy(b->names, f->names, sizeof b->names); memcpy(b->lop, f->lop, sizeof b->lop); memcpy(b->lopname, f->lopname, sizeof b->lopname); }
     hr = comp_return_default(o, (void **)result); comp_release(o); return hr;
 }
@@ -149,7 +244,14 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionEffectBrush, SetSourceParameter)(W(ICo
     if (i < 0) { static LONG n; if (InterlockedIncrement(&n) <= 5) comp_log("EffectBrush.SetSourceParameter('%ls'): not a parameter of a drawn graph (ignored)\n", name ? WindowsGetStringRawBuffer(name, NULL) : L""); return S_OK; }
     comp_assign(&b->srcs[i], source ? comp_obj_of_any(source, "EffectBrush.SetSourceParameter") : NULL); INVALIDATE(OBJ_OF(This)); return S_OK;
 }
-static void eb_destroy(CObj *o) { EffBrush *b = (EffBrush *)o; int i; for (i = 0; i < EFF_MAXSRC; i++) if (b->srcs[i]) comp_release(b->srcs[i]); }
+static void eb_destroy(CObj *o) { EffBrush *b = (EffBrush *)o; int i; for (i = 0; i < EFF_MAXSRC; i++) if (b->srcs[i]) comp_release(b->srcs[i]); if (b->fact) comp_release(b->fact); }
+static void ef_destroy(CObj *o) { EffFact *f = (EffFact *)o; if (f->graph) HeapFree(GetProcessHeap(), 0, f->graph); }
+const EffGraph *comp_effect_graph(CObj *o, CObj **srcs, int max, int *nsrc)
+{
+    EffBrush *b = (EffBrush *)o; EffFact *f; int i;
+    if (!o || o->cls != CLS_CompositionEffectBrush || !b->fact || !(f = (EffFact *)b->fact)->graph) return NULL;
+    for (i = 0; i < b->nsrc && i < max; i++) srcs[i] = b->srcs[i]; *nsrc = i; return f->graph;
+}
 int comp_effect_composite(CObj *o, UINT32 *mode, CObj **srcs, int max)
 {
     EffBrush *b = (EffBrush *)o; int i;
@@ -197,7 +299,7 @@ static HRESULT vsurf_qi_extra(CObj *o, REFIID r, void **p)
 }
 void comp_register_impls_effect(void)
 {
-    g_impl[CLS_CompositionEffectFactory].size = sizeof(EffFact);
+    g_impl[CLS_CompositionEffectFactory].size = sizeof(EffFact); g_impl[CLS_CompositionEffectFactory].destroy = ef_destroy;
     g_impl[CLS_CompositionEffectBrush].size = sizeof(EffBrush); g_impl[CLS_CompositionEffectBrush].destroy = eb_destroy;
     g_impl[CLS_CompositionVisualSurface].size = sizeof(VisSurf); g_impl[CLS_CompositionVisualSurface].destroy = vsurf_destroy; g_impl[CLS_CompositionVisualSurface].qi_extra = vsurf_qi_extra;
 }

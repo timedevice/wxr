@@ -20,6 +20,7 @@ EXPORTS
     WxrDcomp_SnapshotToPng @3002
     WxrDcomp_RenderNow @3003
     WxrDcomp_ExprCheck @3004
+    WxrDcomp_SystemBackdropHost @3005
     comp_engine_GetFactory @3006
     dcOrd_1017 @1017 NONAME
     dcOrd_1019 @1019 NONAME

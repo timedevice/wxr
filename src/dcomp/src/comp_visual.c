@@ -33,6 +33,7 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositor2, CreateBackdropBrush)(W(ICompositor2)
 HRESULT STDMETHODCALLTYPE CI_(ICompositor3, CreateHostBackdropBrush)(W(ICompositor3) *This, W(ICompositionBackdropBrush) **r)
 {
     HRESULT hr = create(This, CLS_CompositionBackdropBrush, &IID_(ICompositionBackdropBrush), (void **)r);
+    if (SUCCEEDED(hr) && *r) dc_backdrop_set_host(OBJ_OF(*r));   /* drawn as the desktop behind the window (dcomp_render.c) */
     return hr;
 }
 HRESULT STDMETHODCALLTYPE CI_(ICompositor, CreateColorBrush_2)(W(ICompositor) *This, Col c, W(ICompositionColorBrush) **r)

@@ -1028,6 +1028,10 @@ static void sh_apply_titlebar(HWND window, BOOL extended) {
 static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
 {
   (void)id; (void)ref;
+  /* restoring from the taskbar activates the window while it is still minimized (HIWORD set): the CoreWindow takes that as not
+     active and no other WM_ACTIVATE follows, so the app (Mica, title bar) stayed inactive. On Win10 the shell's view activation
+     does not go through this. */
+  if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && HIWORD(wp)) wp = MAKEWPARAM(LOWORD(wp),0);
   { HWND host = (HWND)GetPropW(h,L"WXR.CaptionHost");
     if (host && msg == WM_DESTROY) { RemovePropW(h,L"WXR.CaptionHost"); RemovePropW(host,L"WXR.CoreWindow"); PostMessageW(host,WM_APP + 0x276,0,0); host = NULL; }
     if (host && msg == WM_SETTEXT) SetWindowTextW(host,(LPCWSTR)lp);
@@ -1056,9 +1060,10 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
     if (msg == WM_THEMECHANGED || msg == WM_DWMCOMPOSITIONCHANGED || msg == WM_ACTIVATE)
       PostMessageW(h,WM_APP + 0x274,0,0);
     /* a theme change that turns DWM back on is still settling when these arrive: a maximized frame's glass did not take and its
-       caption buttons stayed black until the next refresh. Once more when it has settled. */
-    if (msg == WM_THEMECHANGED || msg == WM_DWMCOMPOSITIONCHANGED) SetTimer(h,0x5752,1000,NULL);
-    if (msg == WM_TIMER && wp == 0x5752) { KillTimer(h,0x5752); sh_refresh_caption(h); return 0; }
+       caption buttons stayed black until the next refresh. Once more when it has settled, and again later: after a GPU comes back
+       (display mode change, DWM restarting) 1 s was not enough. */
+    if (msg == WM_THEMECHANGED || msg == WM_DWMCOMPOSITIONCHANGED || msg == WM_DISPLAYCHANGE) { SetTimer(h,0x5752,1000,NULL); SetTimer(h,0x5753,3000,NULL); }
+    if (msg == WM_TIMER && (wp == 0x5752 || wp == 0x5753)) { KillTimer(h,wp); sh_refresh_caption(h); return 0; }
     if (msg == WM_NCCALCSIZE && wp) {
       RECT *bounds = (RECT *)lp;
       if (IsZoomed(h)) {

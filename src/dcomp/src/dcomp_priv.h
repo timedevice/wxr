@@ -45,7 +45,7 @@ const char *dc_guid(const GUID *g, char *buf);
 /* ---- shared devices ---- */
 typedef struct DcDev { ID3D11Device *d3d; IDXGIDevice *dxgi; ID2D1Factory1 *f1; ID2D1Device *d2d; IDXGIFactory2 *dxf; BOOL given; LONG gen; } DcDev;
 DcDev *dc_dev(void);                                                    /* the primary device (created on demand) */
-BOOL dc_dev_recover(IUnknown *d2d_hint); BOOL dc_dev_lost(void); BOOL dc_dev_loss_reportable(void);                                /* the primary device was removed: move to its replacement (TRUE: moved) */
+BOOL dc_dev_recover(IUnknown *d2d_hint); BOOL dc_dev_lost(void); BOOL dc_dev_lost_cached(void); BOOL dc_dev_loss_reportable(void);                                /* the primary device was removed: move to its replacement (TRUE: moved) */
 HRESULT dc_set_rendering_device(IUnknown *dev);                         /* the device XAML hands us: becomes the primary one if nothing is using the default yet */
 ID2D1Factory *comp_d2d_factory(void);
 void dc_note_client_device(CObj *comp, IUnknown *dev);                  /* a dcomp device made with a D3D device other than the primary */
@@ -61,6 +61,12 @@ void dc_register(void);
 Visual *dc_visual_from(void *view);
 HRESULT dc_visual_qi_extra(CObj *o, REFIID r, void **p);
 HRESULT dc_compositor_qi_extra(CObj *o, REFIID r, void **p);
+HRESULT dc_wallpaper_compositor_qi(CObj *o, REFIID r, void **p);       /* ICompositorWithBlurredWallpaperBackdropBrush (dcomp_wallpaper.c) */
+void dc_wallpaper_register(void);
+int dc_backdrop_kind(CObj *b);                                         /* 0 none, 1 in-app (CreateBackdropBrush), 2 host, 3 Mica's wallpaper */
+void *comp_surface_mask_rect(SBrush *b, float w, float h, D2D1_RECT_F *dst, D2D1_RECT_F *src);   /* surface brush as an opacity mask (dcomp_surface.c) */
+void *dc_place_image(ID2D1DeviceContext *rt, void *img, const D2D1_MATRIX_3X2_F *s);   /* ID2D1Image; img pixel -> target pixel s, in rt's drawing space */
+BOOL dc_wallpaper_asked(void);                                          /* this process made a blurred wallpaper brush (Mica) */
 HRESULT dc_kfanim_qi_extra(CObj *o, REFIID r, void **p);
 HRESULT dc_partner_qi_extra(CObj *o, REFIID r, void **p);
 void dc_text_hooks_install(void *dc);
