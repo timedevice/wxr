@@ -7,13 +7,52 @@
 #include <windows.h>
 #include <string.h>
 
-typedef struct { const GUID *iid; const void *const *vt; } RtIface;
-typedef struct { const WCHAR *name; const RtIface *ifs; const RtIface *statics; int activatable; int listed; } RtClass;   /* listed: named in classes.txt (only those get a factory; others are pulled in as return types and must not hide the real class) */
-enum { RT_ITERABLE, RT_ITERATOR, RT_VECTORVIEW, RT_VECTOR, RT_MAPVIEW, RT_MAP };
-enum { RT_EL_OBJ, RT_EL_STR, RT_EL_VAL };   /* collection elements: objects, HSTRINGs, plain values (vectors of values do not keep appended items) */
-typedef struct RtColl { int kind; const GUID *iid; const GUID *iterable_iid; const struct RtColl *iterator; int elem; } RtColl;
-enum { RT_A_ACT, RT_A_ACTP, RT_A_OP, RT_A_OPP };
-typedef struct { int kind; const GUID *iid; int result_size; int result_class; const GUID *result_iid; } RtAsync;
+typedef struct {
+    const GUID *iid;
+    const void *const *vt;
+} RtIface;
+/* listed: named in classes.txt (only those get a factory; others are pulled in as return types and must not hide the real class) */
+typedef struct {
+    const WCHAR *name;
+    const RtIface *ifs;
+    const RtIface *statics;
+    int activatable;
+    int listed;
+} RtClass;
+enum {
+    RT_ITERABLE,
+    RT_ITERATOR,
+    RT_VECTORVIEW,
+    RT_VECTOR,
+    RT_MAPVIEW,
+    RT_MAP
+};
+/* collection elements: objects, HSTRINGs, plain values (vectors of values do not keep appended items) */
+enum {
+    RT_EL_OBJ,
+    RT_EL_STR,
+    RT_EL_VAL
+};
+typedef struct RtColl {
+    int kind;
+    const GUID *iid;
+    const GUID *iterable_iid;
+    const struct RtColl *iterator;
+    int elem;
+} RtColl;
+enum {
+    RT_A_ACT,
+    RT_A_ACTP,
+    RT_A_OP,
+    RT_A_OPP
+};
+typedef struct {
+    int kind;
+    const GUID *iid;
+    int result_size;
+    int result_class;
+    const GUID *result_iid;
+} RtAsync;
 
 extern const RtClass g_rtclass[];
 extern const int g_nrtclass;
@@ -24,30 +63,47 @@ ULONG STDMETHODCALLTYPE rt_Release(void *This);
 HRESULT STDMETHODCALLTYPE rt_GetIids(void *This, ULONG *n, GUID **ids);
 HRESULT STDMETHODCALLTYPE rt_GetRuntimeClassName(void *This, void **name);
 HRESULT STDMETHODCALLTYPE rt_GetTrustLevel(void *This, int *level);
-#define RT_BASE (void *)rt_QI, (void *)rt_AddRef, (void *)rt_Release, (void *)rt_GetIids, (void *)rt_GetRuntimeClassName, (void *)rt_GetTrustLevel
+#define RT_BASE                                                                                               \
+    (void *)rt_QI, (void *)rt_AddRef, (void *)rt_Release, (void *)rt_GetIids, (void *)rt_GetRuntimeClassName, \
+            (void *)rt_GetTrustLevel
 
-void rt_called(const char *what, void *caller);         /* logs the first call of each stub (and who made it) */
-void *rt_new_object(int cls, const GUID *iid);          /* instance of g_rtclass[cls], as iid (NULL: its first interface) */
-void *rt_new_coll(const RtColl *c);                     /* empty collection */
-void *rt_new_async(const RtAsync *a);                   /* completed operation */
+void rt_called(const char *what, void *caller); /* logs the first call of each stub (and who made it) */
+/* instance of g_rtclass[cls], as iid (NULL: its first interface) */
+void *rt_new_object(int cls, const GUID *iid);
+void *rt_new_coll(const RtColl *c);   /* empty collection */
+void *rt_new_async(const RtAsync *a); /* completed operation */
 void rt_log(const char *fmt, ...);
-void *rt_hstring(const WCHAR *s);                      /* new HSTRING (NULL on failure) */
-int rt_class_index(const WCHAR *name);                  /* g_rtclass index, -1 if absent */
-HRESULT rt_extra_factory_qi(const WCHAR *cls, REFIID iid, void **out);   /* src/rt_extra.c: interop interfaces of factories */
-typedef struct { const char *name; const void *desc; } RtNamed;   /* generated: g_rtcoll_names / g_rtasync_names, by type name e.g. "Windows.Foundation.Collections.IVectorView`1<Windows.Storage.StorageFile>" */
+void *rt_hstring(const WCHAR *s);      /* new HSTRING (NULL on failure) */
+int rt_class_index(const WCHAR *name); /* g_rtclass index, -1 if absent */
+/* src/rt_extra.c: interop interfaces of factories */
+HRESULT rt_extra_factory_qi(const WCHAR *cls, REFIID iid, void **out);
+/* generated: g_rtcoll_names / g_rtasync_names, by type name e.g. "Windows.Foundation.Collections.IVectorView`1<Windows.Storage.StorageFile>" */
+typedef struct {
+    const char *name;
+    const void *desc;
+} RtNamed;
 extern const RtNamed g_rtcoll_names[], g_rtasync_names[];
 const RtColl *rt_coll_named(const char *name);
 const RtAsync *rt_async_named(const char *name);
-void *rt_new_coll_items(const RtColl *c, IUnknown **items, int n);   /* vector view / iterable holding these objects (AddRef'd) */
-void *rt_new_async_value(const RtAsync *a, const void *value, int size);   /* completed operation whose GetResults gives this value (bool, enum, number) */
-void *rt_new_async_pending(const RtAsync *a);            /* operation in progress: complete it with rt_async_complete (any thread) */
+/* vector view / iterable holding these objects (AddRef'd) */
+void *rt_new_coll_items(const RtColl *c, IUnknown **items, int n);
+/* completed operation whose GetResults gives this value (bool, enum, number) */
+void *rt_new_async_value(const RtAsync *a, const void *value, int size);
+/* operation in progress: complete it with rt_async_complete (any thread) */
+void *rt_new_async_pending(const RtAsync *a);
 void rt_async_complete(void *op, IUnknown *result, const void *value, int size);
-void rt_async_fail(void *op, HRESULT hr, IUnknown *result);   /* completes a pending operation with AsyncStatus Error / ErrorCode hr (GetResults still gives result) */
-void *rt_user(void *This);                             /* hand-written per-object state: a HeapAlloc block freed with the object */
+/* completes a pending operation with AsyncStatus Error / ErrorCode hr (GetResults still gives result) */
+void rt_async_fail(void *op, HRESULT hr, IUnknown *result);
+void *rt_user(void *This); /* hand-written per-object state: a HeapAlloc block freed with the object */
 void rt_set_user(void *This, void *user);
-IUnknown *rt_held(void *This);                          /* hand-written per-object reference (not AddRef'd for the caller); NULL if none */
-void rt_hold(void *This, IUnknown *v);                  /* keeps v (AddRef'd) until the object dies or the next rt_hold */
-void *rt_new_coll_ints(const RtColl *c, const int *vals, int n);     /* vector view / iterable / iterator of Int32 or enum values (copied) */
-void *rt_new_async_result(const RtAsync *a, IUnknown *result);     /* completed operation whose GetResults gives this object (AddRef'd) */
-FARPROC rt_winrt_fn(const char *name);                  /* WindowsGetStringRawBuffer & co.: the first module that exports it (wxrsys, combase, VxKex api-sets) */
-int rt_coll_items(void *coll, IUnknown ***items);       /* items appended to an IVector we handed out (AccountsSettingsPane commands); returns the count */
+/* hand-written per-object reference (not AddRef'd for the caller); NULL if none */
+IUnknown *rt_held(void *This);
+void rt_hold(void *This, IUnknown *v); /* keeps v (AddRef'd) until the object dies or the next rt_hold */
+/* vector view / iterable / iterator of Int32 or enum values (copied) */
+void *rt_new_coll_ints(const RtColl *c, const int *vals, int n);
+/* completed operation whose GetResults gives this object (AddRef'd) */
+void *rt_new_async_result(const RtAsync *a, IUnknown *result);
+/* WindowsGetStringRawBuffer & co.: the first module that exports it (wxrsys, combase, VxKex api-sets) */
+FARPROC rt_winrt_fn(const char *name);
+/* items appended to an IVector we handed out (AccountsSettingsPane commands); returns the count */
+int rt_coll_items(void *coll, IUnknown ***items);

@@ -7,11 +7,24 @@
 #include <winstring.h>
 #include <stdio.h>
 typedef struct CObj CObj;
-typedef struct CView { const void *vt; CObj *obj; } CView;          /* every COM interface pointer we hand out points at one of these */
-typedef struct IfaceEntry { const GUID *iid; const void *vt; const char *name; } IfaceEntry;
+/* every COM interface pointer we hand out points at one of these */
+typedef struct CView {
+    const void *vt;
+    CObj *obj;
+} CView;
+typedef struct IfaceEntry {
+    const GUID *iid;
+    const void *vt;
+    const char *name;
+} IfaceEntry;
 typedef struct ClassDesc {
-    const WCHAR *name; const char *sname; int base; const IfaceEntry *ifs; const IfaceEntry *statics;
-    const char *def_iface; int activatable;
+    const WCHAR *name;
+    const char *sname;
+    int base;
+    const IfaceEntry *ifs;
+    const IfaceEntry *statics;
+    const char *def_iface;
+    int activatable;
 } ClassDesc;
 HRESULT comp_unimpl(const char *what);
 void comp_log(const char *fmt, ...);

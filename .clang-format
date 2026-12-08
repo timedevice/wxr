@@ -1,0 +1,52 @@
+---
+Language: Cpp
+BasedOnStyle: LLVM
+IndentWidth: 4
+ContinuationIndentWidth: 8
+ColumnLimit: 120
+UseTab: Never
+LineEnding: CRLF
+InsertNewlineAtEOF: true
+
+# Function bodies open on their own line; control statements keep the brace on the same line.
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterStruct: false
+  AfterEnum: false
+  AfterUnion: false
+  AfterControlStatement: Never
+  BeforeElse: false
+  SplitEmptyFunction: false
+
+# One statement per line: no packed if/for/while bodies.
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortFunctionsOnASingleLine: None
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+InsertBraces: true
+
+# Macros that expand to whole declarations or functions and are written without a trailing semicolon.
+StatementMacros: [AC_FWD, AC_LOG, AN_X, BOOLPROP, BRUSH_PROP, C2PROP, CA_FWD, CPROP, DXPROBE, DXSHADER, FTMP_M, FV_IUNK,
+                  GDK_SLOT, GENSTUB, GP, GPROP, GV2, HSSTUB, KFI, KF_GET, KPROP, LA_NULL, LA_UNK, MK, MR_GET, NGP, NTSTUB,
+                  ORD, ORDF, PH_IUNK, PKGSTUB, PS, RCF, RCR, RSET, RS_IUNK, SBP, SFF_NI, SH_SLOT, SLE_F, SPROP, SSP,
+                  STEP_PROP_B, STEP_PROP_I, TSET, URI_IUNK, URI_PROP, VPROP, WA_DREF, WA_REFUSE, WL, WXR_THREAD_VAR]
+
+PointerAlignment: Right
+AlignConsecutiveMacros: Consecutive
+AlignTrailingComments:
+  Kind: Always
+  OverEmptyLines: 0
+AlignEscapedNewlines: Left
+IndentCaseLabels: false
+IndentPPDirectives: None
+SortIncludes: Never
+ReflowComments: false
+MaxEmptyLinesToKeep: 1
+SpaceAfterCStyleCast: false
+BinPackArguments: true
+BinPackParameters: true
+AllowAllArgumentsOnNextLine: true
+PenaltyReturnTypeOnItsOwnLine: 200

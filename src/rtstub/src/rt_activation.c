@@ -11,13 +11,25 @@
 
 HRESULT STDMETHODCALLTYPE S_IAppInstanceStatics_GetActivatedEventArgs(void *This, void *out)
 {
-    typedef HRESULT (WINAPI *PGA)(void **); static PGA fn; static int tried;
-    void **result = (void **)out; HRESULT hr = S_FALSE;
+    typedef HRESULT(WINAPI * PGA)(void **);
+    static PGA fn;
+    static int tried;
+    void **result = (void **)out;
+    HRESULT hr = S_FALSE;
     (void)This;
-    if (!result) return S_OK;
+    if (!result) {
+        return S_OK;
+    }
     *result = NULL;
-    if (!tried) { HMODULE m = GetModuleHandleW(L"wxrsys.dll"); fn = m ? (PGA)GetProcAddress(m, "WxrGetActivatedEventArgs") : NULL; tried = 1; }
-    if (fn) hr = fn(result);
-    rt_log("AppInstance.GetActivatedEventArgs -> %s", (hr == S_OK && *result) ? "FileActivatedEventArgs" : "none (plain launch)");
+    if (!tried) {
+        HMODULE m = GetModuleHandleW(L"wxrsys.dll");
+        fn = m ? (PGA)GetProcAddress(m, "WxrGetActivatedEventArgs") : NULL;
+        tried = 1;
+    }
+    if (fn) {
+        hr = fn(result);
+    }
+    rt_log("AppInstance.GetActivatedEventArgs -> %s",
+           (hr == S_OK && *result) ? "FileActivatedEventArgs" : "none (plain launch)");
     return S_OK;
 }
