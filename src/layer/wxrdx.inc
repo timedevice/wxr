@@ -37,10 +37,198 @@ typedef struct DxT {
 typedef HRESULT(WINAPI *PQI_)(void *, REFIID, void **);
 static PQI_ g_qi_dxgi, g_qi_dev, g_qi_ctx; /* the original QueryInterface of each shared vtable */
 static const void *g_devt_vt[69], *g_ctxt_vt[149], *g_dxgt_vt[18];
-#define VCALL(o, k, T) ((T)(*(void ***)(o))[k])
+
+/* The D3D11 / DXGI / DWrite methods this file calls, by slot (wxr_com.h). The layer cannot include d3d11.h: it exports
+   D3D11CreateDevice and CreateDXGIFactory1/2 with its own prototypes. Slots and names from mingw's headers. */
+
+/* ID3D11Device (d3d11.h), ID3D11Device1 (d3d11_1.h) */
+WXR_INLINE HRESULT d3d_dev_CreateBuffer(void *dev, const void *desc, const void *init, void **buf)
+{
+    return WXR_SLOT(dev, 3, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(dev, desc, init, buf);
+}
+WXR_INLINE HRESULT d3d_dev_CreateTexture2D(void *dev, const void *desc, const void *init, void **tex)
+{
+    return WXR_SLOT(dev, 5, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(dev, desc, init, tex);
+}
+WXR_INLINE HRESULT d3d_dev_CreateTexture3D(void *dev, const void *desc, const void *init, void **tex)
+{
+    return WXR_SLOT(dev, 6, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(dev, desc, init, tex);
+}
+WXR_INLINE HRESULT d3d_dev_CreateShaderResourceView(void *dev, void *res, const void *desc, void **view)
+{
+    return WXR_SLOT(dev, 7, HRESULT(WINAPI *)(void *, void *, const void *, void **))(dev, res, desc, view);
+}
+WXR_INLINE HRESULT d3d_dev_CreateUnorderedAccessView(void *dev, void *res, const void *desc, void **view)
+{
+    return WXR_SLOT(dev, 8, HRESULT(WINAPI *)(void *, void *, const void *, void **))(dev, res, desc, view);
+}
+WXR_INLINE HRESULT d3d_dev_CreateRenderTargetView(void *dev, void *res, const void *desc, void **view)
+{
+    return WXR_SLOT(dev, 9, HRESULT(WINAPI *)(void *, void *, const void *, void **))(dev, res, desc, view);
+}
+WXR_INLINE HRESULT d3d_dev_CreateQuery(void *dev, const void *desc, void **query)
+{
+    return WXR_SLOT(dev, 24, HRESULT(WINAPI *)(void *, const void *, void **))(dev, desc, query);
+}
+WXR_INLINE HRESULT d3d_dev_OpenSharedResource(void *dev, HANDLE h, REFIID iid, void **res)
+{
+    return WXR_SLOT(dev, 28, HRESULT(WINAPI *)(void *, HANDLE, REFIID, void **))(dev, h, iid, res);
+}
+WXR_INLINE HRESULT d3d_dev_CheckMultisampleQualityLevels(void *dev, UINT fmt, UINT count, UINT *levels)
+{
+    return WXR_SLOT(dev, 30, HRESULT(WINAPI *)(void *, UINT, UINT, UINT *))(dev, fmt, count, levels);
+}
+WXR_INLINE HRESULT d3d_dev_CheckFeatureSupport(void *dev, UINT feature, void *data, UINT size)
+{
+    return WXR_SLOT(dev, 33, HRESULT(WINAPI *)(void *, UINT, void *, UINT))(dev, feature, data, size);
+}
+WXR_INLINE UINT d3d_dev_GetCreationFlags(void *dev)
+{
+    return WXR_SLOT(dev, 38, UINT(WINAPI *)(void *))(dev);
+}
+WXR_INLINE HRESULT d3d_dev_GetDeviceRemovedReason(void *dev)
+{
+    return WXR_SLOT(dev, 39, HRESULT(WINAPI *)(void *))(dev);
+}
+WXR_INLINE void d3d_dev_GetImmediateContext(void *dev, void **ctx)
+{
+    WXR_SLOT(dev, 40, void(WINAPI *)(void *, void **))(dev, ctx);
+}
+WXR_INLINE HRESULT d3d_dev1_CreateRasterizerState1(void *dev, const void *desc, void **state)
+{
+    return WXR_SLOT(dev, 46, HRESULT(WINAPI *)(void *, const void *, void **))(dev, desc, state);
+}
+WXR_INLINE HRESULT d3d_dev1_CreateDeviceContextState(void *dev, UINT flags, const void *levels, UINT n, UINT sdk,
+                                                     const GUID *emulated, void *chosen, void **state)
+{
+    return WXR_SLOT(dev, 47, HRESULT(WINAPI *)(void *, UINT, const void *, UINT, UINT, const GUID *, void *, void **))(
+            dev, flags, levels, n, sdk, emulated, chosen, state);
+}
+
+/* ID3D11DeviceChild (views, resources, contexts) and ID3D11View, ID3D11RenderTargetView, ID3D11Texture2D */
+WXR_INLINE void d3d_child_GetDevice(void *child, void **dev)
+{
+    WXR_SLOT(child, 3, void(WINAPI *)(void *, void **))(child, dev);
+}
+WXR_INLINE void d3d_view_GetResource(void *view, void **res)
+{
+    WXR_SLOT(view, 7, void(WINAPI *)(void *, void **))(view, res);
+}
+WXR_INLINE void d3d_rtv_GetDesc(void *rtv, void *desc)
+{
+    WXR_SLOT(rtv, 8, void(WINAPI *)(void *, void *))(rtv, desc);
+}
+WXR_INLINE void d3d_tex2d_GetDesc(void *tex, void *desc)
+{
+    WXR_SLOT(tex, 10, void(WINAPI *)(void *, void *))(tex, desc);
+}
+
+/* ID3D11DeviceContext (d3d11.h), ID3D11DeviceContext1 (d3d11_1.h) */
+WXR_INLINE HRESULT d3d_ctx_Map(void *ctx, void *res, UINT sub, UINT type, UINT flags, void *mapped)
+{
+    return WXR_SLOT(ctx, 14, HRESULT(WINAPI *)(void *, void *, UINT, UINT, UINT, void *))(ctx, res, sub, type, flags,
+                                                                                          mapped);
+}
+WXR_INLINE void d3d_ctx_End(void *ctx, void *async)
+{
+    WXR_SLOT(ctx, 28, void(WINAPI *)(void *, void *))(ctx, async);
+}
+WXR_INLINE HRESULT d3d_ctx_GetData(void *ctx, void *async, void *data, UINT size, UINT flags)
+{
+    return WXR_SLOT(ctx, 29, HRESULT(WINAPI *)(void *, void *, void *, UINT, UINT))(ctx, async, data, size, flags);
+}
+WXR_INLINE void d3d_ctx_CopySubresourceRegion(void *ctx, void *dst, UINT dst_sub, UINT x, UINT y, UINT z, void *src,
+                                              UINT src_sub, const void *box)
+{
+    WXR_SLOT(ctx, 46, void(WINAPI *)(void *, void *, UINT, UINT, UINT, UINT, void *, UINT, const void *))(
+            ctx, dst, dst_sub, x, y, z, src, src_sub, box);
+}
+WXR_INLINE void d3d_ctx_UpdateSubresource(void *ctx, void *dst, UINT sub, const void *box, const void *src,
+                                          UINT row_pitch, UINT depth_pitch)
+{
+    WXR_SLOT(ctx, 48, void(WINAPI *)(void *, void *, UINT, const void *, const void *, UINT, UINT))(
+            ctx, dst, sub, box, src, row_pitch, depth_pitch);
+}
+WXR_INLINE void d3d_ctx_ClearRenderTargetView(void *ctx, void *rtv, const float *color)
+{
+    WXR_SLOT(ctx, 50, void(WINAPI *)(void *, void *, const float *))(ctx, rtv, color);
+}
+WXR_INLINE void d3d_ctx_ClearUnorderedAccessViewFloat(void *ctx, void *uav, const float *values)
+{
+    WXR_SLOT(ctx, 52, void(WINAPI *)(void *, void *, const float *))(ctx, uav, values);
+}
+WXR_INLINE void d3d_ctx_Flush(void *ctx)
+{
+    WXR_SLOT(ctx, 111, void(WINAPI *)(void *))(ctx);
+}
+WXR_INLINE void d3d_ctx1_CopySubresourceRegion1(void *ctx, void *dst, UINT dst_sub, UINT x, UINT y, UINT z, void *src,
+                                                UINT src_sub, const UINT *box, UINT flags)
+{
+    WXR_SLOT(ctx, 115, void(WINAPI *)(void *, void *, UINT, UINT, UINT, UINT, void *, UINT, const UINT *, UINT))(
+            ctx, dst, dst_sub, x, y, z, src, src_sub, box, flags);
+}
+WXR_INLINE void d3d_ctx1_SwapDeviceContextState(void *ctx, void *state, void **previous)
+{
+    WXR_SLOT(ctx, 131, void(WINAPI *)(void *, void *, void **))(ctx, state, previous);
+}
+WXR_INLINE void d3d_ctx1_ClearView(void *ctx, void *view, const float *color, const RECT *rects, UINT n)
+{
+    WXR_SLOT(ctx, 132, void(WINAPI *)(void *, void *, const float *, const RECT *, UINT))(ctx, view, color, rects, n);
+}
+
+/* ID3D10Multithread (d3d10.h) */
+WXR_INLINE BOOL d3d_mt_SetMultithreadProtected(void *mt, BOOL on)
+{
+    return WXR_SLOT(mt, 5, BOOL(WINAPI *)(void *, BOOL))(mt, on);
+}
+
+/* DXGI (dxgi.h, dxgi1_2.h): IDXGIDevice, IDXGIResource, IDXGIAdapter1, IDXGIFactory/1/2, IDXGISwapChain */
+WXR_INLINE HRESULT dxgi_dev_GetAdapter(void *dev, void **adapter)
+{
+    return WXR_SLOT(dev, 7, HRESULT(WINAPI *)(void *, void **))(dev, adapter);
+}
+WXR_INLINE HRESULT dxgi_res_GetSharedHandle(void *res, HANDLE *h)
+{
+    return WXR_SLOT(res, 8, HRESULT(WINAPI *)(void *, HANDLE *))(res, h);
+}
+WXR_INLINE HRESULT dxgi_adapter1_GetDesc1(void *adapter, void *desc)
+{
+    return WXR_SLOT(adapter, 10, HRESULT(WINAPI *)(void *, void *))(adapter, desc);
+}
+WXR_INLINE HRESULT dxgi_fac_EnumAdapters(void *fac, UINT i, void **adapter)
+{
+    return WXR_SLOT(fac, 7, HRESULT(WINAPI *)(void *, UINT, void **))(fac, i, adapter);
+}
+WXR_INLINE HRESULT dxgi_fac1_EnumAdapters1(void *fac, UINT i, void **adapter)
+{
+    return WXR_SLOT(fac, 12, HRESULT(WINAPI *)(void *, UINT, void **))(fac, i, adapter);
+}
+WXR_INLINE HRESULT dxgi_fac2_CreateSwapChainForHwnd(void *fac, void *dev, HWND hwnd, const UINT *desc,
+                                                    const void *fullscreen, void *output, void **sc)
+{
+    return WXR_SLOT(fac, 15, HRESULT(WINAPI *)(void *, void *, HWND, const UINT *, const void *, void *, void **))(
+            fac, dev, hwnd, desc, fullscreen, output, sc);
+}
+WXR_INLINE HRESULT dxgi_fac2_CreateSwapChainForComposition(void *fac, void *dev, const UINT *desc, void *output,
+                                                           void **sc)
+{
+    return WXR_SLOT(fac, 24, HRESULT(WINAPI *)(void *, void *, const UINT *, void *, void **))(fac, dev, desc, output,
+                                                                                               sc);
+}
+WXR_INLINE HRESULT dxgi_sc_ResizeBuffers(void *sc, UINT n, UINT w, UINT h, UINT fmt, UINT flags)
+{
+    return WXR_SLOT(sc, 13, HRESULT(WINAPI *)(void *, UINT, UINT, UINT, UINT, UINT))(sc, n, w, h, fmt, flags);
+}
+
+/* IDWriteFactory (dwrite.h) */
+WXR_INLINE HRESULT dwrite_fac_GetSystemFontCollection(void *fac, void **collection, BOOL check_for_updates)
+{
+    return WXR_SLOT(fac, 3, HRESULT(WINAPI *)(void *, void **, BOOL))(fac, collection, check_for_updates);
+}
+
 static ULONG dx_release_real(void *o)
 {
-    return VCALL(o, 2, ULONG(WINAPI *)(void *))(o);
+    return wxr_Release(o);
 }
 static void dx_log(const char *what)
 {
@@ -192,16 +380,16 @@ static HRESULT WINAPI devt_qi(DxT *t, REFIID r, void **o)
     }
     if (IsEqualGUID(r, &IID_DXGIDevice2_) && !dx_caller_is_system(__builtin_return_address(0))) {
         void *dx = NULL;
-        if (SUCCEEDED(VCALL(t->real, 0, PQI_)(t->real, &IID_DXGIDevice_, &dx)) && dx) {
+        if (SUCCEEDED(wxr_QueryInterface(t->real, &IID_DXGIDevice_, &dx)) && dx) {
             hr = dx_upgrade_dxgi(dx, o);
             dx_release_real(dx);
             return hr;
         }
     }
-    hr = VCALL(t->real, 0, PQI_)(t->real, r, o);
+    hr = wxr_QueryInterface(t->real, r, o);
     if (hr == E_NOINTERFACE && IsEqualGUID(r, &IID_DXGIDevice3_)) {
         void *dx = NULL;
-        if (SUCCEEDED(VCALL(t->real, 0, PQI_)(t->real, &IID_DXGIDevice_, &dx)) && dx) {
+        if (SUCCEEDED(wxr_QueryInterface(t->real, &IID_DXGIDevice_, &dx)) && dx) {
             hr = dx_upgrade_dxgi(dx, o);
             dx_release_real(dx);
             return hr;
@@ -219,7 +407,7 @@ static HRESULT WINAPI ctxt_qi(DxT *t, REFIID r, void **o)
         *o = t;
         return S_OK;
     }
-    return VCALL(t->real, 0, PQI_)(t->real, r, o);
+    return wxr_QueryInterface(t->real, r, o);
 }
 static HRESULT WINAPI dxgt_qi(DxT *t, REFIID r, void **o)
 {
@@ -229,7 +417,7 @@ static HRESULT WINAPI dxgt_qi(DxT *t, REFIID r, void **o)
         return S_OK;
     }
     {
-        HRESULT hr = VCALL(t->real, 0, PQI_)(t->real, r, o);
+        HRESULT hr = wxr_QueryInterface(t->real, r, o);
         if (FAILED(hr)) {
             dx_qimiss("IDXGIDevice3 tear-off", r, hr, __builtin_return_address(0));
         }
@@ -242,7 +430,7 @@ static void WINAPI devt_get_ctx23(DxT *t, void **ctx)
 { /* GetImmediateContext2 / 3 */
     void *c = NULL;
     *ctx = NULL;
-    VCALL(t->real, 40, void(WINAPI *)(void *, void **))(t->real, &c);
+    d3d_dev_GetImmediateContext(t->real, &c);
     if (c) {
         dx_upgrade_ctx(c, ctx);
         dx_release_real(c);
@@ -278,38 +466,38 @@ static void WINAPI devt_tiling(DxT *t, void *res, UINT *ntiles, void *mip, void 
 static HRESULT WINAPI devt_msaa1(DxT *t, UINT fmt, UINT count, UINT flags, UINT *levels)
 {
     (void)flags;
-    return VCALL(t->real, 30, HRESULT(WINAPI *)(void *, UINT, UINT, UINT *))(t->real, fmt, count, levels);
+    return d3d_dev_CheckMultisampleQualityLevels(t->real, fmt, count, levels);
 }
 /* the *1 descriptions extend the 11.0 ones at the end (TextureLayout, ConservativeRaster, PlaneSlice, ContextType): the prefix is the old description */
 static HRESULT WINAPI devt_tex2d1(DxT *t, const void *d, const void *init, void **o)
 {
     dx_log("CreateTexture2D1 -> CreateTexture2D");
-    return VCALL(t->real, 5, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(t->real, d, init, o);
+    return d3d_dev_CreateTexture2D(t->real, d, init, o);
 }
 static HRESULT WINAPI devt_tex3d1(DxT *t, const void *d, const void *init, void **o)
 {
     dx_log("CreateTexture3D1 -> CreateTexture3D");
-    return VCALL(t->real, 6, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(t->real, d, init, o);
+    return d3d_dev_CreateTexture3D(t->real, d, init, o);
 }
 static HRESULT WINAPI devt_rs2(DxT *t, const void *d, void **o)
 {
-    return VCALL(t->real, 46, HRESULT(WINAPI *)(void *, const void *, void **))(t->real, d, o);
+    return d3d_dev1_CreateRasterizerState1(t->real, d, o);
 }
 static HRESULT WINAPI devt_srv1(DxT *t, void *res, const void *d, void **o)
 {
-    return VCALL(t->real, 7, HRESULT(WINAPI *)(void *, void *, const void *, void **))(t->real, res, d, o);
+    return d3d_dev_CreateShaderResourceView(t->real, res, d, o);
 }
 static HRESULT WINAPI devt_uav1(DxT *t, void *res, const void *d, void **o)
 {
-    return VCALL(t->real, 8, HRESULT(WINAPI *)(void *, void *, const void *, void **))(t->real, res, d, o);
+    return d3d_dev_CreateUnorderedAccessView(t->real, res, d, o);
 }
 static HRESULT WINAPI devt_rtv1(DxT *t, void *res, const void *d, void **o)
 {
-    return VCALL(t->real, 9, HRESULT(WINAPI *)(void *, void *, const void *, void **))(t->real, res, d, o);
+    return d3d_dev_CreateRenderTargetView(t->real, res, d, o);
 }
 static HRESULT WINAPI devt_query1(DxT *t, const void *d, void **o)
 {
-    return VCALL(t->real, 24, HRESULT(WINAPI *)(void *, const void *, void **))(t->real, d, o);
+    return d3d_dev_CreateQuery(t->real, d, o);
 }
 static void dx_hook_clearview_state(void *dev, void *state);
 static void dx_hook_clearview_ctx(void *ctx);
@@ -322,13 +510,11 @@ static HRESULT WINAPI devt_ctxstate(DxT *t, UINT flags, const void *levels, UINT
     /* flag 1 (SINGLETHREADED) is only valid on a single-threaded device: WinUI 3's dwmcorei (CSurfaceShaderComposer::Create) asks for it, and
      on XAML's device - which it shares (see D3D11CreateDevice) - D3D returned E_INVALIDARG */
     /* ID3D11Device::GetCreationFlags */
-    if ((flags & 1) && !(VCALL(t->real, 38, UINT(WINAPI *)(void *))(t->real) & 1)) {
+    if ((flags & 1) && !(d3d_dev_GetCreationFlags(t->real) & 1)) {
         flags &= ~1u;
     }
     {
-        HRESULT hr = VCALL(t->real, 47,
-                           HRESULT(WINAPI *)(void *, UINT, const void *, UINT, UINT, const GUID *, void *, void **))(
-                t->real, flags, levels, n, sdk, use, chosen, state);
+        HRESULT hr = d3d_dev1_CreateDeviceContextState(t->real, flags, levels, n, sdk, use, chosen, state);
         if (SUCCEEDED(hr) && state && *state) {
             dx_hook_clearview_state(t->real, *state);
         }
@@ -351,7 +537,7 @@ static HRESULT WINAPI devt_feature(DxT *t, UINT feat, void *data, UINT size)
         }
         return S_OK;
     }
-    hr = VCALL(t->real, 33, HRESULT(WINAPI *)(void *, UINT, void *, UINT))(t->real, feat, data, size);
+    hr = d3d_dev_CheckFeatureSupport(t->real, feat, data, size);
     /* feature 5 = D3D11_OPTIONS (14 BOOLs, Win8 additions): Win7's runtime answers for a WDDM 1.1 driver. The constant-buffer and
      no-overwrite items are cleared: Win10 D2D chose its effect constant path from them and its effects (flood, alpha mask - WinUI 3's
      rounded fills, nine-grids, acrylic) rendered transparent */
@@ -400,7 +586,7 @@ typedef struct {
 } BufDesc_;
 static HRESULT WINAPI devt_buffer(DxT *t, const BufDesc_ *d, const void *init, void **o)
 {
-    HRESULT hr = VCALL(t->real, 3, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(t->real, d, init, o);
+    HRESULT hr = d3d_dev_CreateBuffer(t->real, d, init, o);
     if (FAILED(hr)) {
         DXFAIL("CreateBuffer size %u usage %u bind 0x%x cpu 0x%x misc 0x%x -> 0x%08lX", d->size, d->usage, d->bind,
                d->cpu, d->misc, (unsigned long)hr);
@@ -435,8 +621,7 @@ static int dx_patch(void *obj, PQI_ *orig, PQI_ hook);
 static HRESULT WINAPI devt_tex2d(DxT *t, const TexDesc_ *d, const void *init, void **o)
 {
     TexDesc_ tmp;
-    HRESULT hr = VCALL(t->real, 5, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(
-            t->real, dx_tex_fix(d, &tmp), init, o);
+    HRESULT hr = d3d_dev_CreateTexture2D(t->real, dx_tex_fix(d, &tmp), init, o);
     if (SUCCEEDED(hr) && o && *o && d && (d->misc & 0x800)) {
         dx_patch(*o, &g_qi_tex, tex_qi_hook);
     }
@@ -448,27 +633,26 @@ static HRESULT WINAPI devt_tex2d(DxT *t, const TexDesc_ *d, const void *init, vo
 }
 static HRESULT WINAPI devt_srv(DxT *t, void *res, const UINT *d, void **o)
 {
-    HRESULT hr = VCALL(t->real, 7, HRESULT(WINAPI *)(void *, void *, const void *, void **))(t->real, res, d, o);
+    HRESULT hr = d3d_dev_CreateShaderResourceView(t->real, res, d, o);
     if (FAILED(hr)) {
         DXFAIL("CreateShaderResourceView fmt %u dim %u -> 0x%08lX", d ? d[0] : 0, d ? d[1] : 0, (unsigned long)hr);
     }
     return hr;
 }
-#define DXSHADER(k, name)                                                                                             \
-    static HRESULT WINAPI devt_sh##k(DxT *t, const void *bc, SIZE_T n, void *link, void **o)                          \
-    {                                                                                                                 \
-        HRESULT hr = VCALL(t->real, k, HRESULT(WINAPI *)(void *, const void *, SIZE_T, void *, void **))(t->real, bc, \
-                                                                                                         n, link, o); \
-        if (FAILED(hr))                                                                                               \
-            DXFAIL(name " (%Iu bytes) -> 0x%08lX", n, (unsigned long)hr);                                             \
-        return hr;                                                                                                    \
+#define DXSHADER(k, name)                                                                                    \
+    static HRESULT WINAPI devt_sh##k(DxT *t, const void *bc, SIZE_T n, void *link, void **o)                 \
+    {                                                                                                        \
+        HRESULT hr = WXR_SLOT(t->real, k, HRESULT(WINAPI *)(void *, const void *, SIZE_T, void *, void **))( \
+                t->real, bc, n, link, o);                                                                    \
+        if (FAILED(hr))                                                                                      \
+            DXFAIL(name " (%Iu bytes) -> 0x%08lX", n, (unsigned long)hr);                                    \
+        return hr;                                                                                           \
     }
 DXSHADER(12, "CreateVertexShader")
 DXSHADER(15, "CreatePixelShader")
 static HRESULT WINAPI ctxt_map(DxT *t, void *res, UINT sub, UINT type, UINT flags, void *m)
 {
-    HRESULT hr = VCALL(t->real, 14, HRESULT(WINAPI *)(void *, void *, UINT, UINT, UINT, void *))(t->real, res, sub,
-                                                                                                 type, flags, m);
+    HRESULT hr = d3d_ctx_Map(t->real, res, sub, type, flags, m);
     if (FAILED(hr)) {
         DXFAIL("Map sub %u type %u flags 0x%x -> 0x%08lX", sub, type, flags, (unsigned long)hr);
     }
@@ -497,7 +681,7 @@ static BOOL dx_gpu_ready(void)
         }
         ready = f && SUCCEEDED(f(NULL, 1 /* hardware */, NULL, 0, NULL, 0, 7, &d, NULL, NULL)) && d;
         if (d) {
-            VCALL(d, 2, ULONG(WINAPI *)(void *))(d);
+            wxr_Release(d);
         }
         at = (LONG)(now | 1);
     }
@@ -518,7 +702,7 @@ static SRWLOCK g_rmw_lock = SRWLOCK_INIT;
 static PTP_TIMER g_rmw_timer;
 static void rmw_drop(int i)
 {
-    VCALL(g_rmw[i].dev, 2, ULONG(WINAPI *)(void *))(g_rmw[i].dev);
+    wxr_Release(g_rmw[i].dev);
     CloseHandle(g_rmw[i].ev);
     g_rmw[i].dev = NULL;
     g_rmw[i].ev = NULL;
@@ -533,7 +717,7 @@ static void CALLBACK rmw_tick(PTP_CALLBACK_INSTANCE ci, PVOID ctx, PTP_TIMER tm)
     AcquireSRWLockExclusive(&g_rmw_lock);
     for (i = 0; i < 16; i++) {
         HRESULT why;
-        if (!g_rmw[i].dev || (why = VCALL(g_rmw[i].dev, 39, HRESULT(WINAPI *)(void *))(g_rmw[i].dev)) == S_OK) {
+        if (!g_rmw[i].dev || (why = d3d_dev_GetDeviceRemovedReason(g_rmw[i].dev)) == S_OK) {
             continue;
         }
         if (!dx_gpu_ready()) {
@@ -567,7 +751,7 @@ static HRESULT WINAPI devt_reg_removed(DxT *t, HANDLE ev, DWORD *cookie)
     for (i = 0; i < 16 && g_rmw[i].dev; i++) {
     }
     if (i < 16) {
-        VCALL(t->real, 1, ULONG(WINAPI *)(void *))(t->real);
+        wxr_AddRef(t->real);
         g_rmw[i].dev = t->real;
         g_rmw[i].ev = dup;
         g_rmw[i].cookie = *cookie = (DWORD)InterlockedIncrement(&c);
@@ -660,7 +844,7 @@ static void WINAPI ctxt_marker(DxT *t)
 static void WINAPI ctxt_flush1(DxT *t, int type, HANDLE ev)
 {
     (void)type;
-    VCALL(t->real, 111, void(WINAPI *)(void *))(t->real);
+    d3d_ctx_Flush(t->real);
     if (ev) {
         SetEvent(ev);
     }
@@ -678,22 +862,21 @@ static const GUID IID_D3D11RTV_ = {0xdfdba067, 0x0b8d, 0x4865, {0x87, 0x5b, 0xd7
 static const GUID IID_D3D11Tex2D_ = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
 static void WINAPI ctxt_clearview(DxT *t, void *view, const float *col, const RECT *rc, UINT n)
 {
-    typedef void(WINAPI * PCV)(void *, void *, const float *, const RECT *, UINT);
     static LONG nl;
     void *rtv = NULL, *res = NULL, *tex = NULL, *dev = NULL;
     TexDesc_ td;
     UINT rd[4] = {0};
     UINT i;
-    if (!n || !rc || !view || FAILED(VCALL(view, 0, PQI_)(view, &IID_D3D11RTV_, &rtv)) || !rtv) {
-        VCALL(t->real, 132, PCV)(t->real, view, col, rc, n);
+    if (!n || !rc || !view || FAILED(wxr_QueryInterface(view, &IID_D3D11RTV_, &rtv)) || !rtv) {
+        d3d_ctx1_ClearView(t->real, view, col, rc, n);
         return;
     }
-    VCALL(rtv, 7, void(WINAPI *)(void *, void **))(rtv, &res); /* ID3D11View::GetResource */
+    d3d_view_GetResource(rtv, &res);
     /* ID3D11RenderTargetView::GetDesc: Format, ViewDimension, MipSlice */
-    VCALL(rtv, 8, void(WINAPI *)(void *, void *))(rtv, rd);
-    if (res && SUCCEEDED(VCALL(res, 0, PQI_)(res, &IID_D3D11Tex2D_, &tex)) && tex && rd[1] == 4 /* TEXTURE2D */) {
-        VCALL(tex, 10, void(WINAPI *)(void *, TexDesc_ *))(tex, &td);
-        VCALL(t->real, 3, void(WINAPI *)(void *, void **))(t->real, &dev);
+    d3d_rtv_GetDesc(rtv, rd);
+    if (res && SUCCEEDED(wxr_QueryInterface(res, &IID_D3D11Tex2D_, &tex)) && tex && rd[1] == 4 /* TEXTURE2D */) {
+        d3d_tex2d_GetDesc(tex, &td);
+        d3d_child_GetDevice(t->real, &dev);
         for (i = 0; dev && i < n; i++) {
             LONG w = rc[i].right - rc[i].left, h = rc[i].bottom - rc[i].top;
             TexDesc_ sd;
@@ -709,18 +892,13 @@ static void WINAPI ctxt_clearview(DxT *t, void *view, const float *col, const RE
             sd.fmt = rd[0] ? rd[0] : td.fmt;
             sd.sc = 1;
             sd.bind = 0x20 /* RENDER_TARGET */;
-            if (SUCCEEDED(VCALL(dev, 5, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(dev, &sd, NULL,
-                                                                                                        &scr)) &&
-                scr) {
-                if (SUCCEEDED(VCALL(dev, 9, HRESULT(WINAPI *)(void *, void *, const void *, void **))(dev, scr, NULL,
-                                                                                                      &srtv)) &&
-                    srtv) {
+            if (SUCCEEDED(d3d_dev_CreateTexture2D(dev, &sd, NULL, &scr)) && scr) {
+                if (SUCCEEDED(d3d_dev_CreateRenderTargetView(dev, scr, NULL, &srtv)) && srtv) {
                     /* ClearRenderTargetView */
-                    VCALL(t->real, 50, void(WINAPI *)(void *, void *, const float *))(t->real, srtv, col);
+                    d3d_ctx_ClearRenderTargetView(t->real, srtv, col);
                     /* CopySubresourceRegion */
-                    VCALL(t->real, 46,
-                          void(WINAPI *)(void *, void *, UINT, UINT, UINT, UINT, void *, UINT, const void *))(
-                            t->real, tex, rd[2], (UINT)rc[i].left, (UINT)rc[i].top, 0, scr, 0, NULL);
+                    d3d_ctx_CopySubresourceRegion(t->real, tex, rd[2], (UINT)rc[i].left, (UINT)rc[i].top, 0, scr, 0,
+                                                  NULL);
                     dx_release_real(srtv);
                 }
                 dx_release_real(scr);
@@ -735,7 +913,7 @@ static void WINAPI ctxt_clearview(DxT *t, void *view, const float *col, const RE
         }
         dx_release_real(tex);
     } else {
-        VCALL(t->real, 132, PCV)(t->real, view, col, rc, n);
+        d3d_ctx1_ClearView(t->real, view, col, rc, n);
     }
     if (res) {
         dx_release_real(res);
@@ -758,10 +936,10 @@ static void WINAPI cv_hook(void *ctx, void *view, const float *col, const RECT *
     if (!view) {
         return;
     }
-    if (FAILED(VCALL(view, 0, PQI_)(view, &IID_D3D11RTV_, &rtv)) || !rtv) {
-        if (SUCCEEDED(VCALL(view, 0, PQI_)(view, &IID_D3D11UAV_, &uav)) && uav) {
+    if (FAILED(wxr_QueryInterface(view, &IID_D3D11RTV_, &rtv)) || !rtv) {
+        if (SUCCEEDED(wxr_QueryInterface(view, &IID_D3D11UAV_, &uav)) && uav) {
             if (!n) {
-                VCALL(ctx, 52, void(WINAPI *)(void *, void *, const float *))(ctx, uav, col);
+                d3d_ctx_ClearUnorderedAccessViewFloat(ctx, uav, col);
             }
             dx_release_real(uav);
         }
@@ -776,15 +954,15 @@ static void WINAPI cv_hook(void *ctx, void *view, const float *col, const RECT *
             }
             return;
         }
-        VCALL(ctx, 50, void(WINAPI *)(void *, void *, const float *))(ctx, rtv, col);
+        d3d_ctx_ClearRenderTargetView(ctx, rtv, col);
         dx_release_real(rtv);
         return;
     }
-    VCALL(rtv, 7, void(WINAPI *)(void *, void **))(rtv, &res);
-    VCALL(rtv, 8, void(WINAPI *)(void *, void *))(rtv, rd);
-    if (res && SUCCEEDED(VCALL(res, 0, PQI_)(res, &IID_D3D11Tex2D_, &tex)) && tex && rd[1] == 4) {
-        VCALL(tex, 10, void(WINAPI *)(void *, TexDesc_ *))(tex, &td);
-        VCALL(ctx, 3, void(WINAPI *)(void *, void **))(ctx, &dev);
+    d3d_view_GetResource(rtv, &res);
+    d3d_rtv_GetDesc(rtv, rd);
+    if (res && SUCCEEDED(wxr_QueryInterface(res, &IID_D3D11Tex2D_, &tex)) && tex && rd[1] == 4) {
+        d3d_tex2d_GetDesc(tex, &td);
+        d3d_child_GetDevice(ctx, &dev);
         for (i = 0; dev && i < n; i++) {
             RECT r = rc[i];
             TexDesc_ sd;
@@ -812,15 +990,10 @@ static void WINAPI cv_hook(void *ctx, void *view, const float *col, const RECT *
             sd.fmt = rd[0] ? rd[0] : td.fmt;
             sd.sc = 1;
             sd.bind = 0x20;
-            if (SUCCEEDED(VCALL(dev, 5, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(dev, &sd, NULL,
-                                                                                                        &scr)) &&
-                scr) {
-                if (SUCCEEDED(VCALL(dev, 9, HRESULT(WINAPI *)(void *, void *, const void *, void **))(dev, scr, NULL,
-                                                                                                      &srtv)) &&
-                    srtv) {
-                    VCALL(ctx, 50, void(WINAPI *)(void *, void *, const float *))(ctx, srtv, col);
-                    VCALL(ctx, 46, void(WINAPI *)(void *, void *, UINT, UINT, UINT, UINT, void *, UINT, const void *))(
-                            ctx, tex, rd[2], (UINT)r.left, (UINT)r.top, 0, scr, 0, NULL);
+            if (SUCCEEDED(d3d_dev_CreateTexture2D(dev, &sd, NULL, &scr)) && scr) {
+                if (SUCCEEDED(d3d_dev_CreateRenderTargetView(dev, scr, NULL, &srtv)) && srtv) {
+                    d3d_ctx_ClearRenderTargetView(ctx, srtv, col);
+                    d3d_ctx_CopySubresourceRegion(ctx, tex, rd[2], (UINT)r.left, (UINT)r.top, 0, scr, 0, NULL);
                     dx_release_real(srtv);
                 }
                 dx_release_real(scr);
@@ -838,7 +1011,7 @@ static void WINAPI cv_hook(void *ctx, void *view, const float *col, const RECT *
     }
     /* not a plain 2D texture: whole view (Win7's behaviour) */
     else {
-        VCALL(ctx, 50, void(WINAPI *)(void *, void *, const float *))(ctx, rtv, col);
+        d3d_ctx_ClearRenderTargetView(ctx, rtv, col);
     }
     if (dev) {
         dx_release_real(dev);
@@ -855,8 +1028,7 @@ static void WINAPI upd1_hook(void *ctx, void *dst, UINT sub, const void *box, co
                              UINT flags)
 {
     (void)flags;
-    VCALL(ctx, 48, void(WINAPI *)(void *, void *, UINT, const void *, const void *, UINT, UINT))(ctx, dst, sub, box,
-                                                                                                 src, rp, dp);
+    d3d_ctx_UpdateSubresource(ctx, dst, sub, box, src, rp, dp);
 }
 /* A8 masks with a BGRA twin (dcomp: XAML writes its rounded-corner masks into an A8 texture, dcomp composes the BGRA one). dcomp converts
    them with Direct2D; where Direct2D refuses A8 bitmaps (VirtualBox's VBoxSVGA, feature level 9) it pairs the two here and each upload
@@ -905,7 +1077,7 @@ static void *dx_a8_twin(void *a8)
     for (i = 0; i < 512; i++) {
         if (g_a8p[i].a8 == a8) {
             t = g_a8p[i].bgra;
-            VCALL(t, 1, ULONG(WINAPI *)(void *))(t);
+            wxr_AddRef(t);
             break;
         }
     }
@@ -927,8 +1099,8 @@ static void WINAPI upd_hook(void *ctx, void *dst, UINT sub, const UINT *box, con
         void *tex = NULL;
         if (box) {
             memcpy(b, box, sizeof b);
-        } else if (SUCCEEDED(VCALL(dst, 0, PQI_)(dst, &IID_D3D11Tex2D_, &tex)) && tex) {
-            VCALL(tex, 10, void(WINAPI *)(void *, TexDesc_ *))(tex, &td);
+        } else if (SUCCEEDED(wxr_QueryInterface(dst, &IID_D3D11Tex2D_, &tex)) && tex) {
+            d3d_tex2d_GetDesc(tex, &td);
             dx_release_real(tex);
             b[0] = b[1] = b[2] = 0;
             b[3] = td.w;
@@ -956,7 +1128,7 @@ static void WINAPI upd_hook(void *ctx, void *dst, UINT sub, const UINT *box, con
                 }
             }
         }
-        VCALL(tw, 2, ULONG(WINAPI *)(void *))(tw);
+        wxr_Release(tw);
     }
 }
 static void WINAPI csr_hook(void *ctx, void *dst, UINT ds, UINT x, UINT y, UINT z, void *src, UINT ss, const UINT *box)
@@ -968,7 +1140,7 @@ static void WINAPI csr_hook(void *ctx, void *dst, UINT ds, UINT x, UINT y, UINT 
         if (InterlockedIncrement(&nl) <= 3) {
             slog("[dx] A8 mask written by CopySubresourceRegion: not mirrored to its BGRA twin");
         }
-        VCALL(tw, 2, ULONG(WINAPI *)(void *))(tw);
+        wxr_Release(tw);
     }
 }
 /* this vtable variant's slot k -> hook, if it holds the same function as the first one seen */
@@ -1035,7 +1207,7 @@ static void dx_hook_clearview_ctx(void *ctx)
     if (!ctx) {
         return;
     }
-    vt = *(void ***)ctx;
+    vt = WXR_VTBL(ctx);
     dx_patch_impl((BYTE *)vt[132], (void *)cv_hook, "ClearView (rectangles emulated on every context)");
     if (vt[116] != vt[48] && vt[116] != (void *)g_upd_real) {
         dx_patch_impl((BYTE *)vt[116], (void *)upd1_hook, "UpdateSubresource1 (copy flags dropped)");
@@ -1055,16 +1227,16 @@ static void dx_hook_clearview_state(void *dev, void *state)
     if (!dev || !state) {
         return;
     }
-    VCALL(dev, 40, void(WINAPI *)(void *, void **))(dev, &ctx);
+    d3d_dev_GetImmediateContext(dev, &ctx);
     /* ID3D11Device::GetImmediateContext (real) */
     if (!ctx) {
         return;
     }
     dx_hook_clearview_ctx(ctx);
     /* ID3D11DeviceContext1::SwapDeviceContextState */
-    VCALL(ctx, 131, void(WINAPI *)(void *, void *, void **))(ctx, state, &prev);
+    d3d_ctx1_SwapDeviceContextState(ctx, state, &prev);
     dx_hook_clearview_ctx(ctx);
-    VCALL(ctx, 131, void(WINAPI *)(void *, void *, void **))(ctx, prev, NULL);
+    d3d_ctx1_SwapDeviceContextState(ctx, prev, NULL);
     if (prev) {
         dx_release_real(prev);
     }
@@ -1084,8 +1256,7 @@ static void WINAPI ctxt_copyreg1(DxT *t, void *dst, UINT ds, UINT x, UINT y, UIN
         }
         fl &= 3u;
     }
-    VCALL(t->real, 115, void(WINAPI *)(void *, void *, UINT, UINT, UINT, UINT, void *, UINT, const UINT *, UINT))(
-            t->real, dst, ds, x, y, z, src, ss, box, fl);
+    d3d_ctx1_CopySubresourceRegion1(t->real, dst, ds, x, y, z, src, ss, box, fl);
 }
 /* DiscardResource / DiscardView / DiscardView1 (slots 117, 118, 133) are hints and are not passed on: Win7 discarded whole shared atlases
    (XAML's glyph runs and corner masks) that were still being sampled. */
@@ -1157,7 +1328,7 @@ static const GUID IID_DxUnk_ = {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0
 static void *dx_unk(void *o)
 {
     void *u = NULL;
-    if (o && SUCCEEDED(VCALL(o, 0, PQI_)(o, &IID_DxUnk_, &u)) && u) {
+    if (o && SUCCEEDED(wxr_QueryInterface(o, &IID_DxUnk_, &u)) && u) {
         dx_release_real(u);
     }
     return u;
@@ -1202,7 +1373,7 @@ static int dx_guard_of_view(void *view, RECT *r)
     if (!view) {
         return 0;
     }
-    VCALL(view, 7, void(WINAPI *)(void *, void **))(view, &res);
+    d3d_view_GetResource(view, &res);
     if (!res) {
         return 0;
     }
@@ -1252,7 +1423,7 @@ static void WINAPI ctxt_clearrtv_guard(DxT *t, void *v, const float *c)
         }
         return;
     }
-    VCALL(t->real, 50, void(WINAPI *)(void *, void *, const float *))(t->real, v, c);
+    d3d_ctx_ClearRenderTargetView(t->real, v, c);
 }
 static HRESULT WINAPI dxpt_qi(DxT *t, REFIID r, void **o)
 {
@@ -1261,7 +1432,7 @@ static HRESULT WINAPI dxpt_qi(DxT *t, REFIID r, void **o)
         *o = t;
         return S_OK;
     }
-    return VCALL(t->real, 0, PQI_)(t->real, r, o);
+    return wxr_QueryInterface(t->real, r, o);
 }
 static const void *const g_dxpt_vt[17] = {
         (void *)dxpt_qi, (void *)dxt_ar,       (void *)dxt_rl,         (void *)dxp_3,       (void *)dxp_4,
@@ -1295,18 +1466,16 @@ static HRESULT WINAPI dxgt_enqueue_set_event(DxT *t, HANDLE ev)
     if (!ev) {
         return E_INVALIDARG;
     }
-    if (SUCCEEDED(VCALL(t->real, 0, PQI_)(t->real, &IID_D3D11Device_, &dev)) && dev) {
-        VCALL(dev, 40, void(WINAPI *)(void *, void **))(dev, &ctx);
+    if (SUCCEEDED(wxr_QueryInterface(t->real, &IID_D3D11Device_, &dev)) && dev) {
+        d3d_dev_GetImmediateContext(dev, &ctx);
         if (ctx) {
-            if (SUCCEEDED(VCALL(dev, 24, HRESULT(WINAPI *)(void *, const void *, void **))(dev, qd, &q)) && q) {
+            if (SUCCEEDED(d3d_dev_CreateQuery(dev, qd, &q)) && q) {
                 BOOL done = FALSE;
                 DWORD t0 = GetTickCount();
                 HRESULT g;
-                VCALL(ctx, 28, void(WINAPI *)(void *, void *))(ctx, q);
-                VCALL(ctx, 111, void(WINAPI *)(void *))(ctx);
-                while ((g = VCALL(ctx, 29, HRESULT(WINAPI *)(void *, void *, void *, UINT, UINT))(
-                                ctx, q, &done, sizeof done, 0)) == S_FALSE &&
-                       GetTickCount() - t0 < 2000) {
+                d3d_ctx_End(ctx, q);
+                d3d_ctx_Flush(ctx);
+                while ((g = d3d_ctx_GetData(ctx, q, &done, sizeof done, 0)) == S_FALSE && GetTickCount() - t0 < 2000) {
                     Sleep(0);
                 }
                 if (g != S_OK && InterlockedIncrement(&nl) <= 4) {
@@ -1315,7 +1484,7 @@ static HRESULT WINAPI dxgt_enqueue_set_event(DxT *t, HANDLE ev)
                 }
                 dx_release_real(q);
             } else {
-                VCALL(ctx, 111, void(WINAPI *)(void *))(ctx);
+                d3d_ctx_Flush(ctx);
             }
             dx_release_real(ctx);
         }
@@ -1578,7 +1747,7 @@ static void dx_guard_warp_escape(void *obj)
 {
     static const BYTE sig[16] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c,
                                  0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57};
-    void **vt = *(void ***)obj;
+    void **vt = WXR_VTBL(obj);
     HMODULE m = NULL;
     DWORD old;
     WCHAR p[MAX_PATH], s[MAX_PATH];
@@ -1675,7 +1844,7 @@ static HRESULT WINAPI ctx_qi_hook(void *self, REFIID r, void **o)
 }
 static int dx_patch(void *obj, PQI_ *orig, PQI_ hook)
 {
-    void **vt = *(void ***)obj;
+    void **vt = WXR_VTBL(obj);
     DWORD old;
     /* one original per hook, but several vtables can share it: a single-threaded device (D2D makes its own with flag 0x1) has its own
      context vtable. Patching only the first left D2D's context without ID3D11DeviceContext3 -> D2DERR_NO_HARDWARE_DEVICE, and XAML
@@ -1700,7 +1869,7 @@ static int dx_patch(void *obj, PQI_ *orig, PQI_ hook)
 }
 static void dx_patch_slot(void *obj, int k, void **orig, void *hook)
 {
-    void **vt = *(void ***)obj;
+    void **vt = WXR_VTBL(obj);
     DWORD old;
     if (*orig || vt[k] == hook) {
         return;
@@ -1714,7 +1883,7 @@ static void dx_patch_slot(void *obj, int k, void **orig, void *hook)
 /* Win7's d3d11 objects have per-object vtables (heap copies): patch this object's slot too when it still holds the same original */
 static void dx_patch_slot_each(void *obj, int k, void **orig, void *hook)
 {
-    void **vt = *(void ***)obj;
+    void **vt = WXR_VTBL(obj);
     DWORD old;
     if (vt[k] == hook) {
         return;
@@ -1752,7 +1921,7 @@ static HRESULT WINAPI dxrt_qi(DxT *t, REFIID r, void **o)
         *o = t;
         return S_OK;
     }
-    return VCALL(t->real, 0, PQI_)(t->real, r, o);
+    return wxr_QueryInterface(t->real, r, o);
 }
 /* CreateSubresourceSurface (Win8): subresource 0 is the texture's own surface. dwmcorei CD2DBitmap::EnsureBitmap needs it for every dcomp
    surface it draws into; the E_NOTIMPL stub failed each frame's BeginFrame (localapprendertarget.cpp(190)) and the XAML content stayed black. */
@@ -1770,9 +1939,9 @@ static HRESULT WINAPI dxrt_subsurf(DxT *t, UINT i, void **o)
         }
         return E_NOTIMPL;
     }
-    hr = VCALL(t->real, 0, PQI_)(t->real, &IID_DXGISurface2_, o);
+    hr = wxr_QueryInterface(t->real, &IID_DXGISurface2_, o);
     if (FAILED(hr)) {
-        hr = VCALL(t->real, 0, PQI_)(t->real, &IID_DXGISurface1_, o);
+        hr = wxr_QueryInterface(t->real, &IID_DXGISurface1_, o);
     }
     if (InterlockedIncrement(&nl) <= 4) {
         slog("[dx] IDXGIResource1::CreateSubresourceSurface(0) -> the texture's surface 0x%08lX", (unsigned long)hr);
@@ -1791,7 +1960,7 @@ static HRESULT WINAPI dxrt_create_shared(DxT *t, const SECURITY_ATTRIBUTES *sa, 
     }
     *out = NULL;
     /* IDXGIResource::GetSharedHandle */
-    hr = VCALL(t->real, 8, HRESULT(WINAPI *)(void *, HANDLE *))(t->real, &legacy);
+    hr = dxgi_res_GetSharedHandle(t->real, &legacy);
     if (FAILED(hr) || !legacy) {
         slog("[dx] CreateSharedHandle: texture has no legacy shared handle (0x%08lX)", (unsigned long)hr);
         return FAILED(hr) ? hr : E_INVALIDARG;
@@ -1866,7 +2035,6 @@ static HRESULT WINAPI tex_qi_hook(void *self, REFIID r, void **o)
     return E_NOINTERFACE;
 }
 /* ID3D11Device1::OpenSharedResource1 (slot 48) / the device's OpenSharedResource (slot 28) with one of our handles */
-typedef HRESULT(WINAPI *POPENSH_)(void *, HANDLE, REFIID, void **);
 static HRESULT dx_open_shared1(void *dev, HANDLE h, REFIID r, void **o)
 {
     HANDLE legacy;
@@ -1878,7 +2046,7 @@ static HRESULT dx_open_shared1(void *dev, HANDLE h, REFIID r, void **o)
         slog("[dx] OpenSharedResource1(%p): not a handle of ours", (void *)h);
         return E_INVALIDARG;
     }
-    return VCALL(dev, 28, POPENSH_)(dev, legacy, r, o);
+    return d3d_dev_OpenSharedResource(dev, legacy, r, o);
 }
 static HRESULT WINAPI devt_open_shared1(DxT *t, HANDLE h, REFIID r, void **o)
 {
@@ -1898,7 +2066,7 @@ static HRESULT WINAPI real_tex2d_hook(void *self, const TexDesc_ *d, const void 
     /* textures shared by NT handle get IDXGIResource1 */
     if (SUCCEEDED(hr) && o && *o && d && (d->misc & 0x800)) {
         int ok = dx_patch(*o, &g_qi_tex, tex_qi_hook);
-        slog("[dx] NT-shared texture %p (vtbl %p): QI hook %s", *o, **(void ***)o, ok ? "on" : "FAILED");
+        slog("[dx] NT-shared texture %p (vtbl %p): QI hook %s", *o, (void *)WXR_VTBL(*o), ok ? "on" : "FAILED");
     }
     return hr;
 }
@@ -1921,7 +2089,7 @@ static HRESULT WINAPI adpt_qi(DxT *t, REFIID r, void **o)
         *o = t;
         return S_OK;
     }
-    return VCALL(t->real, 0, PQI_)(t->real, r, o);
+    return wxr_QueryInterface(t->real, r, o);
 }
 /* GetDesc2 / GetDesc3: DXGI_ADAPTER_DESC1 (312 bytes, Flags at 304) + 2 UINTs at 308/312 */
 static HRESULT WINAPI adpt_desc23(DxT *t, BYTE *d)
@@ -1932,7 +2100,7 @@ static HRESULT WINAPI adpt_desc23(DxT *t, BYTE *d)
         return E_INVALIDARG;
     }
     memset(d1, 0, sizeof d1);
-    hr = VCALL(t->real, 10, HRESULT(WINAPI *)(void *, void *))(t->real, d1);
+    hr = dxgi_adapter1_GetDesc1(t->real, d1);
     if (FAILED(hr)) {
         return hr;
     }
@@ -1966,7 +2134,7 @@ static HRESULT WINAPI adpt_memInfo(DxT *t, UINT node, UINT group, UINT64 *info)
     }
     memset(info, 0, 4 * sizeof(UINT64));
     memset(d1, 0, sizeof d1);
-    if (SUCCEEDED(VCALL(t->real, 10, HRESULT(WINAPI *)(void *, void *))(t->real, d1))) {
+    if (SUCCEEDED(dxgi_adapter1_GetDesc1(t->real, d1))) {
         SIZE_T ded = *(SIZE_T *)(d1 + 272), shr = *(SIZE_T *)(d1 + 288);
         info[0] = group == 0 ? (UINT64)ded : (UINT64)shr;
         /* Budget, CurrentUsage 0, AvailableForReservation, CurrentReservation 0 */
@@ -2040,9 +2208,9 @@ static HRESULT WINAPI subsurf_hook(void *self, UINT index, void **out)
         }
         return hr;
     }
-    h2 = VCALL(self, 0, PQI_)(self, &IID_DXGISurface2_, out);
+    h2 = wxr_QueryInterface(self, &IID_DXGISurface2_, out);
     if (FAILED(h2)) {
-        h2 = VCALL(self, 0, PQI_)(self, &IID_DXGISurface1_, out);
+        h2 = wxr_QueryInterface(self, &IID_DXGISurface1_, out);
     }
     if (InterlockedIncrement(&nl) <= 4) {
         slog("[dx] CreateSubresourceSurface(0): Win7 0x%08lX -> the texture's own surface 0x%08lX", (unsigned long)hr,
@@ -2057,11 +2225,10 @@ static void dx_hook_subsurf(void *dev)
     if (g_real_subsurf) {
         return;
     }
-    if (FAILED(VCALL(dev, 5, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(dev, &d, NULL, &tex)) ||
-        !tex) {
+    if (FAILED(d3d_dev_CreateTexture2D(dev, &d, NULL, &tex)) || !tex) {
         return;
     }
-    if (SUCCEEDED(VCALL(tex, 0, PQI_)(tex, &IID_DXGIResource1_, &res)) && res) {
+    if (SUCCEEDED(wxr_QueryInterface(tex, &IID_DXGIResource1_, &res)) && res) {
         dx_patch_slot(res, 12, (void **)&g_real_subsurf, (void *)subsurf_hook);
         slog("[dx] IDXGIResource1::CreateSubresourceSurface hook %s (vtable %p)",
              g_real_subsurf ? "installed" : "NOT installed", *(void **)res);
@@ -2085,7 +2252,7 @@ static HRESULT WINAPI gdrr_hook(void *dev)
 }
 __declspec(dllexport) HRESULT WINAPI WxrDx_RealRemovedReason(void *dev)
 { /* dev: an ID3D11Device */
-    return !dev ? E_POINTER : g_real_gdrr ? g_real_gdrr(dev) : VCALL(dev, 39, PGDRR_)(dev);
+    return !dev ? E_POINTER : g_real_gdrr ? g_real_gdrr(dev) : d3d_dev_GetDeviceRemovedReason(dev);
 }
 static void dx_hook_device(void *dev)
 {
@@ -2095,18 +2262,18 @@ static void dx_hook_device(void *dev)
         return;
     }
     dx_tables();
-    qi = VCALL(dev, 0, PQI_);
+    qi = WXR_SLOT(dev, 0, PQI_);
     if (SUCCEEDED(qi(dev, &IID_DXGIDevice_, &dxgi)) && dxgi) {
         void *ad = NULL;
         dx_patch(dxgi, &g_qi_dxgi, dxgi_qi_hook);
         /* IDXGIDevice::GetAdapter */
-        if (SUCCEEDED(VCALL(dxgi, 7, HRESULT(WINAPI *)(void *, void **))(dxgi, &ad)) && ad) {
+        if (SUCCEEDED(dxgi_dev_GetAdapter(dxgi, &ad)) && ad) {
             dx_hook_adapter(ad);
             dx_release_real(ad);
         }
         dx_release_real(dxgi);
     }
-    VCALL(dev, 40, void(WINAPI *)(void *, void **))(dev, &ctx);
+    d3d_dev_GetImmediateContext(dev, &ctx);
     if (ctx) {
         slog("[dx] device %p immediate context %p (vtbl %p)", dev, ctx, *(void **)ctx);
         dx_patch(ctx, &g_qi_ctx, ctx_qi_hook);
@@ -2157,7 +2324,7 @@ static HRESULT WINAPI dxft_qi(DxT *t, REFIID r, void **o)
         *o = t;
         return S_OK;
     }
-    return VCALL(t->real, 0, PQI_)(t->real, r, o);
+    return wxr_QueryInterface(t->real, r, o);
 }
 static UINT WINAPI dxft_flags(DxT *t)
 {
@@ -2168,11 +2335,11 @@ static UINT WINAPI dxft_flags(DxT *t)
 static HRESULT dxft_adapter(DxT *t, UINT i, REFIID riid, void **o)
 {
     void *a = NULL;
-    HRESULT hr = VCALL(t->real, 12, HRESULT(WINAPI *)(void *, UINT, void **))(t->real, i, &a);
+    HRESULT hr = dxgi_fac1_EnumAdapters1(t->real, i, &a);
     if (FAILED(hr)) {
         return hr;
     }
-    hr = VCALL(a, 0, PQI_)(a, riid, o);
+    hr = wxr_QueryInterface(a, riid, o);
     dx_release_real(a);
     if (FAILED(hr)) {
         char g[48];
@@ -2191,11 +2358,11 @@ static HRESULT WINAPI dxft_by_luid(DxT *t, LUID luid, REFIID riid, void **o)
     for (i = 0; i < 16; i++) {
         void *a = NULL;
         BYTE d[320];
-        if (FAILED(VCALL(t->real, 12, HRESULT(WINAPI *)(void *, UINT, void **))(t->real, i, &a))) {
+        if (FAILED(dxgi_fac1_EnumAdapters1(t->real, i, &a))) {
             break;
         }
         /* IDXGIAdapter1::GetDesc1 (slot 10): DXGI_ADAPTER_DESC1, AdapterLuid at 296 */
-        if (SUCCEEDED(VCALL(a, 10, HRESULT(WINAPI *)(void *, void *))(a, d)) && !memcmp(d + 296, &luid, sizeof luid)) {
+        if (SUCCEEDED(dxgi_adapter1_GetDesc1(a, d)) && !memcmp(d + 296, &luid, sizeof luid)) {
             dx_release_real(a);
             return dxft_adapter(t, i, riid, o);
         }
@@ -2254,9 +2421,7 @@ static HRESULT WINAPI dxft_unreg_changed(DxT *t, DWORD cookie)
 /* swap chains: log failures (CreateSwapChainForHwnd 15, ForComposition 24) */
 static HRESULT WINAPI dxft_sc_hwnd(DxT *t, void *dev, HWND h, const UINT *desc, const void *fs, void *out, void **sc)
 {
-    HRESULT hr =
-            VCALL(t->real, 15, HRESULT(WINAPI *)(void *, void *, HWND, const UINT *, const void *, void *, void **))(
-                    t->real, dev, h, desc, fs, out, sc);
+    HRESULT hr = dxgi_fac2_CreateSwapChainForHwnd(t->real, dev, h, desc, fs, out, sc);
     slog("[dx] CreateSwapChainForHwnd(%p, %ux%u fmt %u buffers %u effect %u flags 0x%x) -> 0x%08lX", (void *)h,
          desc ? desc[0] : 0, desc ? desc[1] : 0, desc ? desc[2] : 0, desc ? desc[7] : 0, desc ? desc[9] : 0,
          desc ? desc[11] : 0, (unsigned long)hr);
@@ -2264,8 +2429,7 @@ static HRESULT WINAPI dxft_sc_hwnd(DxT *t, void *dev, HWND h, const UINT *desc, 
 }
 static HRESULT WINAPI dxft_sc_comp(DxT *t, void *dev, const UINT *desc, void *out, void **sc)
 {
-    HRESULT hr = VCALL(t->real, 24, HRESULT(WINAPI *)(void *, void *, const UINT *, void *, void **))(t->real, dev,
-                                                                                                      desc, out, sc);
+    HRESULT hr = dxgi_fac2_CreateSwapChainForComposition(t->real, dev, desc, out, sc);
     slog("[dx] CreateSwapChainForComposition(%ux%u fmt %u buffers %u effect %u alpha %u flags 0x%x) -> 0x%08lX (caller "
          "%p)",
          desc ? desc[0] : 0, desc ? desc[1] : 0, desc ? desc[2] : 0, desc ? desc[7] : 0, desc ? desc[9] : 0,
@@ -2275,7 +2439,7 @@ static HRESULT WINAPI dxft_sc_comp(DxT *t, void *dev, const UINT *desc, void *ou
 /* EnumAdapters (7) / EnumAdapters1 (12): the adapter's QueryInterface is hooked (IDXGIAdapter3/4 tear-off) */
 static HRESULT WINAPI dxft_enum0(DxT *t, UINT i, void **o)
 {
-    HRESULT hr = VCALL(t->real, 7, HRESULT(WINAPI *)(void *, UINT, void **))(t->real, i, o);
+    HRESULT hr = dxgi_fac_EnumAdapters(t->real, i, o);
     if (SUCCEEDED(hr) && o) {
         dx_hook_adapter(*o);
     }
@@ -2283,7 +2447,7 @@ static HRESULT WINAPI dxft_enum0(DxT *t, UINT i, void **o)
 }
 static HRESULT WINAPI dxft_enum1(DxT *t, UINT i, void **o)
 {
-    HRESULT hr = VCALL(t->real, 12, HRESULT(WINAPI *)(void *, UINT, void **))(t->real, i, o);
+    HRESULT hr = dxgi_fac1_EnumAdapters1(t->real, i, o);
     if (SUCCEEDED(hr) && o) {
         dx_hook_adapter(*o);
     }
@@ -2421,7 +2585,7 @@ static HRESULT WINAPI sct_qi(ScT *t, REFIID r, void **o)
         }
     }
     {
-        HRESULT hr = VCALL(t->real, 0, PQI_)(t->real, r, o);
+        HRESULT hr = wxr_QueryInterface(t->real, r, o);
         char g[48];
         guid_str(r, g);
         slog("[dx] composition stand-in QI %s -> 0x%08lX (caller %p)", g, (unsigned long)hr,
@@ -2529,8 +2693,7 @@ static HRESULT WINAPI sct_resize1(ScT *t, UINT n, UINT w, UINT h, UINT fmt, UINT
     (void)mask;
     (void)queues;
     /* ResizeBuffers */
-    hr = VCALL(t->real, 13, HRESULT(WINAPI *)(void *, UINT, UINT, UINT, UINT, UINT))(t->real, n, w, h, fmt,
-                                                                                     flags & ~0x840u);
+    hr = dxgi_sc_ResizeBuffers(t->real, n, w, h, fmt, flags & ~0x840u);
     if (SUCCEEDED(hr) && w && h) {
         t->srcw = w;
         t->srch = h;
@@ -2660,10 +2823,10 @@ static void dx_patch_sc(void *anyfactory)
     if (!anyfactory || done) {
         return;
     }
-    if (FAILED(VCALL(anyfactory, 0, PQI_)(anyfactory, &IID_DXGIFactory2_, &f2)) || !f2) {
+    if (FAILED(wxr_QueryInterface(anyfactory, &IID_DXGIFactory2_, &f2)) || !f2) {
         return;
     }
-    vt = *(void ***)f2;
+    vt = WXR_VTBL(f2);
     if (vt[10] != (void *)sc0_hook && VirtualProtect(&vt[10], 15 * sizeof(void *), PAGE_READWRITE, &old)) {
         g_sc0_real = (PSC0_)vt[10];
         g_sc1_real = (PSC1_)vt[15];
@@ -2902,7 +3065,7 @@ static void dw_install_fontsubst(void)
     }
     if (SUCCEEDED(f(0 /* shared */, &iid_fac, &fac)) && fac) {
         /* GetSystemFontCollection */
-        if (SUCCEEDED(VCALL(fac, 3, HRESULT(WINAPI *)(void *, void **, BOOL))(fac, &coll, FALSE)) && coll) {
+        if (SUCCEEDED(dwrite_fac_GetSystemFontCollection(fac, &coll, FALSE)) && coll) {
             dx_patch_slot(coll, 5, (void **)&g_real_ffn, (void *)ffn_hook);
             dx_release_real(coll);
         }
@@ -3006,7 +3169,7 @@ static void dx_note_recent(void *dev)
 {
     void *out;
     int i;
-    VCALL(dev, 1, ULONG(WINAPI *)(void *))(dev);
+    wxr_AddRef(dev);
     AcquireSRWLockExclusive(&g_dx_recent_lock);
     out = g_dx_recent[7];
     for (i = 7; i > 0; i--) {
@@ -3015,7 +3178,7 @@ static void dx_note_recent(void *dev)
     g_dx_recent[0] = dev;
     ReleaseSRWLockExclusive(&g_dx_recent_lock);
     if (out) {
-        VCALL(out, 2, ULONG(WINAPI *)(void *))(out);
+        wxr_Release(out);
     }
 }
 __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, HMODULE sw, UINT flags,
@@ -3085,8 +3248,8 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
     if (SUCCEEDED(hr) && dev && *dev && !(flags & 1)) {
         static const GUID iid_mt = {0x9b7e4e00, 0x342c, 0x4106, {0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}};
         void *mt = NULL;
-        if (SUCCEEDED(VCALL(*dev, 0, PQI_)(*dev, &iid_mt, &mt)) && mt) {
-            VCALL(mt, 5, BOOL(WINAPI *)(void *, BOOL))(mt, TRUE);
+        if (SUCCEEDED(wxr_QueryInterface(*dev, &iid_mt, &mt)) && mt) {
+            d3d_mt_SetMultithreadProtected(mt, TRUE);
             dx_release_real(mt);
         } else {
             static LONG nm;
@@ -3126,9 +3289,9 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
     if (SUCCEEDED(hr) && dev && *dev) {
         static const GUID iid_mt = {0x9B7E4E00, 0x342C, 0x4106, {0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0}};
         void *mt = NULL;
-        if (SUCCEEDED(VCALL(*dev, 0, HRESULT(WINAPI *)(void *, const GUID *, void **))(*dev, &iid_mt, &mt)) && mt) {
-            VCALL(mt, 5, BOOL(WINAPI *)(void *, BOOL))(mt, TRUE);
-            VCALL(mt, 2, ULONG(WINAPI *)(void *))(mt);
+        if (SUCCEEDED(wxr_QueryInterface(*dev, &iid_mt, &mt)) && mt) {
+            d3d_mt_SetMultithreadProtected(mt, TRUE);
+            wxr_Release(mt);
         }
     }
     if (SUCCEEDED(hr) && dev && *dev && type == 5) {
@@ -3143,10 +3306,10 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
                                (LPCWSTR)__builtin_return_address(0), &cm) &&
             GetModuleFileNameW(cm, mp, MAX_PATH) && (b = wcsrchr(mp, L'\\')) && !lstrcmpiW(b + 1, L"dwmcorei.dll")) {
             void *old;
-            VCALL(*dev, 1, ULONG(WINAPI *)(void *))(*dev);
+            wxr_AddRef(*dev);
             old = InterlockedExchangePointer(&g_dx_lifted_dev, *dev);
             if (old) {
-                VCALL(old, 2, ULONG(WINAPI *)(void *))(old);
+                wxr_Release(old);
             }
             slog("[dx] lifted compositor (dwmcorei) device %p recorded", *dev);
         }
@@ -3160,12 +3323,12 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
     if (SUCCEEDED(hr) && dev && *dev) {
         dx_hook_device(*dev);
         if (!g_dx_first_dev && InterlockedCompareExchangePointer(&g_dx_first_dev, *dev, NULL) == NULL) {
-            VCALL(*dev, 1, ULONG(WINAPI *)(void *))(*dev);
+            wxr_AddRef(*dev);
         }
     }
     if (SUCCEEDED(hr) && dev && *dev) {
         void *ic = NULL;
-        VCALL(*dev, 40, void(WINAPI *)(void *, void **))(*dev, &ic);
+        d3d_dev_GetImmediateContext(*dev, &ic);
         if (ic) {
             dx_hook_clearview_ctx(ic);
             dx_release_real(ic);
@@ -3210,7 +3373,7 @@ __declspec(dllexport) HRESULT WINAPI WxrDx_GetLiftedDevice(REFIID riid, void **o
     if (!d) {
         return E_FAIL;
     }
-    return VCALL(d, 0, PQI_)(d, riid, out);
+    return wxr_QueryInterface(d, riid, out);
 }
 /* index 0 = the newest device */
 __declspec(dllexport) HRESULT WINAPI WxrDx_GetDeviceAt(int index, REFIID riid, void **out)
@@ -3227,7 +3390,7 @@ __declspec(dllexport) HRESULT WINAPI WxrDx_GetDeviceAt(int index, REFIID riid, v
     AcquireSRWLockShared(&g_dx_recent_lock);
     d = g_dx_recent[index];
     if (d) {
-        hr = VCALL(d, 0, PQI_)(d, riid, out);
+        hr = wxr_QueryInterface(d, riid, out);
     }
     ReleaseSRWLockShared(&g_dx_recent_lock);
     return hr;
@@ -3242,5 +3405,5 @@ __declspec(dllexport) HRESULT WINAPI WxrDx_GetDevice(REFIID riid, void **out)
     if (!d) {
         return E_FAIL;
     }
-    return VCALL(d, 0, PQI_)(d, riid, out);
+    return wxr_QueryInterface(d, riid, out);
 }

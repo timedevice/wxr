@@ -659,7 +659,7 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionPathFactory, Create)(W(ICompositionPat
     if (!f) {
         return E_FAIL;
     }
-    hr = ((IUnknown *)src)->lpVtbl->QueryInterface((IUnknown *)src, &IID_IGeometrySource2DInterop_, (void **)&in);
+    hr = wxr_QueryInterface(src, &IID_IGeometrySource2DInterop_, (void **)&in);
     if (FAILED(hr)) {
         comp_log("CompositionPath: source has no IGeometrySource2DInterop (0x%08lX)\n", (unsigned long)hr);
         return hr;

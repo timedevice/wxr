@@ -1091,7 +1091,7 @@ HRESULT STDMETHODCALLTYPE dcV_SetContent(void *This, IUnknown *content)
     if (!surf) {
         void *p = NULL;
         if (SUCCEEDED(IUnknown_QueryInterface(content, &IID_IDXGISwapChain1, &p)) && p) {
-            ((IUnknown *)p)->lpVtbl->Release((IUnknown *)p);
+            wxr_Release(p);
             return dc_stub("Visual", 15, "SetContent(swap chain) is not drawn (SwapChainPanel unsupported)", S_OK);
         }
         {
@@ -1131,7 +1131,7 @@ static W(IVisualCollection) * icoll(Visual *v)
         return NULL;
     }
     CI_IContainerVisual_get_Children((W(IContainerVisual) *)c, (W(IVisualCollection) **)&r);
-    ((IUnknown *)c)->lpVtbl->Release((IUnknown *)c);
+    wxr_Release(c);
     return (W(IVisualCollection) *)r;
 }
 HRESULT STDMETHODCALLTYPE dcV_AddVisual(void *This, void *child, BOOL above, void *ref)
@@ -1154,12 +1154,12 @@ HRESULT STDMETHODCALLTYPE dcV_AddVisual(void *This, void *child, BOOL above, voi
     ir = ivis(r);
     hr = above ? CI_IVisualCollection_InsertAbove(col, ic, ir) : CI_IVisualCollection_InsertBelow(col, ic, ir);
     if (ic) {
-        ((IUnknown *)ic)->lpVtbl->Release((IUnknown *)ic);
+        wxr_Release(ic);
     }
     if (ir) {
-        ((IUnknown *)ir)->lpVtbl->Release((IUnknown *)ir);
+        wxr_Release(ir);
     }
-    ((IUnknown *)col)->lpVtbl->Release((IUnknown *)col);
+    wxr_Release(col);
     return hr;
 }
 HRESULT STDMETHODCALLTYPE dcV_RemoveVisual(void *This, void *child)
@@ -1172,12 +1172,12 @@ HRESULT STDMETHODCALLTYPE dcV_RemoveVisual(void *This, void *child)
         return E_FAIL;
     }
     if (!ic) {
-        ((IUnknown *)col)->lpVtbl->Release((IUnknown *)col);
+        wxr_Release(col);
         return E_INVALIDARG;
     }
     hr = CI_IVisualCollection_Remove(col, ic);
-    ((IUnknown *)ic)->lpVtbl->Release((IUnknown *)ic);
-    ((IUnknown *)col)->lpVtbl->Release((IUnknown *)col);
+    wxr_Release(ic);
+    wxr_Release(col);
     return hr;
 }
 HRESULT STDMETHODCALLTYPE dcV_RemoveAllVisuals(void *This)
@@ -1188,7 +1188,7 @@ HRESULT STDMETHODCALLTYPE dcV_RemoveAllVisuals(void *This)
         return E_FAIL;
     }
     hr = CI_IVisualCollection_RemoveAll(col);
-    ((IUnknown *)col)->lpVtbl->Release((IUnknown *)col);
+    wxr_Release(col);
     return hr;
 }
 HRESULT STDMETHODCALLTYPE dcV_GetVisualCollection(void *This, void **out)
@@ -1310,14 +1310,13 @@ static HRESULT STDMETHODCALLTYPE pt_start(PartnerT *t, const WCHAR *name, IUnkno
     }
     if (SUCCEEDED(comp_qi(t->o, &IID_CompObject_, &co)) &&
         SUCCEEDED(anim->lpVtbl->QueryInterface(anim, &IID_CompAnimation_, &a))) {
-        /* ICompositionObject::StartAnimation */
-        hr = ((HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING, void *))(*(void ***)co)[9])(co, hs, a);
+        hr = comp_object_StartAnimation(co, hs, a);
     }
     if (a) {
-        ((IUnknown *)a)->lpVtbl->Release((IUnknown *)a);
+        wxr_Release(a);
     }
     if (co) {
-        ((IUnknown *)co)->lpVtbl->Release((IUnknown *)co);
+        wxr_Release(co);
     }
     WindowsDeleteString(hs);
     return hr;

@@ -434,7 +434,6 @@ static ID2D1Bitmap1 *g_wp_bmp;
 static ID2D1Device *g_wp_bmpdev;
 static LONG g_wp_bmpver;
 static const GUID CLSID_D2D12DAffine_ = {0x6AA97485, 0x6354, 0x4CFC, {0x90, 0x8C, 0xE4, 0xA7, 0x4F, 0x62, 0xC9, 0x6C}};
-#define FXW(o, k, T) ((T)(*(void ***)(o))[k]) /* ID2D1Effect: 9 SetValue, 14 SetInput, 18 GetOutput */
 /* the blurred wallpaper under rt's current transform: rt draws into the client area of `target`, so the picture lands where the desktop
    is behind the window. NULL when it cannot be made. Caller releases. */
 ID2D1Image *dc_wallpaper_image(ID2D1DeviceContext *rt, HWND target)
@@ -542,18 +541,15 @@ void *dc_place_image(ID2D1DeviceContext *rt, void *img, const D2D1_MATRIX_3X2_F 
     if (FAILED(ID2D1DeviceContext_CreateEffect(rt, &CLSID_D2D12DAffine_, (ID2D1Effect **)&fx)) || !fx) {
         return NULL;
     }
-    FXW(fx, 14, void(STDMETHODCALLTYPE *)(void *, UINT32, ID2D1Image *, BOOL))(fx, 0, (ID2D1Image *)img, TRUE);
+    d2d_fx_SetInput(fx, 0, (ID2D1Image *)img, TRUE);
     v = 5;
     /* high quality cubic */
-    FXW(fx, 9, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32, D2D1_PROPERTY_TYPE, const BYTE *, UINT32))(
-            fx, 0, D2D1_PROPERTY_TYPE_ENUM, (const BYTE *)&v, 4);
+    d2d_fx_SetValue(fx, 0, D2D1_PROPERTY_TYPE_ENUM, (const BYTE *)&v, 4);
     v = 1;
     /* hard border */
-    FXW(fx, 9, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32, D2D1_PROPERTY_TYPE, const BYTE *, UINT32))(
-            fx, 1, D2D1_PROPERTY_TYPE_ENUM, (const BYTE *)&v, 4);
-    FXW(fx, 9, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32, D2D1_PROPERTY_TYPE, const BYTE *, UINT32))(
-            fx, 2, D2D1_PROPERTY_TYPE_MATRIX_3X2, (const BYTE *)&m, sizeof m);
-    FXW(fx, 18, void(STDMETHODCALLTYPE *)(void *, ID2D1Image **))(fx, &out);
+    d2d_fx_SetValue(fx, 1, D2D1_PROPERTY_TYPE_ENUM, (const BYTE *)&v, 4);
+    d2d_fx_SetValue(fx, 2, D2D1_PROPERTY_TYPE_MATRIX_3X2, (const BYTE *)&m, sizeof m);
+    d2d_fx_GetOutput(fx, &out);
     UREL(fx);
     return out;
 }

@@ -423,9 +423,9 @@ __declspec(dllexport) HRESULT WINAPI IShellFolder_GetDisplayNameOf(void *sf, con
     if (!sf) {
         return E_INVALIDARG;
     }
-    hr = ((F)(*(void ***)sf)[11])(sf, pidl, flags, out);
+    hr = WXR_SLOT(sf, 11, F)(sf, pidl, flags, out);
     if (FAILED(hr) && (flags & 0x4000 /* SHGDN_FORADDRESSBAR */)) {
-        hr = ((F)(*(void ***)sf)[11])(sf, pidl, flags & ~0x4000u, out);
+        hr = WXR_SLOT(sf, 11, F)(sf, pidl, flags & ~0x4000u, out);
     }
     return hr;
 }

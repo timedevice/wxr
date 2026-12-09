@@ -1172,7 +1172,7 @@ static void wxr_pv_set(void *ps, DWORD pid, const WCHAR *s)
     v.vt = VT_LPWSTR;
     v.pwszVal = (LPWSTR)s;
     /* IPropertyStore::SetValue */
-    ((HRESULT(STDMETHODCALLTYPE *)(void *, const void *, const PROPVARIANT *))(*(void ***)ps)[6])(ps, &key, &v);
+    wxr_propstore_SetValue(ps, &key, &v);
 }
 static void wxr_window_decorate(HWND h)
 {
@@ -1231,7 +1231,7 @@ static void wxr_window_decorate(HWND h)
                 _snwprintf(icr, MAX_PATH + 4, L"%ls,0", ico);
                 wxr_pv_set(ps, 3, icr);
             }
-            ((ULONG(STDMETHODCALLTYPE *)(void *))(*(void ***)ps)[2])(ps);
+            wxr_Release(ps);
         }
     }
     slog("[shell] window %p: \"%ls\", icon %ls, AUMID %ls", (void *)h, title, ico[0] ? ico : L"(none)", g_aumid);

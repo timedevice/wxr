@@ -51,10 +51,72 @@ typedef struct EffBrush {
 static const GUID IID_GfxEffectD2D1Interop_ = {
         0x2FC57384, 0xA068, 0x44D7, {0xA3, 0x31, 0x30, 0x98, 0x2F, 0xCF, 0x71, 0x77}};
 static const GUID CLSID_D2D1Flood_ = {0x61C23C20, 0xAE69, 0x4D8E, {0x94, 0xCF, 0x50, 0x07, 0x8D, 0xF6, 0x38, 0xF2}};
-#define VT(o, k, T) ((T)(*(void ***)(o))[k])
 
-/* IGraphicsEffectD2D1Interop (IUnknown-based): 3 GetEffectId, 4 GetNamedPropertyMapping, 5 GetPropertyCount, 6 GetProperty, 7 GetSource,
-   8 GetSourceCount. Colour layers are visited sources-first, so later (upper) layers are composited over earlier ones. */
+/* IGraphicsEffectD2D1Interop (Win10 windows.graphics.effects.interop.h, IUnknown-based): how an effect description
+   (Win2D or Windows.UI.Composition) tells us its D2D effect, properties and sources. */
+WXR_INLINE HRESULT gfx_GetEffectId(void *ip, GUID *id)
+{
+    return WXR_SLOT(ip, 3, HRESULT(STDMETHODCALLTYPE *)(void *, GUID *))(ip, id);
+}
+WXR_INLINE HRESULT gfx_GetPropertyCount(void *ip, UINT *n)
+{
+    return WXR_SLOT(ip, 5, HRESULT(STDMETHODCALLTYPE *)(void *, UINT *))(ip, n);
+}
+/* the property value is an IPropertyValue */
+WXR_INLINE HRESULT gfx_GetProperty(void *ip, UINT i, IUnknown **value)
+{
+    return WXR_SLOT(ip, 6, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, value);
+}
+WXR_INLINE HRESULT gfx_GetSource(void *ip, UINT i, IUnknown **source)
+{
+    return WXR_SLOT(ip, 7, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, source);
+}
+WXR_INLINE HRESULT gfx_GetSourceCount(void *ip, UINT *n)
+{
+    return WXR_SLOT(ip, 8, HRESULT(STDMETHODCALLTYPE *)(void *, UINT *))(ip, n);
+}
+
+/* IGraphicsEffect and ICompositionEffectSourceParameter (WinRT): both have get_Name in slot 6 */
+WXR_INLINE HRESULT gfx_effect_get_Name(void *effect, HSTRING *name)
+{
+    return WXR_SLOT(effect, 6, HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING *))(effect, name);
+}
+WXR_INLINE HRESULT effect_param_get_Name(void *param, HSTRING *name)
+{
+    return WXR_SLOT(param, 6, HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING *))(param, name);
+}
+
+/* IPropertyValue (windows.foundation.h): the getters used for effect properties. get_Type answers a PropertyType. */
+WXR_INLINE HRESULT pv_get_Type(void *pv, int *type)
+{
+    return WXR_SLOT(pv, 6, HRESULT(STDMETHODCALLTYPE *)(void *, int *))(pv, type);
+}
+WXR_INLINE HRESULT pv_GetInt32(void *pv, INT32 *v)
+{
+    return WXR_SLOT(pv, 11, HRESULT(STDMETHODCALLTYPE *)(void *, INT32 *))(pv, v);
+}
+WXR_INLINE HRESULT pv_GetUInt32(void *pv, UINT32 *v)
+{
+    return WXR_SLOT(pv, 12, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32 *))(pv, v);
+}
+WXR_INLINE HRESULT pv_GetSingle(void *pv, float *v)
+{
+    return WXR_SLOT(pv, 15, HRESULT(STDMETHODCALLTYPE *)(void *, float *))(pv, v);
+}
+WXR_INLINE HRESULT pv_GetDouble(void *pv, double *v)
+{
+    return WXR_SLOT(pv, 16, HRESULT(STDMETHODCALLTYPE *)(void *, double *))(pv, v);
+}
+WXR_INLINE HRESULT pv_GetBoolean(void *pv, BYTE *v)
+{
+    return WXR_SLOT(pv, 18, HRESULT(STDMETHODCALLTYPE *)(void *, BYTE *))(pv, v);
+}
+WXR_INLINE HRESULT pv_GetSingleArray(void *pv, UINT32 *n, float **v)
+{
+    return WXR_SLOT(pv, 33, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32 *, float **))(pv, n, v);
+}
+
+/* Colour layers are visited sources-first, so later (upper) layers are composited over earlier ones. */
 static void eff_walk(IUnknown *e, float acc[4], int *found, int depth)
 {
     IUnknown *ip = NULL;
@@ -63,24 +125,22 @@ static void eff_walk(IUnknown *e, float acc[4], int *found, int depth)
     if (!e || depth > 16 || FAILED(e->lpVtbl->QueryInterface(e, &IID_GfxEffectD2D1Interop_, (void **)&ip)) || !ip) {
         return;
     }
-    if (SUCCEEDED(VT(ip, 8, HRESULT(STDMETHODCALLTYPE *)(void *, UINT *))(ip, &n))) {
+    if (SUCCEEDED(gfx_GetSourceCount(ip, &n))) {
         for (i = 0; i < n && i < 16; i++) {
             IUnknown *src = NULL;
-            if (SUCCEEDED(VT(ip, 7, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &src)) && src) {
+            if (SUCCEEDED(gfx_GetSource(ip, i, &src)) && src) {
                 eff_walk(src, acc, found, depth + 1);
                 src->lpVtbl->Release(src);
             }
         }
     }
-    if (SUCCEEDED(VT(ip, 3, HRESULT(STDMETHODCALLTYPE *)(void *, GUID *))(ip, &id)) &&
-        IsEqualGUID(&id, &CLSID_D2D1Flood_)) {
+    if (SUCCEEDED(gfx_GetEffectId(ip, &id)) && IsEqualGUID(&id, &CLSID_D2D1Flood_)) {
         IUnknown *pv = NULL;
         UINT32 len = 0;
         float *v = NULL;
         /* property 0 = D2D1_FLOOD_PROP_COLOR, a Vector4 (r, g, b, a) handed out as IPropertyValue::GetSingleArray (slot 33) */
-        if (SUCCEEDED(VT(ip, 6, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, 0, &pv)) && pv) {
-            if (SUCCEEDED(VT(pv, 33, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32 *, float **))(pv, &len, &v)) && v &&
-                len >= 4) {
+        if (SUCCEEDED(gfx_GetProperty(ip, 0, &pv)) && pv) {
+            if (SUCCEEDED(pv_GetSingleArray(pv, &len, &v)) && v && len >= 4) {
                 float a = v[3] < 0 ? 0 : v[3] > 1 ? 1 : v[3];
                 int k;
                 /* source-over, straight alpha */
@@ -113,23 +173,22 @@ static int eff_composite(IUnknown *e, EffFact *f)
     if (!e || FAILED(e->lpVtbl->QueryInterface(e, &IID_GfxEffectD2D1Interop_, (void **)&ip)) || !ip) {
         return 0;
     }
-    if (SUCCEEDED(VT(ip, 3, HRESULT(STDMETHODCALLTYPE *)(void *, GUID *))(ip, &id)) &&
-        IsEqualGUID(&id, &CLSID_D2D1Composite_) &&
-        SUCCEEDED(VT(ip, 8, HRESULT(STDMETHODCALLTYPE *)(void *, UINT *))(ip, &n)) && n >= 1 && n <= EFF_MAXSRC) {
+    if (SUCCEEDED(gfx_GetEffectId(ip, &id)) && IsEqualGUID(&id, &CLSID_D2D1Composite_) &&
+        SUCCEEDED(gfx_GetSourceCount(ip, &n)) && n >= 1 && n <= EFF_MAXSRC) {
         IUnknown *pv = NULL;
         /* D2D1_COMPOSITE_PROP_MODE: IPropertyValue get_Type 6, GetInt32 11, GetUInt32 12 */
         f->mode = 0;
-        if (SUCCEEDED(VT(ip, 6, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, 0, &pv)) && pv) {
+        if (SUCCEEDED(gfx_GetProperty(ip, 0, &pv)) && pv) {
             int ty = 0;
-            VT(pv, 6, HRESULT(STDMETHODCALLTYPE *)(void *, int *))(pv, &ty);
+            pv_get_Type(pv, &ty);
             if (ty == 4) {
                 INT32 v = 0;
-                if (SUCCEEDED(VT(pv, 11, HRESULT(STDMETHODCALLTYPE *)(void *, INT32 *))(pv, &v))) {
+                if (SUCCEEDED(pv_GetInt32(pv, &v))) {
                     f->mode = (UINT32)v;
                 }
             } else {
                 UINT32 v = 0;
-                if (SUCCEEDED(VT(pv, 12, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32 *))(pv, &v))) {
+                if (SUCCEEDED(pv_GetUInt32(pv, &v))) {
                     f->mode = v;
                 }
             }
@@ -139,9 +198,9 @@ static int eff_composite(IUnknown *e, EffFact *f)
         for (i = 0; i < n; i++) {
             IUnknown *src = NULL, *sp = NULL;
             HSTRING nm = NULL;
-            if (SUCCEEDED(VT(ip, 7, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &src)) && src &&
+            if (SUCCEEDED(gfx_GetSource(ip, i, &src)) && src &&
                 SUCCEEDED(src->lpVtbl->QueryInterface(src, &IID_EffSrcParam_, (void **)&sp)) && sp &&
-                SUCCEEDED(VT(sp, 6, HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING *))(sp, &nm))) {
+                SUCCEEDED(effect_param_get_Name(sp, &nm))) {
                 UINT32 l = 0;
                 const WCHAR *s = WindowsGetStringRawBuffer(nm, &l);
                 lstrcpynW(f->names[i], s ? s : L"", 40);
@@ -181,7 +240,7 @@ static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, i
         return;
     }
     if (SUCCEEDED(e->lpVtbl->QueryInterface(e, &IID_EffSrcParam_, (void **)&sp)) && sp) {
-        if (SUCCEEDED(VT(sp, 6, HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING *))(sp, &hn))) {
+        if (SUCCEEDED(effect_param_get_Name(sp, &hn))) {
             const WCHAR *s = WindowsGetStringRawBuffer(hn, NULL);
             lstrcpynW(name, s ? s : L"", 40);
             WindowsDeleteString(hn);
@@ -203,9 +262,9 @@ static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, i
         return;
     }
     memset(&id, 0, sizeof id);
-    VT(ip, 3, HRESULT(STDMETHODCALLTYPE *)(void *, GUID *))(ip, &id);
+    gfx_GetEffectId(ip, &id);
     if (SUCCEEDED(e->lpVtbl->QueryInterface(e, &IID_GraphicsEffect_, (void **)&ge)) && ge) {
-        if (SUCCEEDED(VT(ge, 6, HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING *))(ge, &hn)) && hn) {
+        if (SUCCEEDED(gfx_effect_get_Name(ge, &hn)) && hn) {
             const WCHAR *s = WindowsGetStringRawBuffer(hn, NULL);
             lstrcpynW(name, s ? s : L"", 38);
             WindowsDeleteString(hn);
@@ -217,12 +276,12 @@ static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, i
     /* property 0: the opacity / the weight of source 0 (IPropertyValue::GetSingle, slot 15) */
     if (isop || iscf) {
         IUnknown *pv = NULL;
-        if (SUCCEEDED(VT(ip, 6, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, 0, &pv)) && pv) {
-            VT(pv, 15, HRESULT(STDMETHODCALLTYPE *)(void *, float *))(pv, &w);
+        if (SUCCEEDED(gfx_GetProperty(ip, 0, &pv)) && pv) {
+            pv_GetSingle(pv, &w);
             pv->lpVtbl->Release(pv);
         }
     }
-    VT(ip, 8, HRESULT(STDMETHODCALLTYPE *)(void *, UINT *))(ip, &n);
+    gfx_GetSourceCount(ip, &n);
     if (log) {
         comp_log("effect graph: %*seffect {%08lX-%04X-...} '%ls', %u source(s)%s\n", depth * 2, "",
                  (unsigned long)id.Data1, id.Data2, name, n,
@@ -234,7 +293,7 @@ static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, i
     lstrcatW(mine, L".");
     for (i = 0; i < n && i < 16; i++) {
         IUnknown *src = NULL;
-        if (SUCCEEDED(VT(ip, 7, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &src)) && src) {
+        if (SUCCEEDED(gfx_GetSource(ip, i, &src)) && src) {
             if (isop) {
                 eff_layers(src, f, op * w, name[0] ? mine : opname, depth + 1, log);
             } else if (iscf) {
@@ -271,28 +330,28 @@ static int eff_prop(IUnknown *pv, EffProp *o)
 {
     int ty = 0;
     HRESULT hr = E_FAIL;
-    if (FAILED(VT(pv, 6, HRESULT(STDMETHODCALLTYPE *)(void *, int *))(pv, &ty))) {
+    if (FAILED(pv_get_Type(pv, &ty))) {
         return 0;
     }
     switch (ty) {
     case 4:
-        hr = VT(pv, 11, HRESULT(STDMETHODCALLTYPE *)(void *, INT32 *))(pv, (INT32 *)o->data);
+        hr = pv_GetInt32(pv, (INT32 *)o->data);
         /* Int32 */
         o->size = 4;
         break;
     case 5:
-        hr = VT(pv, 12, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32 *))(pv, (UINT32 *)o->data);
+        hr = pv_GetUInt32(pv, (UINT32 *)o->data);
         /* UInt32 */
         o->size = 4;
         break;
     case 8:
-        hr = VT(pv, 15, HRESULT(STDMETHODCALLTYPE *)(void *, float *))(pv, (float *)o->data);
+        hr = pv_GetSingle(pv, (float *)o->data);
         /* Single */
         o->size = 4;
         break;
     case 9: {
         double d = 0;
-        hr = VT(pv, 16, HRESULT(STDMETHODCALLTYPE *)(void *, double *))(pv, &d);
+        hr = pv_GetDouble(pv, &d);
         *(float *)o->data = (float)d;
         o->size = 4;
         break;
@@ -300,7 +359,7 @@ static int eff_prop(IUnknown *pv, EffProp *o)
     /* Boolean */
     case 11: {
         BYTE b = 0;
-        hr = VT(pv, 18, HRESULT(STDMETHODCALLTYPE *)(void *, BYTE *))(pv, &b);
+        hr = pv_GetBoolean(pv, &b);
         *(BOOL *)o->data = b != 0;
         o->size = 4;
         break;
@@ -309,7 +368,7 @@ static int eff_prop(IUnknown *pv, EffProp *o)
     case 1032: {
         UINT32 n = 0;
         float *v = NULL;
-        hr = VT(pv, 33, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32 *, float **))(pv, &n, &v);
+        hr = pv_GetSingleArray(pv, &n, &v);
         if (SUCCEEDED(hr) && v && n && n * 4 <= sizeof o->data) {
             memcpy(o->data, v, n * 4);
             o->size = n * 4;
@@ -336,7 +395,7 @@ static int eff_graph(IUnknown *e, EffFact *f, EffGraph *g, int depth)
     }
     if (SUCCEEDED(e->lpVtbl->QueryInterface(e, &IID_EffSrcParam_, (void **)&sp)) && sp) {
         WCHAR name[40] = L"";
-        if (SUCCEEDED(VT(sp, 6, HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING *))(sp, &hn))) {
+        if (SUCCEEDED(effect_param_get_Name(sp, &hn))) {
             const WCHAR *s = WindowsGetStringRawBuffer(hn, NULL);
             lstrcpynW(name, s ? s : L"", 40);
             WindowsDeleteString(hn);
@@ -351,17 +410,17 @@ static int eff_graph(IUnknown *e, EffFact *f, EffGraph *g, int depth)
     k = g->n++;
     nd = &g->node[k];
     memset(nd, 0, sizeof *nd);
-    if (FAILED(VT(ip, 3, HRESULT(STDMETHODCALLTYPE *)(void *, GUID *))(ip, &nd->clsid))) {
+    if (FAILED(gfx_GetEffectId(ip, &nd->clsid))) {
         goto out;
     }
-    VT(ip, 8, HRESULT(STDMETHODCALLTYPE *)(void *, UINT *))(ip, &n);
+    gfx_GetSourceCount(ip, &n);
     if (n > 8) {
         goto out;
     }
     for (i = 0; i < n; i++) {
         IUnknown *src = NULL;
         int s = EFFG_FAIL;
-        if (SUCCEEDED(VT(ip, 7, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &src)) && src) {
+        if (SUCCEEDED(gfx_GetSource(ip, i, &src)) && src) {
             s = eff_graph(src, f, g, depth + 1);
             src->lpVtbl->Release(src);
         }
@@ -371,10 +430,10 @@ static int eff_graph(IUnknown *e, EffFact *f, EffGraph *g, int depth)
         nd->in[i] = s;
     }
     nd->nin = (int)n;
-    VT(ip, 5, HRESULT(STDMETHODCALLTYPE *)(void *, UINT *))(ip, &np);
+    gfx_GetPropertyCount(ip, &np);
     for (i = 0; i < np && nd->nprop < EFFG_MAXPROP; i++) {
         IUnknown *pv = NULL;
-        if (SUCCEEDED(VT(ip, 6, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &pv)) && pv) {
+        if (SUCCEEDED(gfx_GetProperty(ip, i, &pv)) && pv) {
             EffProp *o = &nd->prop[nd->nprop];
             o->idx = i;
             if (eff_prop(pv, o)) {
@@ -464,10 +523,10 @@ static int eff_lit(IUnknown *e, int depth)
     if (FAILED(e->lpVtbl->QueryInterface(e, &IID_GfxEffectD2D1Interop_, (void **)&ip)) || !ip) {
         return 0;
     }
-    if (SUCCEEDED(VT(ip, 8, HRESULT(STDMETHODCALLTYPE *)(void *, UINT *))(ip, &n))) {
+    if (SUCCEEDED(gfx_GetSourceCount(ip, &n))) {
         for (i = 0; i < n && i < 16 && !lit; i++) {
             IUnknown *src = NULL;
-            if (SUCCEEDED(VT(ip, 7, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(ip, i, &src)) && src) {
+            if (SUCCEEDED(gfx_GetSource(ip, i, &src)) && src) {
                 lit = eff_lit(src, depth + 1);
                 src->lpVtbl->Release(src);
             }

@@ -883,6 +883,12 @@ typedef struct {
 } Registrar;
 typedef HRESULT(WINAPI *PActivate)(void *self, void *aumid, void *contract, void *actid, void *extra, IUnknown *args,
                                    unsigned long long cookie, UINT32 options);
+/* the app's IActivatableApplication (twinapi.appcore, private): 6 Activate */
+WXR_INLINE HRESULT app_Activate(void *app, void *aumid, void *contract, void *actid, void *extra, IUnknown *args,
+                                unsigned long long cookie, UINT32 options)
+{
+    return WXR_SLOT(app, 6, PActivate)(app, aumid, contract, actid, extra, args, cookie, options);
+}
 typedef struct {
     Registrar *r;
     IUnknown *args;
@@ -896,8 +902,7 @@ static VOID CALLBACK shell_activate_apc(ULONG_PTR p)
 {
     ActCtx *c = (ActCtx *)p;
     slog("[shell] Activate on view thread %lu", GetCurrentThreadId());
-    c->hr = ((PActivate)((void **)*(void ***)c->app)[6])(c->app, c->aumid, c->contract, c->actid, c->extra, c->args, 0,
-                                                         0);
+    c->hr = app_Activate(c->app, c->aumid, c->contract, c->actid, c->extra, c->args, 0, 0);
     SetEvent(c->done);
 }
 static DWORD WINAPI shell_activate_thread(void *arg)
@@ -974,7 +979,7 @@ static DWORD WINAPI shell_activate_thread(void *arg)
         hr = c.hr;
     } else {
         slog("[shell] no view thread appeared; activating on the MTA thread");
-        hr = ((PActivate)((void **)*(void ***)c.app)[6])(c.app, c.aumid, c.contract, c.actid, c.extra, c.args, 0, 0);
+        hr = app_Activate(c.app, c.aumid, c.contract, c.actid, c.extra, c.args, 0, 0);
     }
     slog("[shell] Activate returned 0x%08lX", (unsigned long)hr);
     wxr_splash_activated();
@@ -1124,7 +1129,7 @@ static HRESULT WINAPI da_put_completed(void *i, IUnknown *h)
         return S_OK;
     }
     {
-        void **vt = *(void ***)h;
+        void **vt = WXR_VTBL(h);
         return ((HRESULT(WINAPI *)(void *, void *, int))vt[3])(h, i, 1 /* Completed */);
     }
 }
@@ -1651,7 +1656,7 @@ static HRESULT WINAPI db_put_completed(void *i, IUnknown *h)
         return S_OK;
     }
     h->lpVtbl->AddRef(h);
-    return ((HRESULT(WINAPI *)(void *, void *, int))(*(void ***)h)[3])(h, i, 1);
+    return winrt_completed_Invoke(h, i, 1);
 }
 static HRESULT WINAPI db_get_completed(void *i, IUnknown **h)
 {
@@ -2697,7 +2702,7 @@ static HRESULT attach_window_client_adapter(IUnknown *window, HWND hwnd)
     wa_vt_init();
     a = (WinAdapter *)calloc(1, sizeof *a);
     if (!a) {
-        ((IUnknown *)interop)->lpVtbl->Release((IUnknown *)interop);
+        wxr_Release(interop);
         return E_OUTOFMEMORY;
     }
     a->vt_window = wa_window_vt;
@@ -2713,7 +2718,7 @@ static HRESULT attach_window_client_adapter(IUnknown *window, HWND hwnd)
     hr = ((HRESULT(WINAPI *)(void *, IUnknown *))interop->vt[11])(interop, (IUnknown *)&a->vt_window);
     slog("[shell] SetWindowClientAdapter -> 0x%08lX", (unsigned long)hr);
     wa_release(a);
-    ((IUnknown *)interop)->lpVtbl->Release((IUnknown *)interop);
+    wxr_Release(interop);
     return hr;
 }
 /* ---------------- ICoreWindowBroker / ICoreWindowFactory / IConfigureWindowFactory ---------------- */
@@ -2810,13 +2815,18 @@ static HRESULT WINAPI wfa_class(void *i, void **hs)
 }
 static const GUID SH_IID_ICoreWindowStatic = {
         0x4D239005, 0x3C2A, 0x41B1, {0x90, 0x22, 0x53, 0x6B, 0xB9, 0xCF, 0x93, 0xB1}};
+/* ICoreWindowStatic (windows.ui.core.h): 6 GetForCurrentThread */
+WXR_INLINE HRESULT corewindow_statics_GetForCurrentThread(void *statics, void **window)
+{
+    return WXR_SLOT(statics, 6, HRESULT(WINAPI *)(void *, void **))(statics, window);
+}
 /* diagnostics: does CoreWindow.GetForCurrentThread() answer on this thread yet? (twinapi's CallerIdentity::GetCoreWindowForCurrentThread needs it) */
 static void probe_get_for_current_thread(const char *where)
 {
     void *hs = hs_new(L"Windows.UI.Core.CoreWindow"), *st = NULL, *w = NULL;
     HRESULT hr = RoGetActivationFactory(hs, &SH_IID_ICoreWindowStatic, &st);
     if (SUCCEEDED(hr) && st) {
-        hr = ((HRESULT(WINAPI *)(void *, void **))(*(void ***)st)[6])(st, &w);
+        hr = corewindow_statics_GetForCurrentThread(st, &w);
     }
     slog("[shell] probe CoreWindow.GetForCurrentThread (%s) on tid %lu -> 0x%08lX window=%p", where,
          GetCurrentThreadId(), (unsigned long)hr, w);
@@ -3448,8 +3458,7 @@ static HRESULT WINAPI wfa_create_core_window(void *i, void *title, void **window
             const void **vt;
         } *host = NULL;
         IUnknown *client = NULL;
-        hr = ((IUnknown *)*window)
-                     ->lpVtbl->QueryInterface((IUnknown *)*window, &SH_IID_ICoreWindowNavigation, (void **)&host);
+        hr = wxr_QueryInterface(*window, &SH_IID_ICoreWindowNavigation, (void **)&host);
         if (FAILED(hr)) {
             slog("[shell] CoreWindow has no navigation client property: 0x%08lX", (unsigned long)hr);
             return hr;
@@ -3460,7 +3469,7 @@ static HRESULT WINAPI wfa_create_core_window(void *i, void *title, void **window
             probe_get_for_current_thread("after put_NavigationClient");
             client->lpVtbl->Release(client);
         }
-        ((IUnknown *)host)->lpVtbl->Release((IUnknown *)host);
+        wxr_Release(host);
     }
     attach_window_client_adapter((IUnknown *)*window, g_hosted_wnd ? g_hosted_wnd : g_lastwnd_created);
     return hr;
@@ -3922,6 +3931,11 @@ static void uc_vt_init(void)
     u[6] = uc_slot6;
     u[7] = uc_get_window_context;
 }
+/* ICoreWindowInterop (corewindow.h): 3 get_WindowHandle */
+WXR_INLINE HRESULT corewindow_interop_get_WindowHandle(void *interop, HWND *hwnd)
+{
+    return WXR_SLOT(interop, 3, HRESULT(WINAPI *)(void *, HWND *))(interop, hwnd);
+}
 static HWND hwnd_from_view(void *view)
 {
     HWND h = NULL;
@@ -3929,13 +3943,11 @@ static HWND hwnd_from_view(void *view)
     /* ICoreWindowInterop is IUnknown-based: get_WindowHandle is slot 3. Slot 6 (as for an IInspectable) hit another entry of CoreWindow's
      vtable at +0x10 and bumped WindowServer+0x170 (CoreInputBase's PointerPoint factory pointer) from 0 to 1: the first CoreWindow
      pointer event then crashed in PopulatePointerEventArgs. */
-    if (view &&
-        SUCCEEDED(((IUnknown *)view)
-                          ->lpVtbl->QueryInterface((IUnknown *)view, &SH_IID_ICoreWindowInterop, (void **)&interop))) {
-        if (FAILED(((HRESULT(WINAPI *)(void *, HWND *))(*(void ***)interop)[3])(interop, &h))) {
+    if (view && SUCCEEDED(wxr_QueryInterface(view, &SH_IID_ICoreWindowInterop, (void **)&interop))) {
+        if (FAILED(corewindow_interop_get_WindowHandle(interop, &h))) {
             h = NULL;
         }
-        ((IUnknown *)interop)->lpVtbl->Release((IUnknown *)interop);
+        wxr_Release(interop);
     }
     return h;
 }

@@ -14,12 +14,6 @@
 #define Uri_CREATE_CANONICALIZE_         0x100
 #define Uri_CREATE_ALLOW_IMPLICIT_FILE_SCHEME_ \
     0x4 /* "E:\Music\FLAC" -> file:///E:/Music/FLAC, as Win10's Windows.Foundation.Uri accepts (Media Player recent folders) */
-#define IURI_VT(u, k, T)          ((T)(*(void ***)(u))[k])
-#define IURI_ADDREF(u)            IURI_VT(u, 1, ULONG(WINAPI *)(void *))(u)
-#define IURI_RELEASE(u)           IURI_VT(u, 2, ULONG(WINAPI *)(void *))(u)
-#define IURI_GETPROPBSTR(u, p, b) IURI_VT(u, 3, HRESULT(WINAPI *)(void *, int, BSTR *, DWORD))(u, p, b, 0)
-#define IURI_GETRAW(u, b)         IURI_VT(u, 18, HRESULT(WINAPI *)(void *, BSTR *))(u, b)
-#define IURI_GETPORT(u, p)        IURI_VT(u, 23, HRESULT(WINAPI *)(void *, DWORD *))(u, p)
 static void uri_free_hs(void *h)
 {
     typedef HRESULT(WINAPI * F)(void *);
@@ -73,7 +67,7 @@ __declspec(dllexport) HRESULT __cdecl PrivateCoInternetCombineIUri(IUri *base, I
     if (!combine) {
         return E_NOTIMPL;
     }
-    hr = IURI_GETRAW(rel, &raw);
+    hr = rel->lpVtbl->GetRawUri(rel, &raw);
     if (SUCCEEDED(hr)) {
         hr = combine(base, raw ? raw : L"", flags, out, 0);
         SysFreeString(raw);
@@ -109,7 +103,7 @@ static HRESULT uri_bstr_prop(UriObj *o, Uri_PROPERTY p, void **out)
         return E_POINTER;
     }
     *out = NULL;
-    hr = IURI_GETPROPBSTR(o->u, p, &b);
+    hr = o->u->lpVtbl->GetPropertyBSTR(o->u, p, &b, 0);
     if (FAILED(hr)) {
         return hr;
     }
@@ -147,7 +141,7 @@ static ULONG uri_rl_(UriObj *o)
 {
     LONG r = InterlockedDecrement(&o->ref);
     if (!r) {
-        IURI_RELEASE(o->u);
+        o->u->lpVtbl->Release(o->u);
         free(o->raw);
         free(o);
     }
@@ -230,7 +224,7 @@ static HRESULT WINAPI wfuur_port(void *t, INT32 *o)
     if (!o) {
         return E_POINTER;
     }
-    hr = IURI_GETPORT(u->u, &p);
+    hr = u->u->lpVtbl->GetPort(u->u, &p);
     *o = SUCCEEDED(hr) ? (INT32)p : 0;
     return S_OK;
 }
@@ -257,7 +251,7 @@ static HRESULT WINAPI wfuur_equals(void *t, void *other, boolean *o)
     }
     hr = wfuur_absolute(t, &a);
     if (SUCCEEDED(hr)) {
-        hr = ((HRESULT(WINAPI *)(void *, void **))(*(void ***)other)[6])(other, &b);
+        hr = winrt_uri_get_AbsoluteUri(other, &b);
     }
     if (SUCCEEDED(hr)) {
         sa = a ? p_raw(a, &na) : L"";
@@ -285,13 +279,13 @@ static HRESULT uri_combine(IUri *base, const WCHAR *rel, void **out)
     if (FAILED(hr)) {
         return hr;
     }
-    if (SUCCEEDED(IURI_GETRAW(r, &b))) {
+    if (SUCCEEDED(r->lpVtbl->GetRawUri(r, &b))) {
         hr = uri_new(r, b, out);
         SysFreeString(b);
     } else {
         hr = uri_new(r, rel, out);
     }
-    IURI_RELEASE(r);
+    r->lpVtbl->Release(r);
     return hr;
 }
 static HRESULT WINAPI wfuur_combine(void *t, void *rel, void **o)
@@ -339,7 +333,7 @@ static HRESULT uri_new(IUri *u, const WCHAR *raw, void **out)
     o->vt_str = uri_vt_str;
     o->ref = 1;
     o->u = u;
-    IURI_ADDREF(u);
+    u->lpVtbl->AddRef(u);
     *out = &o->vt_uri;
     return S_OK;
 }
@@ -418,7 +412,7 @@ static HRESULT WINAPI wfuuf_create(void *t, void *hs, void **o)
         return hr;
     }
     hr = uri_new(u, s, o);
-    IURI_RELEASE(u);
+    u->lpVtbl->Release(u);
     SLOG_FIRST(8, "[uri] Uri('%ls') -> 0x%08lX obj=%p", s, (unsigned long)hr, *o);
     return hr;
 }
@@ -435,7 +429,7 @@ static HRESULT WINAPI wfuuf_create_rel(void *t, void *base, void *rel, void **o)
         return hr;
     }
     hr = uri_combine(u, rel ? p_raw(rel, NULL) : L"", o);
-    IURI_RELEASE(u);
+    u->lpVtbl->Release(u);
     SLOG_FIRST(8, "[uri] CreateWithRelativeUri('%ls', '%ls') -> 0x%08lX obj=%p", base ? p_raw(base, NULL) : L"",
                rel ? p_raw(rel, NULL) : L"", (unsigned long)hr, *o);
     return hr;

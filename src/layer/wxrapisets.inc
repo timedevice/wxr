@@ -388,7 +388,7 @@ static DWORD WINAPI tp_worker(void *task)
 {
     typedef void(STDMETHODCALLTYPE * RUN)(void *);
     typedef ULONG(STDMETHODCALLTYPE * REL)(void *);
-    void **vt = *(void ***)task;
+    void **vt = WXR_VTBL(task);
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     ((RUN)vt[3])(task);
     ((REL)vt[2])(task);
@@ -410,7 +410,7 @@ __declspec(dllexport) HRESULT WINAPI SHTaskPoolQueueTask(DWORD pool, DWORD flags
     if (!task) {
         return E_INVALIDARG;
     }
-    vt = *(void ***)task;
+    vt = WXR_VTBL(task);
     /* flags 0x20 = the caller waits for the task. Apartment 0 = the pool's MTA: from an STA caller it runs on an MTA worker while the caller
      waits pumping COM (windows.storage CStorageQueryServer::GetItemCount from the UI thread: inline on the STA its data-layer objects
      answered E_NOINTERFACE -> Media Player's "Open folder" crashed). Other apartments (0x21 broker statics ...) stay inline. */

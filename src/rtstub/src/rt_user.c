@@ -568,11 +568,11 @@ static void *get_pane(void)
 }
 static HRESULT invoke_delegate1(IUnknown *d, void *a)
 {
-    return d ? ((HRESULT(STDMETHODCALLTYPE *)(void *, void *))(*(void ***)d)[3])(d, a) : S_OK;
+    return d ? WXR_SLOT(d, 3, HRESULT(STDMETHODCALLTYPE *)(void *, void *))(d, a) : S_OK;
 }
 static HRESULT invoke_delegate2(IUnknown *d, void *a, void *b)
 {
-    return d ? ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *))(*(void ***)d)[3])(d, a, b) : S_OK;
+    return d ? winrt_handler_Invoke(d, a, b) : S_OK;
 }
 
 /* ---- WebAccountProviderCommand (the app builds these; it holds the provider + an Invoked delegate) ---- */
@@ -599,7 +599,7 @@ HRESULT STDMETHODCALLTYPE S_IWebAccountProviderCommandFactory_CreateWebAccountPr
         }
         c->invoked = (IUnknown *)invoked;
         if (invoked) {
-            ((IUnknown *)invoked)->lpVtbl->AddRef((IUnknown *)invoked);
+            wxr_AddRef(invoked);
         }
         rt_set_user(o, c);
     }
@@ -626,7 +626,7 @@ HRESULT STDMETHODCALLTYPE S_IWebAccountProviderCommand_get_Invoked(void *This, v
     }
     *out = c ? c->invoked : NULL;
     if (*out) {
-        ((IUnknown *)*out)->lpVtbl->AddRef((IUnknown *)*out);
+        wxr_AddRef(*out);
     }
     return S_OK;
 }
@@ -754,7 +754,7 @@ HRESULT STDMETHODCALLTYPE S_IAccountsSettingsPane_add_AccountCommandsRequested(v
     }
     g_cmd_handler = (IUnknown *)handler;
     if (handler) {
-        ((IUnknown *)handler)->lpVtbl->AddRef((IUnknown *)handler);
+        wxr_AddRef(handler);
     }
     if (token) {
         *(INT64 *)token = 1;

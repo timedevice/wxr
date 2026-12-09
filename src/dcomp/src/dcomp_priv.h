@@ -121,3 +121,35 @@ HRESULT dc_snapshot_png(HWND hwnd, const WCHAR *path); /* exported as WxrDcomp_S
 
 /* dcomp_textproxy.c: a loaded DLL by the name in its export directory */
 HMODULE dcomp_module_by_export_name(const char *name);
+
+typedef struct ID2D1Image ID2D1Image; /* d2d1.h declares the struct but no typedef for C */
+/* ID2D1Effect (d2d1_1.h; mingw declares it for C++ only): ID2D1Properties 6 GetType, 9 SetValue, then 14 SetInput,
+   15 SetInputCount, 18 GetOutput. SetValue with D2D1_PROPERTY_TYPE_UNKNOWN answers S_OK and is ignored: pass the type
+   d2d_fx_GetType reports. */
+WXR_INLINE D2D1_PROPERTY_TYPE d2d_fx_GetType(void *fx, UINT32 index)
+{
+    return WXR_SLOT(fx, 6, D2D1_PROPERTY_TYPE(STDMETHODCALLTYPE *)(void *, UINT32))(fx, index);
+}
+WXR_INLINE HRESULT d2d_fx_SetValue(void *fx, UINT32 index, D2D1_PROPERTY_TYPE type, const BYTE *data, UINT32 size)
+{
+    return WXR_SLOT(fx, 9, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32, D2D1_PROPERTY_TYPE, const BYTE *, UINT32))(
+            fx, index, type, data, size);
+}
+WXR_INLINE void d2d_fx_SetInput(void *fx, UINT32 index, ID2D1Image *input, BOOL invalidate)
+{
+    WXR_SLOT(fx, 14, void(STDMETHODCALLTYPE *)(void *, UINT32, ID2D1Image *, BOOL))(fx, index, input, invalidate);
+}
+WXR_INLINE HRESULT d2d_fx_SetInputCount(void *fx, UINT32 count)
+{
+    return WXR_SLOT(fx, 15, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32))(fx, count);
+}
+WXR_INLINE void d2d_fx_GetOutput(void *fx, ID2D1Image **output)
+{
+    WXR_SLOT(fx, 18, void(STDMETHODCALLTYPE *)(void *, ID2D1Image **))(fx, output);
+}
+
+/* IInteropCompositorPartnerCallback (private, XAML's; see dc_ifp_create): 3 NotifyDirty, 4 NotifyDeferralState */
+WXR_INLINE HRESULT partner_cb_NotifyDirty(void *cb)
+{
+    return WXR_SLOT(cb, 3, HRESULT(STDMETHODCALLTYPE *)(void *))(cb);
+}

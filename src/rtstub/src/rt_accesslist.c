@@ -191,7 +191,7 @@ static void item_info(IUnknown *it, WCHAR **path, int *dir)
     UINT32 a = 0;
     *path = NULL;
     *dir = 0;
-    HRESULT hp = ((HRESULT(STDMETHODCALLTYPE *)(void *, void **))(*(void ***)it)[12])(it, &hs), ha;
+    HRESULT hp = winrt_storageitem_get_Path(it, &hs), ha;
     rt_log("access list:   item %p get_Path -> 0x%08lX %p", (void *)it, (unsigned long)hp, hs);
     if (SUCCEEDED(hp) && hs) {
         typedef HRESULT(WINAPI * PDEL)(void *);
@@ -202,7 +202,7 @@ static void item_info(IUnknown *it, WCHAR **path, int *dir)
             del(hs);
         }
     }
-    if (SUCCEEDED(ha = ((HRESULT(STDMETHODCALLTYPE *)(void *, UINT32 *))(*(void ***)it)[13])(it, &a))) {
+    if (SUCCEEDED(ha = winrt_storageitem_get_Attributes(it, &a))) {
         *dir = (a & 0x10) != 0;
     }
     rt_log("access list:   get_Attributes -> 0x%08lX 0x%X", (unsigned long)ha, a);

@@ -92,7 +92,7 @@ static HRESULT STDMETHODCALLTYPE gdk_m3(void *t, void *a, void *b, void *c, void
                            (xgameruntime 0xFB7EA / teardown 0xFD03C). The sink is the service->client callback object; keep it alive. */
         static UINT64 next = 0x5752580000000001ull;
         if (a) {
-            ((IUnknown *)a)->lpVtbl->AddRef((IUnknown *)a);
+            wxr_AddRef(a);
         }
         if (b) {
             *(UINT64 *)b = next++;
@@ -505,11 +505,12 @@ static ULONG STDMETHODCALLTYPE ftmp_rl(FtmP *p)
     }
     return (ULONG)n;
 }
-#define FTMP_M(k, nm)                                                                                        \
-    static HRESULT STDMETHODCALLTYPE ftmp_##k(FtmP *p, void *a, void *b, void *c, void *d, void *e, void *f) \
-    {                                                                                                        \
-        return ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *, void *, void *, void *, void *))(      \
-                *(void ***)p->inm)[k])(p->inm, a, b, c, d, e, f);                                            \
+#define FTMP_M(k, nm)                                                                                          \
+    static HRESULT STDMETHODCALLTYPE ftmp_##k(FtmP *p, void *a, void *b, void *c, void *d, void *e, void *f)   \
+    {                                                                                                          \
+        return WXR_SLOT(p->inm, k,                                                                             \
+                        HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *, void *, void *, void *, void *))( \
+                p->inm, a, b, c, d, e, f);                                                                     \
     }
 FTMP_M(3, "GetUnmarshalClass")
 FTMP_M(4, "GetMarshalSizeMax")
@@ -527,7 +528,7 @@ static IUnknown *ftm_proxy(IUnknown *in)
     if (!in || FAILED(in->lpVtbl->QueryInterface(in, &FTM_IID_IMarshal, &m)) ||
         !(p = (FtmP *)HeapAlloc(GetProcessHeap(), 0, sizeof *p))) {
         if (m) {
-            ((IUnknown *)m)->lpVtbl->Release((IUnknown *)m);
+            wxr_Release(m);
         }
         return in;
     }

@@ -935,7 +935,7 @@ static void draw_masked(DTarget *t, MaskB *m, float w, float h, float opacity)
                     &brt))) {
         return;
     }
-    if (SUCCEEDED(((IUnknown *)brt)->lpVtbl->QueryInterface((IUnknown *)brt, &IID_ID2D1DeviceContext, (void **)&mdc))) {
+    if (SUCCEEDED(wxr_QueryInterface(brt, &IID_ID2D1DeviceContext, (void **)&mdc))) {
         t->rt = mdc;
         DCB_BeginDraw(mdc);
         DCB_SetTransform(mdc, &id);
@@ -958,12 +958,12 @@ static void draw_masked(DTarget *t, MaskB *m, float w, float h, float opacity)
             if (tmp) {
                 ID2D1Brush_Release(br);
             }
-            ((IUnknown *)mb)->lpVtbl->Release((IUnknown *)mb);
+            wxr_Release(mb);
             if (mdc) {
-                ((IUnknown *)mdc)->lpVtbl->Release((IUnknown *)mdc);
+                wxr_Release(mdc);
             }
             if (brt) {
-                ((IUnknown *)brt)->lpVtbl->Release((IUnknown *)brt);
+                wxr_Release(brt);
             }
             return;
         }
@@ -991,16 +991,16 @@ layer:
         ID2D1Layer_Release(layer);
     }
     if (ob) {
-        ((IUnknown *)ob)->lpVtbl->Release((IUnknown *)ob);
+        wxr_Release(ob);
     }
     if (mb) {
-        ((IUnknown *)mb)->lpVtbl->Release((IUnknown *)mb);
+        wxr_Release(mb);
     }
     if (mdc) {
-        ((IUnknown *)mdc)->lpVtbl->Release((IUnknown *)mdc);
+        wxr_Release(mdc);
     }
     if (brt) {
-        ((IUnknown *)brt)->lpVtbl->Release((IUnknown *)brt);
+        wxr_Release(brt);
     }
 }
 /* ---- offscreen pictures: CompositionVisualSurface and Composite effect brushes (WinUI animated icons' mattes/masks) ---- */
@@ -1032,7 +1032,7 @@ static ID2D1Bitmap *offscreen(DTarget *t, OffArg *a, int visual)
                     &brt))) {
         return NULL;
     }
-    if (SUCCEEDED(((IUnknown *)brt)->lpVtbl->QueryInterface((IUnknown *)brt, &IID_ID2D1DeviceContext, (void **)&mdc))) {
+    if (SUCCEEDED(wxr_QueryInterface(brt, &IID_ID2D1DeviceContext, (void **)&mdc))) {
         t->rt = mdc;
         DCB_BeginDraw(mdc);
         DCB_SetTransform(mdc, &id);
@@ -1051,9 +1051,9 @@ static ID2D1Bitmap *offscreen(DTarget *t, OffArg *a, int visual)
         DCB_EndDraw(mdc, NULL, NULL);
         t->rt = rt;
         brt->lpVtbl->GetBitmap(brt, &mb);
-        ((IUnknown *)mdc)->lpVtbl->Release((IUnknown *)mdc);
+        wxr_Release(mdc);
     }
-    ((IUnknown *)brt)->lpVtbl->Release((IUnknown *)brt);
+    wxr_Release(brt);
     return mb;
 }
 /* surface brush over a CompositionVisualSurface: the source tree rendered at SourceSize (0 = the box), placed by the brush's stretch/alignment */
@@ -1109,17 +1109,13 @@ static void draw_vissurf(DTarget *t, SBrush *b, float w, float h, float opacity)
     DCB_PushAxisAlignedClip(t->rt, &clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     DCB_DrawBitmap(t->rt, bm, &d, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
     DCB_PopAxisAlignedClip(t->rt);
-    ((IUnknown *)bm)->lpVtbl->Release((IUnknown *)bm);
+    wxr_Release(bm);
 }
 /* Composite effect brush: every source parameter rendered offscreen (w x h), combined by the D2D Composite effect (input 0 = destination,
    1 = source, as CompositeEffect.Sources), drawn into the box. Without effects (no D2D 1.1 effect support): DestinationIn via an opacity layer */
 static const GUID CLSID_D2D1Composite_r = {
         0x48FC9F51, 0xF6AC, 0x48F1, {0x8B, 0x58, 0x3B, 0x28, 0xAC, 0x46, 0xF7, 0x6D}};
-typedef struct ID2D1Image ID2D1Image;
 #define D2D1_COMPOSITE_PROP_MODE_ 0u
-#define FX(o, k, T)      \
-    ((T)(*(void ***)(o)) \
-             [k]) /* ID2D1Effect (C++-only in mingw): 9 SetValue, 14 SetInput, 15 SetInputCount, 18 GetOutput */
 static void draw_composite(DTarget *t, CObj *b, float w, float h, float opacity)
 {
     ID2D1DeviceContext *rt = t->rt;
@@ -1158,14 +1154,12 @@ static void draw_composite(DTarget *t, CObj *b, float w, float h, float opacity)
     lp.layerOptions = D2D1_LAYER_OPTIONS_NONE;
     if (ok && SUCCEEDED(rt->lpVtbl->CreateEffect(rt, &CLSID_D2D1Composite_r, (ID2D1Effect **)&fx)) && fx) {
         ID2D1Image *img = NULL;
-        FX(fx, 15, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32))(fx, (UINT32)n);
+        d2d_fx_SetInputCount(fx, (UINT32)n);
         for (i = 0; i < n; i++) {
-            FX(fx, 14, void(STDMETHODCALLTYPE *)(void *, UINT32, ID2D1Image *, BOOL))(fx, (UINT32)i,
-                                                                                      (ID2D1Image *)bm[i], TRUE);
+            d2d_fx_SetInput(fx, (UINT32)i, (ID2D1Image *)bm[i], TRUE);
         }
-        FX(fx, 9, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32, D2D1_PROPERTY_TYPE, const BYTE *, UINT32))(
-                fx, D2D1_COMPOSITE_PROP_MODE_, D2D1_PROPERTY_TYPE_ENUM, (const BYTE *)&mode, sizeof mode);
-        FX(fx, 18, void(STDMETHODCALLTYPE *)(void *, ID2D1Image **))(fx, &img);
+        d2d_fx_SetValue(fx, D2D1_COMPOSITE_PROP_MODE_, D2D1_PROPERTY_TYPE_ENUM, (const BYTE *)&mode, sizeof mode);
+        d2d_fx_GetOutput(fx, &img);
         if (img) {
             int lay = opacity < 0.999f && SUCCEEDED(DCB_CreateLayer(rt, NULL, &layer));
             if (lay) {
@@ -1175,7 +1169,7 @@ static void draw_composite(DTarget *t, CObj *b, float w, float h, float opacity)
             if (lay) {
                 DCB_PopLayer(rt);
             }
-            ((IUnknown *)img)->lpVtbl->Release((IUnknown *)img);
+            wxr_Release(img);
         }
         fx->lpVtbl->Release(fx);
         /* DestinationIn (SourceIn: the other way round) without effects */
@@ -1203,7 +1197,7 @@ static void draw_composite(DTarget *t, CObj *b, float w, float h, float opacity)
             DCB_PopLayer(rt);
         }
         if (ob) {
-            ((IUnknown *)ob)->lpVtbl->Release((IUnknown *)ob);
+            wxr_Release(ob);
         }
     }
     if (layer) {
@@ -1211,7 +1205,7 @@ static void draw_composite(DTarget *t, CObj *b, float w, float h, float opacity)
     }
     for (i = 0; i < n; i++) {
         if (bm[i]) {
-            ((IUnknown *)bm[i])->lpVtbl->Release((IUnknown *)bm[i]);
+            wxr_Release(bm[i]);
         }
     }
 }
@@ -1284,7 +1278,7 @@ static ID2D1Image *inapp_backdrop(DTarget *t, float w, float h)
                     &brt))) {
         return NULL;
     }
-    if (SUCCEEDED(((IUnknown *)brt)->lpVtbl->QueryInterface((IUnknown *)brt, &IID_ID2D1DeviceContext, (void **)&mdc))) {
+    if (SUCCEEDED(wxr_QueryInterface(brt, &IID_ID2D1DeviceContext, (void **)&mdc))) {
         Visual *cur = t->cur;
         D2D1_RECT_F cull0 = t->cull, clip0 = t->clipbox, bdbox0 = t->bdbox;
         int bd0 = t->bd;
@@ -1353,12 +1347,10 @@ static void gr_keep(GraphRun *r, void *u)
     if (r->nkeep < 64) {
         r->keep[r->nkeep++] = (IUnknown *)u;
     } else {
-        ((IUnknown *)u)->lpVtbl->Release((IUnknown *)u);
+        wxr_Release(u);
     }
 }
-#define FXSET(fx, i, ty, p, n)                                                                         \
-    FX(fx, 9, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32, D2D1_PROPERTY_TYPE, const BYTE *, UINT32))( \
-            fx, i, ty, (const BYTE *)(p), n)
+#define FXSET(fx, i, ty, p, n) d2d_fx_SetValue(fx, i, ty, (const BYTE *)(p), n)
 /* the image of node k (or of source parameter -(k+1)); NULL = nothing (an unset parameter, an effect that cannot be made) */
 static ID2D1Image *gr_node(GraphRun *r, int k)
 {
@@ -1386,7 +1378,7 @@ static ID2D1Image *gr_node(GraphRun *r, int k)
                        (sbm = comp_surface_bitmap((SBrush *)b, &iw, &ih)) != NULL) {
                 r->param[p] = (ID2D1Image *)sbm;
                 /* natural size: acrylic's noise, tiled by a Border effect */
-                ((IUnknown *)sbm)->lpVtbl->AddRef((IUnknown *)sbm);
+                wxr_AddRef(sbm);
             } else {
                 OffArg a;
                 a.what = b;
@@ -1434,8 +1426,7 @@ static ID2D1Image *gr_node(GraphRun *r, int k)
     /* ID2D1Properties::GetType: an untyped SetValue was accepted and ignored */
     else {
         for (i = 0; i < nd->nprop; i++) {
-            D2D1_PROPERTY_TYPE ty =
-                    FX(fx, 6, D2D1_PROPERTY_TYPE(STDMETHODCALLTYPE *)(void *, UINT32))(fx, nd->prop[i].idx);
+            D2D1_PROPERTY_TYPE ty = d2d_fx_GetType(fx, nd->prop[i].idx);
             HRESULT hr = FXSET(fx, nd->prop[i].idx, ty, nd->prop[i].data, nd->prop[i].size);
             if (FAILED(hr)) {
                 static LONG nl;
@@ -1448,12 +1439,12 @@ static ID2D1Image *gr_node(GraphRun *r, int k)
     }
     /* variable-input effects; fixed ones refuse, harmlessly */
     if (nd->nin > 0 && !opac) {
-        FX(fx, 15, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32))(fx, (UINT32)nd->nin);
+        d2d_fx_SetInputCount(fx, (UINT32)nd->nin);
     }
     for (i = 0; i < nd->nin && (!opac || i < 1); i++) {
-        FX(fx, 14, void(STDMETHODCALLTYPE *)(void *, UINT32, ID2D1Image *, BOOL))(fx, (UINT32)i, in[i], TRUE);
+        d2d_fx_SetInput(fx, (UINT32)i, in[i], TRUE);
     }
-    FX(fx, 18, void(STDMETHODCALLTYPE *)(void *, ID2D1Image **))(fx, &out);
+    d2d_fx_GetOutput(fx, &out);
     gr_keep(r, fx);
     gr_keep(r, out);
     return out;
@@ -1575,7 +1566,7 @@ static void draw_brush_rect_(DTarget *t, CObj *b, float w, float h, float opacit
         t->rt->lpVtbl->DrawImage(t->rt, img, NULL, NULL, D2D1_INTERPOLATION_MODE_LINEAR,
                                  D2D1_COMPOSITE_MODE_SOURCE_OVER);
         DCB_PopAxisAlignedClip(t->rt);
-        ((IUnknown *)img)->lpVtbl->Release((IUnknown *)img);
+        wxr_Release(img);
         return;
     }
     {
@@ -3210,7 +3201,7 @@ void dc_commit(CObj *co)
     c->dc_pending = 0;
     repaint_targets(c);
     dcomp_commit_done(co);
-    /* XAML schedules its next frame when the compositor reports itself dirty (IInteropCompositorPartnerCallback slot 3 NotifyDirty). Only while
+    /* XAML schedules its next frame when the compositor reports itself dirty (partner_cb_NotifyDirty). Only while
        the scene is changing (or did within 2 s, for time-driven animations), else the two tick each other forever (wine-uwp "Idle loop") */
     /* DirectManipulation committed its own device after moving content (dcomp_manip.c): XAML must tick to apply it */
     if (dcomp_manip_take_dirty() || (g_dc_last_change && GetTickCount() - g_dc_last_change < 2000)) {
@@ -3219,7 +3210,7 @@ void dc_commit(CObj *co)
         LONG i, m = g_dc_npartner < 4 ? g_dc_npartner : 4;
         for (i = 0; i < m; i++) {
             if (g_dc_partner_cbs[i]) {
-                ((HRESULT(STDMETHODCALLTYPE *)(void *))(*(void ***)g_dc_partner_cbs[i])[3])(g_dc_partner_cbs[i]);
+                partner_cb_NotifyDirty(g_dc_partner_cbs[i]);
             }
         }
     }

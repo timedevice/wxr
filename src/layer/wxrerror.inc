@@ -65,6 +65,13 @@ __declspec(dllexport) BOOL WINAPI RoOriginateError(HRESULT hr, void *msg)
 }
 /* diagnostic (WXR_LOGERR): .NET (CsWinRT) asks for the restricted error info whenever a WinRT call it made failed - the only trace of
    failures that stay inside managed code. Logs the error and the app-code stack. */
+/* IRestrictedErrorInfo (restrictederrorinfo.h): 3 GetErrorDetails(description, error, restrictedDescription,
+   capabilitySid); the strings are BSTR * */
+WXR_INLINE HRESULT restricted_error_GetErrorDetails(void *ri, void *desc, HRESULT *error, void *rdesc, void *sid)
+{
+    return WXR_SLOT(ri, 3, HRESULT(STDMETHODCALLTYPE *)(void *, void *, HRESULT *, void *, void *))(ri, desc, error,
+                                                                                                    rdesc, sid);
+}
 __declspec(dllexport) HRESULT WINAPI GetRestrictedErrorInfo(IUnknown **out)
 {
     typedef HRESULT(WINAPI * F)(IUnknown **);
@@ -88,8 +95,7 @@ __declspec(dllexport) HRESULT WINAPI GetRestrictedErrorInfo(IUnknown **out)
         HRESULT e = 0;
         BSTR d = NULL, rd = NULL, sid = NULL;
         if (hr == S_OK && out && *out) {
-            typedef HRESULT(STDMETHODCALLTYPE * GD)(IUnknown *, BSTR *, HRESULT *, BSTR *, BSTR *);
-            ((GD)(*(void ***)*out)[3])(*out, &d, &e, &rd, &sid);
+            restricted_error_GetErrorDetails(*out, &d, &e, &rd, &sid);
         }
         if (InterlockedIncrement(&k) <= 1000) {
             slog("[err] app GetRestrictedErrorInfo -> 0x%08lX error 0x%08lX \"%ls\"", (unsigned long)hr,
@@ -129,6 +135,11 @@ __declspec(dllexport) HRESULT WINAPI WerUnregisterCustomMetadata(const WCHAR *ke
 {
     return key ? S_OK : E_INVALIDARG;
 }
+/* ILanguageExceptionStackBackTrace {CBE53FB5-F967-4258-8D34-42F5E25833DE} (restrictederrorinfo.h): 3 GetStackBackTrace */
+WXR_INLINE HRESULT lang_bt_GetStackBackTrace(void *bt, ULONG max, ULONG_PTR *frames, ULONG *count)
+{
+    return WXR_SLOT(bt, 3, HRESULT(STDMETHODCALLTYPE *)(void *, ULONG, ULONG_PTR *, ULONG *))(bt, max, frames, count);
+}
 __declspec(dllexport) BOOL WINAPI RoOriginateLanguageException(HRESULT hr, void *msg, IUnknown *lang)
 {
     typedef BOOL(WINAPI * F)(HRESULT, void *, IUnknown *);
@@ -158,8 +169,7 @@ __declspec(dllexport) BOOL WINAPI RoOriginateLanguageException(HRESULT hr, void 
                     ULONG c = 0, i;
                     char line[900];
                     int p = 0;
-                    if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, ULONG, ULONG_PTR *, ULONG *))(
-                                *(void ***)bt)[3])(bt, 128, ip, &c))) {
+                    if (SUCCEEDED(lang_bt_GetStackBackTrace(bt, 128, ip, &c))) {
                         for (i = 0; i < c && p < 860; i++) {
                             HMODULE m = NULL;
                             char nm[MAX_PATH] = "?";

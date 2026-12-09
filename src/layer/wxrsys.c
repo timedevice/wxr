@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <wchar.h>
+#include "../common/wxr_com.h"
 
 typedef LONG NTSTATUS;
 #define STATUS_SUCCESS         ((NTSTATUS)0)

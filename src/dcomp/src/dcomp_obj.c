@@ -1,5 +1,28 @@
 /* dcomp_obj.c - COM glue for hand-vtabled objects, logging stubs, shared D3D11 / D2D 1.1 device */
 #include "dcomp_priv.h"
+
+/* ID3D10Multithread (d3d10.h): 3 Enter, 4 Leave, 5 SetMultithreadProtected, 6 GetMultithreadProtected */
+WXR_INLINE void d3d_mt_Enter(void *mt)
+{
+    WXR_SLOT(mt, 3, void(STDMETHODCALLTYPE *)(void *))(mt);
+}
+WXR_INLINE void d3d_mt_Leave(void *mt)
+{
+    WXR_SLOT(mt, 4, void(STDMETHODCALLTYPE *)(void *))(mt);
+}
+WXR_INLINE BOOL d3d_mt_SetMultithreadProtected(void *mt, BOOL on)
+{
+    return WXR_SLOT(mt, 5, BOOL(STDMETHODCALLTYPE *)(void *, BOOL))(mt, on);
+}
+WXR_INLINE BOOL d3d_mt_GetMultithreadProtected(void *mt)
+{
+    return WXR_SLOT(mt, 6, BOOL(STDMETHODCALLTYPE *)(void *))(mt);
+}
+/* ID2D1Resource (d2d1.h): 3 GetFactory, on any D2D resource or device */
+WXR_INLINE void d2d_resource_GetFactory(void *res, ID2D1Factory **fac)
+{
+    WXR_SLOT(res, 3, void(WINAPI *)(void *, ID2D1Factory **))(res, fac);
+}
 #include <stdarg.h>
 
 const char *dc_guid(const GUID *g, char *b)
@@ -228,8 +251,8 @@ static BOOL CALLBACK dev_default(PINIT_ONCE io, PVOID p, PVOID *c)
         static const GUID iid_mt = {0x9B7E4E00, 0x342C, 0x4106, {0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0}};
         void *mt = NULL;
         if (SUCCEEDED(ID3D11Device_QueryInterface(d3d, &iid_mt, &mt)) && mt) {
-            ((BOOL(STDMETHODCALLTYPE *)(void *, BOOL))(*(void ***)mt)[5])(mt, TRUE);
-            ((IUnknown *)mt)->lpVtbl->Release((IUnknown *)mt);
+            d3d_mt_SetMultithreadProtected(mt, TRUE);
+            wxr_Release(mt);
         }
     }
     ID3D11Device_QueryInterface(d3d, &IID_IDXGIDevice, (void **)&dx);
@@ -468,11 +491,11 @@ void dc_dev_lock(int on)
             d = NULL;
         }
         if (d && d->d3d && SUCCEEDED(ID3D11Device_QueryInterface(d->d3d, &iid_mt, &m)) && m) {
-            /* GetMultithreadProtected: only when protected */
-            if (((BOOL(STDMETHODCALLTYPE *)(void *))(*(void ***)m)[6])(m)) {
+            /* only when protected */
+            if (d3d_mt_GetMultithreadProtected(m)) {
                 mt = m;
             } else {
-                ((IUnknown *)m)->lpVtbl->Release((IUnknown *)m);
+                wxr_Release(m);
             }
         }
         comp_log("frame lock: %s\n", mt ? "device lock held across each frame"
@@ -483,7 +506,11 @@ void dc_dev_lock(int on)
         Sleep(0);
     }
     if (mt) {
-        ((void(STDMETHODCALLTYPE *)(void *))(*(void ***)mt)[on ? 3 : 4])(mt); /* Enter / Leave */
+        if (on) {
+            d3d_mt_Enter(mt);
+        } else {
+            d3d_mt_Leave(mt);
+        }
     }
 }
 HRESULT dc_set_rendering_device(IUnknown *u)
@@ -519,14 +546,14 @@ HRESULT dc_set_rendering_device(IUnknown *u)
             if (d3d) {
                 ID3D11Device_Release(d3d);
             }
-            ((ULONG(WINAPI *)(void *))(*(void ***)d2)[2])(d2);
+            wxr_Release(d2);
             return E_NOINTERFACE;
         }
         g_dev.given = TRUE;
         g_dev.d2d = d2;
         g_dev.d3d = d3d;
         g_dev.dxgi = dx;
-        ((void(WINAPI *)(void *, ID2D1Factory **))(*(void ***)d2)[3])(d2, &fac); /* ID2D1Resource::GetFactory */
+        d2d_resource_GetFactory(d2, &fac);
         if (fac) {
             ID2D1Factory_QueryInterface(fac, &IID_ID2D1Factory1, (void **)&g_dev.f1);
             ID2D1Factory_Release(fac);

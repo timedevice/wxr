@@ -6,6 +6,7 @@
 #endif
 #include <windows.h>
 #include <string.h>
+#include "../../common/wxr_com.h"
 
 typedef struct {
     const GUID *iid;

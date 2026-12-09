@@ -2,9 +2,8 @@
  * CompositionGraphicsDevice, CompositionSurfaceBrush, ICompositorInterop.  Replaces comp_surface.c in the dcomp.dll build. */
 #include "dcomp_priv.h"
 #include <stdio.h>
-#define VT_(o, k, T) ((T)(*(void ***)(o))[k])
-#define CI_(i, m)    CI_##i##_##m
-#define IID_(n)      IID_Windows_UI_Composition_##n
+#define CI_(i, m) CI_##i##_##m
+#define IID_(n)   IID_Windows_UI_Composition_##n
 
 static const GUID IID_ICompositionDrawingSurfaceInterop_ = {
         0xFD04E6E3, 0xFE0C, 0x4C3E, {0xAB, 0x19, 0xA0, 0x76, 0x01, 0xA5, 0x76, 0xEE}};
@@ -215,7 +214,7 @@ CObj *dc_surface_from_unknown(IUnknown *u)
         return NULL;
     }
     o = ((CView *)p)->obj;
-    ((IUnknown *)p)->lpVtbl->Release((IUnknown *)p);
+    wxr_Release(p);
     return (o && o->cls >= 0 && comp_is_a(o->cls, CLS_CompositionDrawingSurface)) ? o : NULL;
 }
 
@@ -1103,8 +1102,7 @@ static void sb_resolve(SBrush *b)
     if (FAILED(b->xsurf->lpVtbl->QueryInterface(b->xsurf, &IID_FacadePartner, (void **)&fp)) || !fp) {
         return;
     }
-    /* slot 6 = GetRealSurface */
-    if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, void **))(*(void ***)fp)[6])(fp, &real)) && real) {
+    if (SUCCEEDED(xaml_facade_GetRealSurface(fp, &real)) && real) {
         if (!comp_is_foreign(real)) {
             o = OBJ_OF(real);
         }
@@ -1116,7 +1114,7 @@ static void sb_resolve(SBrush *b)
                          (void *)o);
             }
         }
-        ((IUnknown *)real)->lpVtbl->Release((IUnknown *)real);
+        wxr_Release(real);
     }
     fp->lpVtbl->Release(fp);
 }

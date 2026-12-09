@@ -350,7 +350,7 @@ static HRESULT sht_set(ShTarget *t, void *root)
     }
     if (t->root) {
         dcV_RemoveVisual(pv, t->root);
-        ((IUnknown *)t->root)->lpVtbl->Release((IUnknown *)t->root);
+        wxr_Release(t->root);
         t->root = NULL;
     }
     hr = S_OK;
@@ -359,7 +359,7 @@ static HRESULT sht_set(ShTarget *t, void *root)
         if (SUCCEEDED(hr)) {
             Visual *rv = dc_visual_from(root);
             t->root = root;
-            ((IUnknown *)root)->lpVtbl->AddRef((IUnknown *)root);
+            wxr_AddRef(root);
             if (rv && t->bottom) {
                 rv->backdrop = 1;
             }
@@ -370,7 +370,7 @@ static HRESULT sht_set(ShTarget *t, void *root)
             }
         }
     }
-    ((IUnknown *)pv)->lpVtbl->Release((IUnknown *)pv);
+    wxr_Release(pv);
     comp_log("shared target %p: SetRoot(%p) -> %s child of shared visual %p 0x%08lX\n", (void *)t, root,
              t->bottom ? "bottom" : "top", (void *)t->vis, (unsigned long)hr);
     return hr;
@@ -399,7 +399,7 @@ static ULONG STDMETHODCALLTYPE sht_release(ShTarget *t)
     LONG r = InterlockedDecrement(&t->ref);
     if (!r) {
         if (t->root) {
-            ((IUnknown *)t->root)->lpVtbl->Release((IUnknown *)t->root);
+            wxr_Release(t->root);
         }
         comp_release(t->vis);
         HeapFree(GetProcessHeap(), 0, t);
@@ -495,7 +495,7 @@ static HRESULT open_shared_visual(void *This, HANDLE h, DmShared *sh, REFIID iid
             }
             sh->vis = OBJ_OF(v);
             comp_addref(sh->vis);
-            ((IUnknown *)v)->lpVtbl->Release((IUnknown *)v);
+            wxr_Release(v);
         }
         t = (ShTarget *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *t);
         if (!t) {
@@ -517,7 +517,7 @@ static HRESULT open_shared_visual(void *This, HANDLE h, DmShared *sh, REFIID iid
         }
         sh->vis = OBJ_OF(v);
         comp_addref(sh->vis);
-        ((IUnknown *)v)->lpVtbl->Release((IUnknown *)v);
+        wxr_Release(v);
         comp_log("shared visual %p: visual %p created on device %p\n", (void *)h, (void *)sh->vis, This);
     }
     hr = comp_qi(sh->vis, iid, out);

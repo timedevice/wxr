@@ -526,6 +526,11 @@ __declspec(dllexport) HRESULT WINAPI RoGetMatchingRestrictedErrorInfo(HRESULT hr
 }
 /* RoReportUnhandledError(IRestrictedErrorInfo*): Windows.UI reports errors escaping CoreDispatcher.RunAsync callbacks here; VxKex's fails, which
    becomes RoFailFastWithErrorContext without saying what went wrong. Log the error's details; treat it as reported (S_OK) so the run continues. */
+/* IErrorInfo (oaidl.h): 5 GetDescription (a BSTR *) */
+WXR_INLINE HRESULT errorinfo_GetDescription(void *ei, void *desc)
+{
+    return WXR_SLOT(ei, 5, HRESULT(WINAPI *)(void *, void *))(ei, desc);
+}
 __declspec(dllexport) HRESULT WINAPI RoReportUnhandledError(IUnknown *rei)
 {
     void *desc = NULL, *rdesc = NULL, *sid = NULL, *ri = NULL;
@@ -534,14 +539,11 @@ __declspec(dllexport) HRESULT WINAPI RoReportUnhandledError(IUnknown *rei)
     static const GUID iid_rei = {0x82ba7092, 0x4c88, 0x427d, {0xa7, 0xbc, 0x16, 0xdd, 0x93, 0xfe, 0xb6, 0x7e}},
                       iid_ei = {0x1cf2b120, 0x547d, 0x101b, {0x8e, 0x65, 0x08, 0x00, 0x2b, 0x2b, 0xd1, 0x19}};
     if (rei && SUCCEEDED(rei->lpVtbl->QueryInterface(rei, &iid_rei, &ri)) && ri) {
-        /* IRestrictedErrorInfo::GetErrorDetails (BSTRs) */
-        hr = ((HRESULT(WINAPI *)(void *, void **, HRESULT *, void **, void **))(*(void ***)ri)[3])(ri, &desc, &err,
-                                                                                                   &rdesc, &sid);
-        ((IUnknown *)ri)->lpVtbl->Release((IUnknown *)ri);
+        hr = restricted_error_GetErrorDetails(ri, &desc, &err, &rdesc, &sid);
+        wxr_Release(ri);
     } else if (rei && SUCCEEDED(rei->lpVtbl->QueryInterface(rei, &iid_ei, &ri)) && ri) {
-        /* IErrorInfo::GetDescription */
-        hr = ((HRESULT(WINAPI *)(void *, void **))(*(void ***)ri)[5])(ri, &desc);
-        ((IUnknown *)ri)->lpVtbl->Release((IUnknown *)ri);
+        hr = errorinfo_GetDescription(ri, &desc);
+        wxr_Release(ri);
     }
     {
         HMODULE cm = NULL;

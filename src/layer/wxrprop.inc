@@ -22,7 +22,6 @@ static const GUID PH_IID_IInitializeWithFile = {
         0xB7D14566, 0x0509, 0x4CCE, {0xA7, 0x1F, 0x0A, 0x55, 0x42, 0x33, 0xBD, 0x9B}};
 static const GUID PH_IID_IPropertyStoreCapabilities = {
         0xC8E2D566, 0x186E, 0x4D49, {0xBF, 0x41, 0x69, 0x09, 0xEA, 0xD5, 0x6A, 0xCC}};
-#define PH_VT(o, k, T) ((T)(*(void ***)(o))[k])
 
 /* ---- the handler ---- */
 typedef struct {
@@ -98,6 +97,15 @@ PH_IUNK(vt_cap, phc)
    from the image through g_comcls); this class only routes to it - Win7's registry has no Win10 handler, and Win7's own .flac entry
    is a third-party one. Its IPropertyStore is forwarded read-only. */
 static const GUID PH_CLSID_W10_FLAC = {0xC10E23A2, 0xBFF0, 0x4113, {0xBC, 0xE8, 0xC9, 0x1B, 0xE7, 0x54, 0xE2, 0x81}};
+/* IInitializeWithStream (propsys.h): 3 Initialize; IPropertyStoreCapabilities: 3 IsPropertyWritable */
+WXR_INLINE HRESULT init_with_stream_Initialize(void *iws, IStream *stream, DWORD mode)
+{
+    return WXR_SLOT(iws, 3, HRESULT(STDMETHODCALLTYPE *)(void *, IStream *, DWORD))(iws, stream, mode);
+}
+WXR_INLINE HRESULT propstore_caps_IsPropertyWritable(void *caps, const void *key)
+{
+    return WXR_SLOT(caps, 3, HRESULT(STDMETHODCALLTYPE *)(void *, const void *))(caps, key);
+}
 static HRESULT ph_open(PHObj *o, IStream *st, const WCHAR *name, DWORD mode)
 {
     IUnknown *iws = NULL, *ps = NULL;
@@ -110,7 +118,7 @@ static HRESULT ph_open(PHObj *o, IStream *st, const WCHAR *name, DWORD mode)
     hr = com_inproc(&PH_CLSID_W10_FLAC, NULL, &PH_IID_IInitializeWithStream, (void **)&iws, 0);
     if (SUCCEEDED(hr)) {
         st->lpVtbl->Seek(st, z, STREAM_SEEK_SET, NULL);
-        hr = PH_VT(iws, 3, HRESULT(STDMETHODCALLTYPE *)(void *, IStream *, DWORD))(iws, st, mode);
+        hr = init_with_stream_Initialize(iws, st, mode);
     }
     if (SUCCEEDED(hr)) {
         hr = iws->lpVtbl->QueryInterface(iws, &PH_IID_IPropertyStore, (void **)&ps);
@@ -119,7 +127,7 @@ static HRESULT ph_open(PHObj *o, IStream *st, const WCHAR *name, DWORD mode)
         static LONG n;
         DWORD c = 0;
         if (SUCCEEDED(hr) && ps) {
-            PH_VT(ps, 3, HRESULT(STDMETHODCALLTYPE *)(void *, DWORD *))(ps, &c);
+            wxr_propstore_GetCount(ps, &c);
         }
         if (InterlockedIncrement(&n) <= 20 || FAILED(hr)) {
             slog("[props] Win10 FLAC property handler %ls -> 0x%08lX (%lu properties)", name ? name : L"?",
@@ -186,7 +194,7 @@ static HRESULT STDMETHODCALLTYPE phs_count(void *t, DWORD *n)
         *n = 0;
         return S_OK;
     }
-    return PH_VT(o->ps, 3, HRESULT(STDMETHODCALLTYPE *)(void *, DWORD *))(o->ps, n);
+    return wxr_propstore_GetCount(o->ps, n);
 }
 static HRESULT STDMETHODCALLTYPE phs_getat(void *t, DWORD i, void *key)
 {
@@ -194,7 +202,7 @@ static HRESULT STDMETHODCALLTYPE phs_getat(void *t, DWORD i, void *key)
     if (!o->ps) {
         return E_BOUNDS;
     }
-    return PH_VT(o->ps, 4, HRESULT(STDMETHODCALLTYPE *)(void *, DWORD, void *))(o->ps, i, key);
+    return wxr_propstore_GetAt(o->ps, i, key);
 }
 static HRESULT STDMETHODCALLTYPE phs_get(void *t, const void *key, void *pv)
 {
@@ -209,7 +217,7 @@ static HRESULT STDMETHODCALLTYPE phs_get(void *t, const void *key, void *pv)
         memset(pv, 0, 24);
         hr = S_OK;
     } else {
-        hr = PH_VT(o->ps, 5, HRESULT(STDMETHODCALLTYPE *)(void *, const void *, void *))(o->ps, key, pv);
+        hr = wxr_propstore_GetValue(o->ps, key, pv);
     }
     if (InterlockedIncrement(&n) <= 40) {
         guid_str((const GUID *)key, g);
@@ -226,7 +234,7 @@ static HRESULT STDMETHODCALLTYPE phs_set(void *t, const void *key, const void *p
     if (!o->ps) {
         return E_UNEXPECTED;
     }
-    return PH_VT(o->ps, 6, HRESULT(STDMETHODCALLTYPE *)(void *, const void *, const void *))(o->ps, key, pv);
+    return wxr_propstore_SetValue(o->ps, key, pv);
 }
 static HRESULT STDMETHODCALLTYPE phs_commit(void *t)
 {
@@ -235,7 +243,7 @@ static HRESULT STDMETHODCALLTYPE phs_commit(void *t)
     if (!o->ps) {
         return E_UNEXPECTED;
     }
-    hr = PH_VT(o->ps, 7, HRESULT(STDMETHODCALLTYPE *)(void *))(o->ps);
+    hr = wxr_propstore_Commit(o->ps);
     slog("[props] Commit -> 0x%08lX", (unsigned long)hr);
     return hr;
 }
@@ -247,7 +255,7 @@ static HRESULT STDMETHODCALLTYPE phc_writable(void *t, const void *key)
     if (!o->ps || FAILED(o->ps->lpVtbl->QueryInterface(o->ps, &PH_IID_IPropertyStoreCapabilities, (void **)&c)) || !c) {
         return S_FALSE;
     }
-    hr = PH_VT(c, 3, HRESULT(STDMETHODCALLTYPE *)(void *, const void *))(c, key);
+    hr = propstore_caps_IsPropertyWritable(c, key);
     c->lpVtbl->Release(c);
     return hr;
 }

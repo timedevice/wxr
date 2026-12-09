@@ -1,6 +1,7 @@
 #pragma once
 /* comp_types.h - object model of the Windows.UI.Composition engine (hand-written).  Everything here is plain C. */
 #include "comp_gen.h"
+#include "../../common/wxr_com.h"
 #include <math.h>
 #include <stddef.h>
 
@@ -53,7 +54,7 @@ static __inline void *comp_view(CObj *o, REFIID iid)
 {
     void *p = NULL;
     if (SUCCEEDED(comp_qi(o, iid, &p))) {
-        ((IUnknown *)p)->lpVtbl->Release((IUnknown *)p);
+        wxr_Release(p);
     }
     return p;
 }
@@ -569,3 +570,16 @@ void visual_effective(const Visual *v, const Visual *parent, float *offx, float 
 /* ---- rendering / hosting (comp_render.c) ---- */
 typedef struct DTarget DTarget;
 void comp_targets_invalidate(CObj *comp);
+
+/* XAML's private facade interface {3C1C3D30-7C6F-40C2-8943-B151F36EE08D} on surfaces it made (LoadedImageSurface and
+   others): slot 6 GetRealSurface answers the composition surface XAML created through us (see comp_core.c). */
+WXR_INLINE HRESULT xaml_facade_GetRealSurface(void *facade, void **surface)
+{
+    return WXR_SLOT(facade, 6, HRESULT(STDMETHODCALLTYPE *)(void *, void **))(facade, surface);
+}
+
+/* ICompositionObject (windows.ui.composition.h): 9 StartAnimation, on any composition object (ours or the real one) */
+WXR_INLINE HRESULT comp_object_StartAnimation(void *obj, HSTRING property, void *animation)
+{
+    return WXR_SLOT(obj, 9, HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING, void *))(obj, property, animation);
+}

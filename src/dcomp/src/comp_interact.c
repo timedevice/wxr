@@ -278,8 +278,8 @@ static void tr_call(Tracker *t, int slot, int argcls)
     if (!args) {
         return;
     }
-    hr = ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *))(*(void ***)t->owner)[slot])(t->owner, sender,
-                                                                                             &args->views[0]);
+    hr = WXR_SLOT(t->owner, slot, HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *))(t->owner, sender,
+                                                                                        &args->views[0]);
     if (InterlockedIncrement(&nlog) <= 60 || FAILED(hr)) {
         comp_log("tracker %p: owner callback %s -> 0x%08lX (position %.1f %.1f, scale %.2f)\n", (void *)t,
                  slot == 6   ? "CustomAnimationStateEntered"
@@ -341,7 +341,7 @@ static HRESULT tr_create(void *compositor, void *owner, WI(IInteractionTracker) 
     }
     if (owner) {
         ((Tracker *)o)->owner = (IUnknown *)owner;
-        ((IUnknown *)owner)->lpVtbl->AddRef((IUnknown *)owner);
+        wxr_AddRef(owner);
     }
     comp_log("InteractionTracker %p created (owner %p)\n", (void *)o, owner);
     hr = comp_qi(o, &IID_I(IInteractionTracker), (void **)r);

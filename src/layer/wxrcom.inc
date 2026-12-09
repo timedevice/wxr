@@ -106,7 +106,7 @@ static HRESULT STDMETHODCALLTYPE git_revoke(void *t, DWORD cookie)
     if (!p) {
         return E_INVALIDARG;
     }
-    ((IUnknown *)p)->lpVtbl->Release((IUnknown *)p);
+    wxr_Release(p);
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE git_get(void *t, DWORD cookie, REFIID iid, void **o)
@@ -131,7 +131,7 @@ static HRESULT STDMETHODCALLTYPE git_get(void *t, DWORD cookie, REFIID iid, void
     hr = p->lpVtbl->QueryInterface(p, iid, o);
     if (FAILED(hr)) {
         char g[48];
-        void **vt = *(void ***)p;
+        void **vt = WXR_VTBL(p);
         HMODULE m = NULL;
         WCHAR mn[MAX_PATH] = L"?";
         guid_str(iid, g);

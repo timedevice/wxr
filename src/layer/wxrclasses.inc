@@ -138,12 +138,12 @@ typedef struct ClsAct {
     IUnknown *attrs;
     GUID clsid;
 } ClsAct;
-#define CA_ATTR(a) (*(void ***)((ClsAct *)(a))->attrs)
-#define CA_FWD(n, slot)                                                                                               \
-    static HRESULT STDMETHODCALLTYPE ca_##n(ClsAct *a, void *p1, void *p2, void *p3, void *p4)                        \
-    {                                                                                                                 \
-        return ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *, void *, void *))CA_ATTR(a)[slot])(a->attrs, p1, \
-                                                                                                        p2, p3, p4);  \
+/* IMFAttributes methods with up to four pointer-sized arguments, passed on to the real attribute store by slot */
+#define CA_FWD(n, slot)                                                                                        \
+    static HRESULT STDMETHODCALLTYPE ca_##n(ClsAct *a, void *p1, void *p2, void *p3, void *p4)                 \
+    {                                                                                                          \
+        return WXR_SLOT(a->attrs, slot, HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *, void *, void *))( \
+                a->attrs, p1, p2, p3, p4);                                                                     \
     }
 CA_FWD(3, 3)
 CA_FWD(4, 4)
@@ -174,10 +174,10 @@ CA_FWD(29, 29)
 CA_FWD(30, 30)
 CA_FWD(31, 31)
 CA_FWD(32, 32)
-/* SetDouble */
+/* IMFAttributes::SetDouble: a double travels in a float register, so CA_FWD cannot pass it on */
 static HRESULT STDMETHODCALLTYPE ca_23(ClsAct *a, REFGUID k, double v)
 {
-    return ((HRESULT(STDMETHODCALLTYPE *)(void *, REFGUID, double))CA_ATTR(a)[23])(a->attrs, k, v);
+    return WXR_SLOT(a->attrs, 23, HRESULT(STDMETHODCALLTYPE *)(void *, REFGUID, double))(a->attrs, k, v);
 }
 static HRESULT STDMETHODCALLTYPE ca_qi(ClsAct *a, REFIID iid, void **o)
 {
@@ -238,6 +238,11 @@ static HRESULT STDMETHODCALLTYPE rs_ok(void *t, BOOL thin, float rate, float *ne
     }
     return g_rs_ok(t, thin, rate, nearest);
 }
+/* IMFGetService (mfidl.h): 3 GetService */
+WXR_INLINE HRESULT mf_getservice_GetService(void *gs, REFGUID service, REFIID iid, void **out)
+{
+    return WXR_SLOT(gs, 3, HRESULT(STDMETHODCALLTYPE *)(void *, REFGUID, REFIID, void **))(gs, service, iid, out);
+}
 static void flac_lift_rate(IUnknown *src)
 {
     /* IMFGetService */
@@ -250,10 +255,8 @@ static void flac_lift_rate(IUnknown *src)
     if (g_rs_fast || FAILED(src->lpVtbl->QueryInterface(src, &igs, (void **)&gs)) || !gs) {
         return;
     }
-    if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, REFGUID, REFIID, void **))(*(void ***)gs)[3])(gs, &svc, &irs,
-                                                                                                       (void **)&rs)) &&
-        rs) {
-        void **vt = *(void ***)rs;
+    if (SUCCEEDED(mf_getservice_GetService(gs, &svc, &irs, (void **)&rs)) && rs) {
+        void **vt = WXR_VTBL(rs);
         vt_set(vt, 4, (void *)rs_fast, (void **)&g_rs_fast);
         vt_set(vt, 5, (void *)rs_ok, (void **)&g_rs_ok);
         slog("[mf] FLAC source rate cap lifted (forward up to 8x)");
@@ -281,7 +284,7 @@ static HRESULT STDMETHODCALLTYPE ca_activate(ClsAct *a, REFIID iid, void **o)
         /* the FLAC byte stream handler */
         static const GUID flac = {0x0E41CFB8, 0x0506, 0x40F4, {0xA5, 0x16, 0x77, 0xCC, 0x23, 0x64, 0x2D, 0x91}};
         if (SUCCEEDED(hr) && o && *o && IsEqualGUID(iid, &ibsh) && IsEqualGUID(&a->clsid, &flac) && !g_bsh_end) {
-            vt_set(*(void ***)*o, 4, (void *)bsh_end, (void **)&g_bsh_end);
+            vt_set(WXR_VTBL(*o), 4, (void *)bsh_end, (void **)&g_bsh_end);
         }
     }
     return hr;
@@ -404,7 +407,7 @@ static void mf_register_local(void)
             slog("[mf] FLAC byte stream handler registered locally -> 0x%08lX 0x%08lX 0x%08lX", (unsigned long)a,
                  (unsigned long)b, (unsigned long)c);
         }
-        ((IUnknown *)act)->lpVtbl->Release((IUnknown *)act);
+        wxr_Release(act);
     } else {
         slog("[mf] activation object for the FLAC byte stream handler -> 0x%08lX", (unsigned long)hr);
     }
@@ -441,7 +444,7 @@ static void mf_register_local(void)
             HRESULT x = rbsh(L".mp3", NULL, a), y = rbsh(NULL, L"audio/mpeg", a), z = rbsh(NULL, L"audio/mp3", a);
             slog("[mf] MP3 byte stream handler registered locally -> 0x%08lX 0x%08lX 0x%08lX", (unsigned long)x,
                  (unsigned long)y, (unsigned long)z);
-            ((IUnknown *)a)->lpVtbl->Release((IUnknown *)a);
+            wxr_Release(a);
         }
     }
     /* audio encoders for CD ripping that Win7's registry does not list (the AAC encoder it does list): FLAC, ALAC and the MP3 ACM wrapper,

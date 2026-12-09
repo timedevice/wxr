@@ -42,8 +42,8 @@ HRESULT from_path(const WCHAR *cls, const GUID *iid, const WCHAR *path, IUnknown
     HRESULT hr = E_FAIL;
     *op = NULL;
     if (rgaf && hc && hp && SUCCEEDED(hr = rgaf(hc, iid, &st)) && st) {
-        hr = ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, IUnknown **))(*(void ***)st)[6])(st, hp, op);
-        ((IUnknown *)st)->lpVtbl->Release((IUnknown *)st);
+        hr = winrt_storagefile_GetFileFromPathAsync(st, hp, op);
+        wxr_Release(st);
     }
     if (del) {
         if (hc) {
@@ -69,7 +69,7 @@ IUnknown *await_obj(IUnknown *op)
     }
     for (;;) {
         /* get_Status: 0 = Started */
-        if (FAILED(((HRESULT(STDMETHODCALLTYPE *)(void *, int *))(*(void ***)info)[7])(info, &st)) || st != 0) {
+        if (FAILED(winrt_asyncinfo_get_Status(info, &st)) || st != 0) {
             break;
         }
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
@@ -80,13 +80,13 @@ IUnknown *await_obj(IUnknown *op)
     }
     if (st != 1) {
         HRESULT e = 0;
-        ((HRESULT(STDMETHODCALLTYPE *)(void *, HRESULT *))(*(void ***)info)[8])(info, &e);
+        winrt_asyncinfo_get_ErrorCode(info, &e);
         rt_log("picker: storage operation error 0x%08lX", (unsigned long)e);
     }
     info->lpVtbl->Release(info);
     /* GetResults */
     if (st == 1) {
-        ((HRESULT(STDMETHODCALLTYPE *)(void *, IUnknown **))(*(void ***)op)[8])(op, &r);
+        winrt_asyncop_GetResults(op, &r);
     } else {
         rt_log("picker: storage operation ended with status %d", st);
     }
@@ -480,7 +480,7 @@ HRESULT STDMETHODCALLTYPE S_IFileOpenPicker_PickMultipleFilesAsync(void *This, v
     *(void **)a0 = rt_new_async_result(rt_async_named("Windows.Foundation.IAsyncOperation`1<Windows.Foundation."
                                                       "Collections.IVectorView`1<Windows.Storage.StorageFile>>"),
                                        (IUnknown *)vec);
-    ((IUnknown *)vec)->lpVtbl->Release((IUnknown *)vec);
+    wxr_Release(vec);
     return *(void **)a0 ? S_OK : E_OUTOFMEMORY;
 }
 

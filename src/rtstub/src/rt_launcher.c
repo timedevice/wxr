@@ -8,12 +8,16 @@
 #include <shellapi.h>
 
 void *lop_new(const char *type, IUnknown *obj, int is_bool, int b); /* rt_library.c: completed operation */
-#define OP_BOOL     "Windows.Foundation.IAsyncOperation`1<bool>"
-#define VT(o, k, T) ((T)(*(void ***)(o))[k])
+#define OP_BOOL "Windows.Foundation.IAsyncOperation`1<bool>"
 static const GUID IID_IStorageItem_l2 = {0x4207A996, 0xCA2F, 0x42F7, {0xBD, 0xE8, 0x8B, 0x10, 0x45, 0x7A, 0x7F, 0x30}};
 static const GUID IID_IFolderLauncherOptions_ = {
         0xBB91C27D, 0x6B87, 0x432A, {0xBD, 0x04, 0x77, 0x6C, 0x6F, 0x5F, 0xB2, 0xAB}};
 
+/* IFolderLauncherOptions (windows.system.h): 6 get_ItemsToSelect (an IVector<IStorageItem>) */
+WXR_INLINE HRESULT folder_launcher_options_get_ItemsToSelect(void *options, void *items)
+{
+    return WXR_SLOT(options, 6, HRESULT(STDMETHODCALLTYPE *)(void *, void *))(options, items);
+}
 static const WCHAR *hraw(void *hs)
 {
     typedef const WCHAR *(WINAPI * P)(void *, UINT32 *);
@@ -47,14 +51,14 @@ static int item_path(void *obj, WCHAR *buf, int cap)
     int ok = 0;
     HRESULT hq, hp = 0;
     buf[0] = 0;
-    hq = obj ? ((IUnknown *)obj)->lpVtbl->QueryInterface((IUnknown *)obj, &IID_IStorageItem_l2, &it) : E_POINTER;
+    hq = obj ? wxr_QueryInterface(obj, &IID_IStorageItem_l2, &it) : E_POINTER;
     if (SUCCEEDED(hq) && it) {
-        if (SUCCEEDED(hp = VT(it, 12, HRESULT(STDMETHODCALLTYPE *)(void *, void **))(it, &hs)) && hs) {
+        if (SUCCEEDED(hp = winrt_storageitem_get_Path(it, &hs)) && hs) {
             lstrcpynW(buf, hraw(hs), cap);
             ok = buf[0] != 0;
             hdel(hs);
         }
-        ((IUnknown *)it)->lpVtbl->Release((IUnknown *)it);
+        wxr_Release(it);
     }
     rt_log("launcher: item %p QI 0x%08lX get_Path 0x%08lX -> %ls", obj, (unsigned long)hq, (unsigned long)hp, buf);
     return ok;
@@ -66,19 +70,16 @@ static int select_path(void *opts, WCHAR *buf, int cap)
     UINT32 n = 0;
     int ok = 0;
     buf[0] = 0;
-    if (opts &&
-        SUCCEEDED(((IUnknown *)opts)->lpVtbl->QueryInterface((IUnknown *)opts, &IID_IFolderLauncherOptions_, &fo)) &&
-        fo) {
-        if (SUCCEEDED(VT(fo, 6, HRESULT(STDMETHODCALLTYPE *)(void *, void **))(fo, &vec)) && vec) {
-            if (SUCCEEDED(VT(vec, 7, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32 *))(vec, &n)) && n &&
-                /* GetAt(0) */
-                SUCCEEDED(VT(vec, 6, HRESULT(STDMETHODCALLTYPE *)(void *, UINT32, void **))(vec, 0, &item)) && item) {
+    if (opts && SUCCEEDED(wxr_QueryInterface(opts, &IID_IFolderLauncherOptions_, &fo)) && fo) {
+        if (SUCCEEDED(folder_launcher_options_get_ItemsToSelect(fo, &vec)) && vec) {
+            if (SUCCEEDED(winrt_vector_get_Size(vec, &n)) && n && SUCCEEDED(winrt_vector_GetAt(vec, 0, &item)) &&
+                item) {
                 ok = item_path(item, buf, cap);
-                ((IUnknown *)item)->lpVtbl->Release((IUnknown *)item);
+                wxr_Release(item);
             }
-            ((IUnknown *)vec)->lpVtbl->Release((IUnknown *)vec);
+            wxr_Release(vec);
         }
-        ((IUnknown *)fo)->lpVtbl->Release((IUnknown *)fo);
+        wxr_Release(fo);
     }
     return ok;
 }
@@ -112,11 +113,11 @@ static HRESULT launch_folder(const WCHAR *folder, void *opts, void **out)
     return done(out, shell_open(NULL, p));
 }
 static HRESULT launch_uri(void *uri, void **out)
-{ /* IUriRuntimeClass slot 6: get_AbsoluteUri */
+{
     void *hs = NULL;
     int ok = 0;
     rt_log("launcher: uri %p", uri);
-    if (uri && SUCCEEDED(VT(uri, 6, HRESULT(STDMETHODCALLTYPE *)(void *, void **))(uri, &hs)) && hs) {
+    if (uri && SUCCEEDED(winrt_uri_get_AbsoluteUri(uri, &hs)) && hs) {
         ok = shell_open(hraw(hs), NULL);
         hdel(hs);
     }

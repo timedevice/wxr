@@ -185,13 +185,13 @@ static void wxr_log_pointer_module(const char *label, void *p)
 static void wxr_listener_addref(void *o)
 {
     if (o) {
-        ((ULONG(STDMETHODCALLTYPE *)(void *))(*(void ***)o)[1])(o);
+        wxr_AddRef(o);
     }
 }
 static void wxr_listener_release(void *o)
 {
     if (o) {
-        ((ULONG(STDMETHODCALLTYPE *)(void *))(*(void ***)o)[2])(o);
+        wxr_Release(o);
     }
 }
 static HRESULT wxr_listener_current_changed(void *o)
@@ -199,14 +199,14 @@ static HRESULT wxr_listener_current_changed(void *o)
     if (!o) {
         return E_INVALIDARG;
     }
-    return ((HRESULT(STDMETHODCALLTYPE *)(void *))(*(void ***)o)[3])(o);
+    return WXR_SLOT(o, 3, HRESULT(STDMETHODCALLTYPE *)(void *))(o);
 }
 static HRESULT wxr_listener_window_moved(void *o, HWND h)
 {
     if (!o) {
         return E_INVALIDARG;
     }
-    return ((HRESULT(STDMETHODCALLTYPE *)(void *, HWND))(*(void ***)o)[3])(o, h);
+    return WXR_SLOT(o, 3, HRESULT(STDMETHODCALLTYPE *)(void *, HWND))(o, h);
 }
 static int wxr_listener_slot(WxrWindowListener *slots, int n, void *o)
 {
@@ -298,7 +298,7 @@ __declspec(dllexport) HRESULT WINAPI RegisterWindowMonitorChangeListener(HWND hw
     slog("[win] RegisterWindowMonitorChangeListener(hwnd=%p listener=%p vt=%p) -> cookie=%llu", (void *)hwnd, listener,
          listener ? *(void **)listener : NULL, (unsigned long long)*cookie);
     wxr_log_pointer_module("WindowMonitorListener vtable", listener ? *(void **)listener : NULL);
-    wxr_log_pointer_module("WindowMonitorListener slot 3", listener ? ((void **)*(void ***)listener)[3] : NULL);
+    wxr_log_pointer_module("WindowMonitorListener slot 3", listener ? WXR_VTBL(listener)[3] : NULL);
     return S_OK;
 }
 __declspec(dllexport) HRESULT WINAPI UnregisterWindowMonitorChangeListener(HWND hwnd, UINT64 cookie)

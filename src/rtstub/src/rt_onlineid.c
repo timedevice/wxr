@@ -28,6 +28,15 @@ typedef struct {
     Req req;
 } Res;
 
+/* IOnlineIdServiceTicketRequest (windows.security.authentication.onlineid.h): 6 get_Service, 7 get_Policy (HSTRING *) */
+WXR_INLINE HRESULT ticket_request_get_Service(void *request, void *service)
+{
+    return WXR_SLOT(request, 6, HRESULT(STDMETHODCALLTYPE *)(void *, void *))(request, service);
+}
+WXR_INLINE HRESULT ticket_request_get_Policy(void *request, void *policy)
+{
+    return WXR_SLOT(request, 7, HRESULT(STDMETHODCALLTYPE *)(void *, void *))(request, policy);
+}
 static const WCHAR *raw(void *hs)
 {
     static const WCHAR *(WINAPI * p)(void *, UINT32 *);
@@ -154,10 +163,10 @@ HRESULT STDMETHODCALLTYPE S_IOnlineIdSystemAuthenticatorForUser_GetTicketAsync(v
     }
     tk = (WCHAR *)(r + 1);
     r->ticket = tk;
-    /* IOnlineIdServiceTicketRequest: 6 get_Service, 7 get_Policy (the app's object, ours or not) */
+    /* the app's request object, ours or not */
     if (request) {
-        ((HRESULT(STDMETHODCALLTYPE *)(void *, void **))(*(void ***)request)[6])(request, &hs);
-        ((HRESULT(STDMETHODCALLTYPE *)(void *, void **))(*(void ***)request)[7])(request, &hp);
+        ticket_request_get_Service(request, &hs);
+        ticket_request_get_Policy(request, &hp);
         lstrcpynW(r->req.service, raw(hs), 400);
         lstrcpynW(r->req.policy, raw(hp), 120);
         hs_free(hs);

@@ -137,11 +137,10 @@ static HRESULT kf_fallback(int k, void **out)
     }
     /* GetFolderFromPathAsync */
     if (SUCCEEDED(hr)) {
-        hr = ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, IUnknown **))(*(void ***)st)[6])(st, hp, &op);
+        hr = winrt_storagefile_GetFileFromPathAsync(st, hp, &op);
     }
     if (SUCCEEDED(hr) && op && SUCCEEDED(hr = op->lpVtbl->QueryInterface(op, &iinfo, (void **)&info))) {
-        while (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, int *))(*(void ***)info)[7])(info, &status)) &&
-               status == 0 && GetTickCount() - t0 < 10000) {
+        while (SUCCEEDED(winrt_asyncinfo_get_Status(info, &status)) && status == 0 && GetTickCount() - t0 < 10000) {
             MSG m;
             while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
                 TranslateMessage(&m);
@@ -149,7 +148,7 @@ static HRESULT kf_fallback(int k, void **out)
             }
             MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
         }
-        hr = status == 1 ? ((HRESULT(STDMETHODCALLTYPE *)(void *, void **))(*(void ***)op)[8])(op, out) : E_FAIL;
+        hr = status == 1 ? winrt_asyncop_GetResults(op, out) : E_FAIL;
     }
     slog("[storage] KnownFolders fallback %d: %ls -> 0x%08lX (status %d)", k, path, (unsigned long)hr, status);
     if (info) {
@@ -159,7 +158,7 @@ static HRESULT kf_fallback(int k, void **out)
         op->lpVtbl->Release(op);
     }
     if (st) {
-        ((IUnknown *)st)->lpVtbl->Release((IUnknown *)st);
+        wxr_Release(st);
     }
     {
         typedef HRESULT(WINAPI * PDS)(void *);
@@ -217,8 +216,8 @@ static void knownfolders_patch(void *factory)
     if (InterlockedExchange(&done, 1)) {
         return;
     }
-    if (SUCCEEDED(((IUnknown *)factory)->lpVtbl->QueryInterface((IUnknown *)factory, &ikfs, &s)) && s) {
-        void **vt = *(void ***)s;
+    if (SUCCEEDED(wxr_QueryInterface(factory, &ikfs, &s)) && s) {
+        void **vt = WXR_VTBL(s);
         DWORD old;
         static void *const fns[4] = {(void *)kf_get0, (void *)kf_get1, (void *)kf_get2, (void *)kf_get3};
         int k;
@@ -235,7 +234,7 @@ static void knownfolders_patch(void *factory)
             }
             slog("[storage] KnownFolders libraries: plain-folder fallback installed");
         }
-        ((IUnknown *)s)->lpVtbl->Release((IUnknown *)s);
+        wxr_Release(s);
     }
 }
 static HRESULT(WINAPI *original_ui_color)(void *, int, BYTE *);
@@ -303,8 +302,8 @@ static void uisettings_patch(void *instance)
     static const GUID settings = {0x85361600, 0x1c63, 0x4627, {0xbc, 0xb1, 0x3a, 0x89, 0xe0, 0xbc, 0x9c, 0x55}};
     static const GUID settings3 = {0x03021BE4, 0x5254, 0x4781, {0x81, 0x94, 0x51, 0x68, 0xF7, 0xD0, 0x6D, 0x7B}};
     void *p = NULL;
-    if (SUCCEEDED(((IUnknown *)instance)->lpVtbl->QueryInterface((IUnknown *)instance, &settings, &p)) && p) {
-        void **table = *(void ***)p;
+    if (SUCCEEDED(wxr_QueryInterface(instance, &settings, &p)) && p) {
+        void **table = WXR_VTBL(p);
         DWORD protection;
         AcquireSRWLockExclusive(&accent_patch_lock);
         if (table[12] != (void *)ui_animations_enabled &&
@@ -313,13 +312,13 @@ static void uisettings_patch(void *instance)
             VirtualProtect(&table[12], sizeof(void *), protection, &protection);
         }
         ReleaseSRWLockExclusive(&accent_patch_lock);
-        ((IUnknown *)p)->lpVtbl->Release((IUnknown *)p);
+        wxr_Release(p);
         p = NULL;
     }
     {
         static const GUID settings4 = {0x52BB3002, 0x919B, 0x4D6B, {0x9B, 0x78, 0x8D, 0xD6, 0x6F, 0xF4, 0xB9, 0x3B}};
-        if (SUCCEEDED(((IUnknown *)instance)->lpVtbl->QueryInterface((IUnknown *)instance, &settings4, &p)) && p) {
-            void **table = *(void ***)p;
+        if (SUCCEEDED(wxr_QueryInterface(instance, &settings4, &p)) && p) {
+            void **table = WXR_VTBL(p);
             DWORD protection;
             AcquireSRWLockExclusive(&accent_patch_lock);
             if (table[6] != (void *)ui_effects_enabled &&
@@ -328,12 +327,12 @@ static void uisettings_patch(void *instance)
                 VirtualProtect(&table[6], sizeof(void *), protection, &protection);
             }
             ReleaseSRWLockExclusive(&accent_patch_lock);
-            ((IUnknown *)p)->lpVtbl->Release((IUnknown *)p);
+            wxr_Release(p);
             p = NULL;
         }
     }
-    if (SUCCEEDED(((IUnknown *)instance)->lpVtbl->QueryInterface((IUnknown *)instance, &settings3, &p)) && p) {
-        void **table = *(void ***)p;
+    if (SUCCEEDED(wxr_QueryInterface(instance, &settings3, &p)) && p) {
+        void **table = WXR_VTBL(p);
         DWORD protection;
         AcquireSRWLockExclusive(&accent_patch_lock);
         if (!original_ui_color && VirtualProtect(&table[6], sizeof(void *), PAGE_READWRITE, &protection)) {
@@ -342,7 +341,7 @@ static void uisettings_patch(void *instance)
             VirtualProtect(&table[6], sizeof(void *), protection, &protection);
         }
         ReleaseSRWLockExclusive(&accent_patch_lock);
-        ((IUnknown *)p)->lpVtbl->Release((IUnknown *)p);
+        wxr_Release(p);
         p = NULL;
     }
 }
@@ -744,7 +743,7 @@ static HRESULT WINAPI win_current_hook(void *factory, void **out)
 {
     HRESULT hr = g_wincur_real(factory, out);
     if (SUCCEEDED(hr) && out && *out) {
-        void **vt = *(void ***)*out;
+        void **vt = WXR_VTBL(*out);
         AcquireSRWLockExclusive(&g_win_patch);
         if (!g_win_vt) {
             g_winqi_real = (PWinQI_)vt[0];
@@ -767,7 +766,7 @@ static void xaml_window_factory(IUnknown *f)
     }
     AcquireSRWLockExclusive(&g_win_patch);
     if (!g_winst_vt) {
-        void **vt = *(void ***)st;
+        void **vt = WXR_VTBL(st);
         g_wincur_real = (PWinCur_)vt[6];
         if (win_write_slot(&vt[6], (void *)win_current_hook)) {
             g_winst_vt = vt;
@@ -808,7 +807,7 @@ __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID
         }
     }
     if (SUCCEEDED(hr) && f) {
-        void **vt = *(void ***)f;
+        void **vt = WXR_VTBL(f);
         HRESULT(WINAPI * qi)(void *, const GUID *, void **) = (void *)vt[0];
         ULONG(WINAPI * rel)(void *) = (void *)vt[2];
         hr = qi(f, iid, out);
@@ -904,7 +903,7 @@ __declspec(dllexport) HRESULT WINAPI RoActivateInstance(void *hs, void **inst)
         }
     }
     if (SUCCEEDED(hr) && f) {
-        void **vt = *(void ***)f;
+        void **vt = WXR_VTBL(f);
         HRESULT(WINAPI * act)(void *, void **) = (void *)vt[6];
         ULONG(WINAPI * rel)(void *) = (void *)vt[2];
         hr = act(f, inst);

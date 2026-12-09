@@ -103,7 +103,7 @@ static void *sip_ident(IUnknown *u)
 }
 static void sip_record(IUnknown *unk)
 { /* owning thread: the item's path, if it is a windows.storage item */
-    void **vt = *(void ***)unk;
+    void **vt = WXR_VTBL(unk);
     HMODULE mod = NULL;
     WCHAR mn[MAX_PATH] = L"";
     void *it = NULL, *hs = NULL, *id;
@@ -117,8 +117,7 @@ static void sip_record(IUnknown *unk)
     if (FAILED(unk->lpVtbl->QueryInterface(unk, &SIP_IID_IStorageItem, &it)) || !it) {
         return;
     }
-    /* IStorageItem.get_Path */
-    if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, void **))(*(void ***)it)[12])(it, &hs)) && hs) {
+    if (SUCCEEDED(winrt_storageitem_get_Path(it, &hs)) && hs) {
         typedef const WCHAR *(WINAPI * PRAW)(void *, UINT32 *);
         typedef HRESULT(WINAPI * PDEL)(void *);
         PRAW raw = (PRAW)sip_fn("WindowsGetStringRawBuffer");
@@ -145,7 +144,7 @@ static void sip_record(IUnknown *unk)
             del(hs);
         }
     }
-    ((IUnknown *)it)->lpVtbl->Release((IUnknown *)it);
+    wxr_Release(it);
 }
 /* receiving thread: replace the original object by a fresh item for its path */
 static void sip_rebuild(REFIID iid, void **ppv)
@@ -188,7 +187,7 @@ static void sip_rebuild(REFIID iid, void **ppv)
         }
     }
     if (SUCCEEDED(hr) && n) {
-        ((IUnknown *)*ppv)->lpVtbl->Release((IUnknown *)*ppv);
+        wxr_Release(*ppv);
         *ppv = n;
     }
 }
@@ -210,13 +209,12 @@ __declspec(dllexport) HRESULT WINAPI CoMarshalInterface(LPSTREAM strm, REFIID ii
     /* who marshals custom: its unmarshal class */
     {
         static const GUID iim = {0x00000003, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
-        IUnknown *m = NULL;
+        IMarshal *m = NULL;
         GUID cls;
         char c[48], g[48];
         if (unk && SUCCEEDED(unk->lpVtbl->QueryInterface(unk, &iim, (void **)&m)) && m) {
-            if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, REFIID, void *, DWORD, void *, DWORD, GUID *))(
-                        *(void ***)m)[3])(m, iid, unk, dctx, dptr, flags, &cls))) {
-                void **vt = *(void ***)unk;
+            if (SUCCEEDED(m->lpVtbl->GetUnmarshalClass(m, iid, unk, dctx, dptr, flags, &cls))) {
+                void **vt = WXR_VTBL(unk);
                 HMODULE mod = NULL;
                 WCHAR mn[MAX_PATH] = L"?";
                 guid_str(&cls, c);
@@ -256,12 +254,12 @@ __declspec(dllexport) HRESULT WINAPI CoUnmarshalInterface(LPSTREAM strm, REFIID 
      their inner object with CoUnmarshalInterface, but the marshal side wrote it with our CoGetStdMarshalEx (= FTM) */
     if (got >= 24 && *(DWORD *)hdr != 0x574F454D && *(DWORD *)hdr <= 4) {
         static const GUID iim0 = {0x00000003, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
-        IUnknown *ftm = NULL, *m0 = NULL;
+        IUnknown *ftm = NULL;
+        IMarshal *m0 = NULL;
         HRESULT h0 = E_FAIL;
         if (SUCCEEDED(CoCreateFreeThreadedMarshaler(NULL, &ftm)) && ftm) {
             if (SUCCEEDED(ftm->lpVtbl->QueryInterface(ftm, &iim0, (void **)&m0)) && m0) {
-                h0 = ((HRESULT(STDMETHODCALLTYPE *)(void *, LPSTREAM, REFIID, void **))(*(void ***)m0)[6])(m0, strm,
-                                                                                                           iid, ppv);
+                h0 = m0->lpVtbl->UnmarshalInterface(m0, strm, iid, ppv);
                 m0->lpVtbl->Release(m0);
             }
             ftm->lpVtbl->Release(ftm);
@@ -275,15 +273,14 @@ __declspec(dllexport) HRESULT WINAPI CoUnmarshalInterface(LPSTREAM strm, REFIID 
      RPC_E_WRONG_THREAD in GetThumbnailAsync, no BHID_RandomAccessStream). The unmarshaler comes from Win10 windows.storage instead. */
     if (got >= 48 && *(DWORD *)hdr == 0x574F454D && *(DWORD *)(hdr + 4) == 4) {
         static const GUID iim1 = {0x00000003, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
-        IUnknown *m1 = NULL;
+        IMarshal *m1 = NULL;
         if (SUCCEEDED(com_storage_first((GUID *)(hdr + 24), NULL, &iim1, (void **)&m1)) && m1) {
             LARGE_INTEGER at;
             HRESULT h1;
             char c1[48];
             at.QuadPart = (LONGLONG)pos.QuadPart + 48;
             strm->lpVtbl->Seek(strm, at, STREAM_SEEK_SET, NULL);
-            h1 = ((HRESULT(STDMETHODCALLTYPE *)(void *, LPSTREAM, REFIID, void **))(*(void ***)m1)[6])(m1, strm, iid,
-                                                                                                       ppv);
+            h1 = m1->lpVtbl->UnmarshalInterface(m1, strm, iid, ppv);
             m1->lpVtbl->Release(m1);
             guid_str((GUID *)(hdr + 24), c1);
             {
@@ -328,7 +325,7 @@ __declspec(dllexport) HRESULT WINAPI CoUnmarshalInterface(LPSTREAM strm, REFIID 
        the custom data: header = sig, flags, iid, clsid, cbExtension, size (48 bytes). */
         if (hr == REGDB_E_CLASSNOTREG && *(DWORD *)hdr == 0x574F454D && *(DWORD *)(hdr + 4) == 4) {
             static const GUID iim = {0x00000003, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
-            IUnknown *m = NULL;
+            IMarshal *m = NULL;
             HRESULT h2 = E_FAIL;
             /* Win10 lightweight handlers (windows.storage CStorageFile) marshal through CoGetStdMarshalEx, which we answer with the FTM: the custom
          payload then starts with FTM data (mshlflags, pointer, process GUID) - in this process the FTM unmarshals it to the original object. */
@@ -339,8 +336,7 @@ __declspec(dllexport) HRESULT WINAPI CoUnmarshalInterface(LPSTREAM strm, REFIID 
                         LARGE_INTEGER at;
                         at.QuadPart = (LONGLONG)pos.QuadPart + 48;
                         strm->lpVtbl->Seek(strm, at, STREAM_SEEK_SET, NULL);
-                        h2 = ((HRESULT(STDMETHODCALLTYPE *)(void *, LPSTREAM, REFIID, void **))(*(void ***)m)[6])(
-                                m, strm, iid, ppv);
+                        h2 = m->lpVtbl->UnmarshalInterface(m, strm, iid, ppv);
                         m->lpVtbl->Release(m);
                         m = NULL;
                     }
@@ -357,8 +353,7 @@ __declspec(dllexport) HRESULT WINAPI CoUnmarshalInterface(LPSTREAM strm, REFIID 
                 LARGE_INTEGER at;
                 at.QuadPart = (LONGLONG)pos.QuadPart + 48;
                 strm->lpVtbl->Seek(strm, at, STREAM_SEEK_SET, NULL);
-                h2 = ((HRESULT(STDMETHODCALLTYPE *)(void *, LPSTREAM, REFIID, void **))(*(void ***)m)[6])(m, strm, iid,
-                                                                                                          ppv);
+                h2 = m->lpVtbl->UnmarshalInterface(m, strm, iid, ppv);
                 m->lpVtbl->Release(m);
             }
             slog("[marshal]   custom unmarshal via Win10 class %s -> 0x%08lX", c, (unsigned long)h2);
@@ -422,17 +417,15 @@ __declspec(dllexport) HRESULT WINAPI CoMarshalInterThreadInterfaceInStream(REFII
      another apartment; Win10 asks the object. Retry: an OBJREF_CUSTOM written from the object's own IMarshal (in-process context). */
     if (hr == RPC_E_WRONG_THREAD && unk && strm) {
         static const GUID iim = {0x00000003, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
-        IUnknown *m = NULL;
+        IMarshal *m = NULL;
         IStream *s = NULL;
         GUID cls;
         HRESULT h2 = E_FAIL;
         ULONG sz = 0;
         if (SUCCEEDED(unk->lpVtbl->QueryInterface(unk, &iim, (void **)&m)) && m) {
-            typedef HRESULT(STDMETHODCALLTYPE * GUC)(void *, REFIID, void *, DWORD, void *, DWORD, GUID *);
-            typedef HRESULT(STDMETHODCALLTYPE * GMS)(void *, REFIID, void *, DWORD, void *, DWORD, ULONG *);
-            typedef HRESULT(STDMETHODCALLTYPE * MI)(void *, IStream *, REFIID, void *, DWORD, void *, DWORD);
-            if (SUCCEEDED(h2 = ((GUC)(*(void ***)m)[3])(m, iid, unk, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL, &cls)) &&
-                SUCCEEDED(h2 = ((GMS)(*(void ***)m)[4])(m, iid, unk, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL, &sz)) &&
+            if (SUCCEEDED(
+                        h2 = m->lpVtbl->GetUnmarshalClass(m, iid, unk, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL, &cls)) &&
+                SUCCEEDED(h2 = m->lpVtbl->GetMarshalSizeMax(m, iid, unk, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL, &sz)) &&
                 SUCCEEDED(h2 = CreateStreamOnHGlobal(NULL, TRUE, &s))) {
                 DWORD hdr2[2] = {0x574F454D, 4}, ext[2] = {0, 0};
                 LARGE_INTEGER z, at;
@@ -443,7 +436,8 @@ __declspec(dllexport) HRESULT WINAPI CoMarshalInterThreadInterfaceInStream(REFII
                 s->lpVtbl->Write(s, &cls, 16, NULL);
                 /* size patched below */
                 s->lpVtbl->Write(s, ext, 8, NULL);
-                if (SUCCEEDED(h2 = ((MI)(*(void ***)m)[5])(m, s, iid, unk, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL))) {
+                if (SUCCEEDED(
+                            h2 = m->lpVtbl->MarshalInterface(m, s, iid, unk, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL))) {
                     s->lpVtbl->Seek(s, z, STREAM_SEEK_CUR, &end);
                     ext[1] = (DWORD)(end.QuadPart - 48);
                     at.QuadPart = 40;
@@ -470,7 +464,7 @@ __declspec(dllexport) HRESULT WINAPI CoMarshalInterThreadInterfaceInStream(REFII
         }
     }
     if (FAILED(hr) && unk) {
-        void **vt = *(void ***)unk;
+        void **vt = WXR_VTBL(unk);
         HMODULE mod = NULL;
         WCHAR mn[MAX_PATH] = L"?";
         if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,

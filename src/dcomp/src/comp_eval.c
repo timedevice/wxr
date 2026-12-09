@@ -256,7 +256,7 @@ CObj *comp_resolve_animation_object(CObj *comp, IUnknown *ext, const WCHAR *name
         WindowsDeleteString(h);
     }
     if (iv) {
-        ((IUnknown *)iv)->lpVtbl->Release((IUnknown *)iv);
+        wxr_Release(iv);
     }
     comp_release(&info->o);
     return res;

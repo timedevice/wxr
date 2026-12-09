@@ -78,8 +78,7 @@ static int uri_path(IUnknown *uri, WCHAR *out, DWORD cap)
     if (FAILED(uri->lpVtbl->QueryInterface(uri, &IID_IUriRuntimeClass_, (void **)&u)) || !u) {
         return 0;
     }
-    /* get_AbsoluteUri */
-    if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, void **))(*(void ***)u)[6])(u, &hs)) && hs) {
+    if (SUCCEEDED(winrt_uri_get_AbsoluteUri(u, &hs)) && hs) {
         const WCHAR *s = raw(hs);
         if (!pcf) {
             HMODULE m = LoadLibraryA("shlwapi.dll");
@@ -407,22 +406,20 @@ HRESULT STDMETHODCALLTYPE S_IPackageManager_AddPackageAsync(void *This, void *ur
     IUnknown *it = NULL;
     (void)This;
     /* IIterable.First */
-    if (depsIt && SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, IUnknown **))(*(void ***)depsIt)[6])(depsIt, &it)) &&
-        it) {
+    if (depsIt && SUCCEEDED(winrt_iterable_First(depsIt, &it)) && it) {
         BYTE has = 0;
         /* get_HasCurrent */
-        while (nd < 16 && SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, BYTE *))(*(void ***)it)[7])(it, &has)) &&
-               has) {
+        while (nd < 16 && SUCCEEDED(winrt_iterator_get_HasCurrent(it, &has)) && has) {
             IUnknown *u = NULL;
             /* get_Current */
-            if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, IUnknown **))(*(void ***)it)[6])(it, &u)) && u) {
+            if (SUCCEEDED(winrt_iterator_get_Current(it, &u)) && u) {
                 if (uri_path(u, deps[nd], MAX_PATH)) {
                     nd++;
                 }
                 u->lpVtbl->Release(u);
             }
             /* MoveNext */
-            if (FAILED(((HRESULT(STDMETHODCALLTYPE *)(void *, BYTE *))(*(void ***)it)[8])(it, &has))) {
+            if (FAILED(winrt_iterator_MoveNext(it, &has))) {
                 break;
             }
         }

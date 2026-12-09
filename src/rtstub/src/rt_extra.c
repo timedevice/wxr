@@ -80,7 +80,6 @@ static HRESULT STDMETHODCALLTYPE si_GetTrust(void *This, int *lv)
 }
 static HRESULT STDMETHODCALLTYPE si_GetForWindow(void *This, HWND wnd, REFIID iid, void **out)
 {
-    typedef HRESULT(STDMETHODCALLTYPE * QI)(void *, REFIID, void **);
     Interop *t = (Interop *)This;
     int cls = rt_class_index(t->cls);
     if (!out) {
@@ -100,7 +99,7 @@ static HRESULT STDMETHODCALLTYPE si_GetForWindow(void *This, HWND wnd, REFIID ii
             rt_Release(o);
         }
     }
-    return (*(QI *)*(void ***)t->obj)(t->obj, iid, out);
+    return wxr_QueryInterface(t->obj, iid, out);
 }
 static const void *const si_vt[] = {(void *)si_QI,      (void *)si_AddRef,   (void *)si_Release,     (void *)si_GetIids,
                                     (void *)si_GetName, (void *)si_GetTrust, (void *)si_GetForWindow};

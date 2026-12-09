@@ -2023,7 +2023,7 @@ __declspec(dllexport) HRESULT WINAPI SHCreateMemoryStreamOnSharedBuffer(void *bu
     if (!f) {
         f = (PSHCMS)GetProcAddress(LoadLibraryA("shlwapi.dll"), "SHCreateMemStream");
     }
-    hr = ((HRESULT(WINAPI *)(void *, void **))(*(void ***)buf)[3])(buf, &p);
+    hr = WXR_SLOT(buf, 3, HRESULT(WINAPI *)(void *, void **))(buf, &p);
     if (FAILED(hr) || !p || !f) {
         slog("[impl] SHCreateMemoryStreamOnSharedBuffer: buffer 0x%08lX p=%p f=%p", (unsigned long)hr, p, (void *)f);
         return FAILED(hr) ? hr : E_FAIL;

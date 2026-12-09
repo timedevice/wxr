@@ -62,7 +62,16 @@ static unsigned long long mem_mb(void)
     }
     return ms.ullTotalPhys / (1024 * 1024);
 }
-/* dedicated memory of the first display adapter in MB (IDXGIFactory::EnumAdapters slot 7, IDXGIAdapter::GetDesc slot 8); 0 if unknown */
+/* IDXGIFactory (dxgi.h): 7 EnumAdapters; IDXGIAdapter: 8 GetDesc */
+WXR_INLINE HRESULT dxgi_fac_EnumAdapters(void *fac, UINT index, IUnknown **adapter)
+{
+    return WXR_SLOT(fac, 7, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(fac, index, adapter);
+}
+WXR_INLINE HRESULT dxgi_adapter_GetDesc(void *adapter, void *desc)
+{
+    return WXR_SLOT(adapter, 8, HRESULT(STDMETHODCALLTYPE *)(void *, void *))(adapter, desc);
+}
+/* dedicated memory of the first display adapter in MB; 0 if unknown */
 static unsigned long long vmem_mb(void)
 {
     static const GUID IID_IDXGIFactory_ = {
@@ -81,9 +90,9 @@ static unsigned long long vmem_mb(void)
     if (!cf || FAILED(cf(&IID_IDXGIFactory_, (void **)&fac)) || !fac) {
         return 0;
     }
-    if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, UINT, IUnknown **))(*(void ***)fac)[7])(fac, 0, &ad)) && ad) {
+    if (SUCCEEDED(dxgi_fac_EnumAdapters(fac, 0, &ad)) && ad) {
         memset(&d, 0, sizeof d);
-        if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, void *))(*(void ***)ad)[8])(ad, &d))) {
+        if (SUCCEEDED(dxgi_adapter_GetDesc(ad, &d))) {
             mb = (unsigned long long)d.DedicatedVideoMemory / (1024 * 1024);
         }
         ad->lpVtbl->Release(ad);
@@ -169,18 +178,18 @@ HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics_FilterUnsupportedSystemFe
         probed = 1;
         rt_log("StoreConfiguration: %llu MB memory, %llu MB video memory", mem, vmem);
     }
-    /* IIterable<StoreSystemFeature>::First (slot 6) -> IIterator: get_Current 6, get_HasCurrent 7, MoveNext 8 */
-    if (a0 && SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, IUnknown **))(*(void ***)a0)[6])(a0, &it)) && it) {
+    /* the IIterable<StoreSystemFeature> */
+    if (a0 && SUCCEEDED(winrt_iterable_First(a0, &it)) && it) {
         BYTE has = 0;
-        ((HRESULT(STDMETHODCALLTYPE *)(void *, BYTE *))(*(void ***)it)[7])(it, &has);
+        winrt_iterator_get_HasCurrent(it, &has);
         while (has && nin < 128) {
             int v = -1;
-            if (FAILED(((HRESULT(STDMETHODCALLTYPE *)(void *, int *))(*(void ***)it)[6])(it, &v))) {
+            if (FAILED(winrt_iterator_get_Current(it, &v))) {
                 break;
             }
             in[nin++] = v;
             has = 0;
-            if (FAILED(((HRESULT(STDMETHODCALLTYPE *)(void *, BYTE *))(*(void ***)it)[8])(it, &has))) {
+            if (FAILED(winrt_iterator_MoveNext(it, &has))) {
                 break;
             }
         }

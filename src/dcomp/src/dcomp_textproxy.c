@@ -56,6 +56,51 @@ HMODULE dcomp_module_by_export_name(const char *name)
 typedef struct {
     float m11, m12, m21, m22, dx, dy;
 } DWMatrix_;
+
+/* DWrite and D2D methods called by slot here: the variables are plain pointers, and GetColor returns a struct, which
+   MSVC-built COM returns through a hidden pointer (mingw's C header declares it as a plain return). */
+/* IDWriteFactory2 (dwrite_2.h): 30 CreateGlyphRunAnalysis */
+WXR_INLINE HRESULT dw_fac2_CreateGlyphRunAnalysis(void *fac, const void *run, const DWMatrix_ *m, int rendering,
+                                                  int measuring, int gridfit, int antialias, float x, float y,
+                                                  void **analysis)
+{
+    return WXR_SLOT(fac, 30,
+                    HRESULT(WINAPI *)(void *, const void *, const DWMatrix_ *, int, int, int, int, float, float,
+                                      void **))(fac, run, m, rendering, measuring, gridfit, antialias, x, y, analysis);
+}
+/* IDWriteGlyphRunAnalysis (dwrite.h) */
+WXR_INLINE HRESULT dw_ana_GetAlphaTextureBounds(void *ana, int type, RECT *bounds)
+{
+    return WXR_SLOT(ana, 3, HRESULT(WINAPI *)(void *, int, RECT *))(ana, type, bounds);
+}
+WXR_INLINE HRESULT dw_ana_CreateAlphaTexture(void *ana, int type, const RECT *bounds, BYTE *buf, UINT32 size)
+{
+    return WXR_SLOT(ana, 4, HRESULT(WINAPI *)(void *, int, const RECT *, BYTE *, UINT32))(ana, type, bounds, buf, size);
+}
+/* ID2D1Brush, ID2D1SolidColorBrush, ID2D1RenderTarget, ID2D1Factory (d2d1.h) */
+WXR_INLINE float d2d_brush_GetOpacity(void *brush)
+{
+    return WXR_SLOT(brush, 6, float(WINAPI *)(void *))(brush);
+}
+WXR_INLINE D2D1_COLOR_F *d2d_scb_GetColor(void *scb, D2D1_COLOR_F *color)
+{
+    return WXR_SLOT(scb, 9, D2D1_COLOR_F * (WINAPI *)(void *, D2D1_COLOR_F *))(scb, color);
+}
+WXR_INLINE HRESULT d2d_rt_CreateSolidColorBrush(void *rt, const D2D1_COLOR_F *color, const D2D1_BRUSH_PROPERTIES *props,
+                                                void **brush)
+{
+    return WXR_SLOT(rt, 8, HRESULT(WINAPI *)(void *, const D2D1_COLOR_F *, const D2D1_BRUSH_PROPERTIES *, void **))(
+            rt, color, props, brush);
+}
+WXR_INLINE HRESULT d2d_fac_CreateHwndRenderTarget(void *fac, const void *props, const void *hwnd_props, void **rt)
+{
+    return WXR_SLOT(fac, 14, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(fac, props, hwnd_props,
+                                                                                             rt);
+}
+WXR_INLINE HRESULT d2d_fac_CreateDCRenderTarget(void *fac, const void *props, void **rt)
+{
+    return WXR_SLOT(fac, 16, HRESULT(WINAPI *)(void *, const void *, void **))(fac, props, rt);
+}
 static void *dw_factory2(void)
 {
     static void *f;
@@ -100,7 +145,6 @@ static void *dw_factory2(void)
     }
     return f;
 }
-#define VT(o, k, T) ((T)(*(void ***)(o))[k])
 static void cpu_glyph_run(ID2D1DeviceContext *dc, D2D1_POINT_2F org, const void *run, ID2D1Brush *brush, int mm)
 {
     void *f = dw_factory2(), *ana = NULL;
@@ -128,15 +172,11 @@ static void cpu_glyph_run(ID2D1DeviceContext *dc, D2D1_POINT_2F org, const void 
     dm.dx = org.x * m._11 + org.y * m._21 + m._31;
     dm.dy = org.x * m._12 + org.y * m._22 + m._32;
     mode = mm == 1 ? 2 : mm == 2 ? 3 : 5; /* GDI_CLASSIC / GDI_NATURAL / NATURAL_SYMMETRIC */
-    /* IDWriteFactory2::CreateGlyphRunAnalysis (slot 30): run, transform, rendering mode, measuring mode, grid fit default, antialias grayscale, origin 0,0 */
-    hr = VT(f, 30,
-            HRESULT(WINAPI *)(void *, const void *, const DWMatrix_ *, int, int, int, int, float, float, void **))(
-            f, run, &dm, mode, mm, 0, 1, 0.0f, 0.0f, &ana);
+    /* CreateGlyphRunAnalysis: run, transform, rendering mode, measuring mode, grid fit default, antialias grayscale, origin 0,0 */
+    hr = dw_fac2_CreateGlyphRunAnalysis(f, run, &dm, mode, mm, 0, 1, 0.0f, 0.0f, &ana);
     /* ALIASED */
     if (FAILED(hr)) {
-        hr = VT(f, 30,
-                HRESULT(WINAPI *)(void *, const void *, const DWMatrix_ *, int, int, int, int, float, float, void **))(
-                f, run, &dm, 1, mm, 0, 1, 0.0f, 0.0f, &ana);
+        hr = dw_fac2_CreateGlyphRunAnalysis(f, run, &dm, 1, mm, 0, 1, 0.0f, 0.0f, &ana);
     }
     if (FAILED(hr) || !ana) {
         if (InterlockedIncrement(&nlog) <= 5) {
@@ -145,22 +185,20 @@ static void cpu_glyph_run(ID2D1DeviceContext *dc, D2D1_POINT_2F org, const void 
         return;
     }
     memset(&b, 0, sizeof b);
-    /* GetAlphaTextureBounds(ALIASED_1x1) */
-    VT(ana, 3, HRESULT(WINAPI *)(void *, int, RECT *))(ana, type, &b);
+    dw_ana_GetAlphaTextureBounds(ana, /* ALIASED_1x1 */ type, &b);
     if (b.right <= b.left || b.bottom <= b.top) { /* blank glyphs (spaces) */
-        ((IUnknown *)ana)->lpVtbl->Release((IUnknown *)ana);
+        wxr_Release(ana);
         return;
     }
     w = (UINT32)(b.right - b.left);
     h = (UINT32)(b.bottom - b.top);
     buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)w * h);
     if (!buf) {
-        ((IUnknown *)ana)->lpVtbl->Release((IUnknown *)ana);
+        wxr_Release(ana);
         return;
     }
-    /* CreateAlphaTexture */
-    hr = VT(ana, 4, HRESULT(WINAPI *)(void *, int, const RECT *, BYTE *, UINT32))(ana, type, &b, buf, w * h);
-    ((IUnknown *)ana)->lpVtbl->Release((IUnknown *)ana);
+    hr = dw_ana_CreateAlphaTexture(ana, type, &b, buf, w * h);
+    wxr_Release(ana);
     if (SUCCEEDED(hr)) {
         for (i = 0; i < w * h && !buf[i]; i++)
             ;
@@ -202,25 +240,21 @@ static void cpu_glyph_run(ID2D1DeviceContext *dc, D2D1_POINT_2F org, const void 
                 void *scb = NULL, *own = NULL;
                 D2D1_COLOR_F col;
                 D2D1_BRUSH_PROPERTIES bpr = {1.0f, {1, 0, 0, 1, 0, 0}};
-                if (brush &&
-                    SUCCEEDED(((IUnknown *)brush)->lpVtbl->QueryInterface((IUnknown *)brush, &iid_scb, &scb)) && scb) {
-                    /* GetColor (struct return) */
-                    VT(scb, 9, D2D1_COLOR_F * (WINAPI *)(void *, D2D1_COLOR_F *))(scb, &col);
-                    bpr.opacity = VT(scb, 6, float(WINAPI *)(void *))(scb); /* GetOpacity */
-                    /* CreateSolidColorBrush */
-                    VT(dc, 8, HRESULT(WINAPI *)(void *, const D2D1_COLOR_F *, const D2D1_BRUSH_PROPERTIES *, void **))(
-                            dc, &col, &bpr, &own);
-                    ((IUnknown *)scb)->lpVtbl->Release((IUnknown *)scb);
+                if (brush && SUCCEEDED(wxr_QueryInterface(brush, &iid_scb, &scb)) && scb) {
+                    d2d_scb_GetColor(scb, &col);
+                    bpr.opacity = d2d_brush_GetOpacity(scb);
+                    d2d_rt_CreateSolidColorBrush(dc, &col, &bpr, &own);
+                    wxr_Release(scb);
                 }
                 DCB_(FillOpacityMask, dc, bmp, own ? (ID2D1Brush *)own : brush, D2D1_OPACITY_MASK_CONTENT_TEXT_NATURAL,
                      &dst, NULL);
                 if (own) {
-                    ((IUnknown *)own)->lpVtbl->Release((IUnknown *)own);
+                    wxr_Release(own);
                 }
             }
             DCB_SetAntialiasMode(dc, aa);
             DCB_SetTransform(dc, &m);
-            ((IUnknown *)bmp)->lpVtbl->Release((IUnknown *)bmp);
+            wxr_Release(bmp);
         }
     }
     HeapFree(GetProcessHeap(), 0, buf);
@@ -252,7 +286,7 @@ static const TextHook_ g_th[2] = {
 static void text_hook_slot(void *obj, int slot, int i, BYTE *base, DWORD size, const char *what)
 {
     static void *const hooks[2] = {(void *)hk_rt_drawglyphrun, (void *)hk_dc_drawglyphrun};
-    BYTE *f = (BYTE *)(*(void ***)obj)[slot];
+    BYTE *f = (BYTE *)WXR_VTBL(obj)[slot];
     int hop;
     DWORD old;
     for (hop = 0; hop < 4 && f; hop++) {
@@ -316,16 +350,15 @@ static void text_hook_rt_classes(HMODULE hm, BYTE *base, DWORD size)
         comp_log("text hooks: no factory from this d2d1 for the render-target classes\n");
         return;
     }
-    /* CreateDCRenderTarget */
-    if (SUCCEEDED(VT(fac, 16, HRESULT(WINAPI *)(void *, const void *, void **))(fac, &rtp, &rt)) && rt) {
+    if (SUCCEEDED(d2d_fac_CreateDCRenderTarget(fac, &rtp, &rt)) && rt) {
         text_hook_slot(rt, 29, 0, base, size, "DC render target");
-        if (SUCCEEDED(((IUnknown *)rt)->lpVtbl->QueryInterface((IUnknown *)rt, &iid_dc, &dc)) && dc) {
+        if (SUCCEEDED(wxr_QueryInterface(rt, &iid_dc, &dc)) && dc) {
             text_hook_slot(dc, 29, 0, base, size, "DC render target, context");
             text_hook_slot(dc, 82, 1, base, size, "DC render target, context");
-            ((IUnknown *)dc)->lpVtbl->Release((IUnknown *)dc);
+            wxr_Release(dc);
             dc = NULL;
         }
-        ((IUnknown *)rt)->lpVtbl->Release((IUnknown *)rt);
+        wxr_Release(rt);
         rt = NULL;
     }
     w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 8, 8, NULL, NULL, NULL,
@@ -336,21 +369,18 @@ static void text_hook_rt_classes(HMODULE hm, BYTE *base, DWORD size)
             UINT cx, cy;
             int opt;
         } hp = {w, 8, 8, 0};
-        /* CreateHwndRenderTarget */
-        if (SUCCEEDED(
-                    VT(fac, 14, HRESULT(WINAPI *)(void *, const void *, const void *, void **))(fac, &rtp, &hp, &rt)) &&
-            rt) {
+        if (SUCCEEDED(d2d_fac_CreateHwndRenderTarget(fac, &rtp, &hp, &rt)) && rt) {
             text_hook_slot(rt, 29, 0, base, size, "HWND render target");
-            if (SUCCEEDED(((IUnknown *)rt)->lpVtbl->QueryInterface((IUnknown *)rt, &iid_dc, &dc)) && dc) {
+            if (SUCCEEDED(wxr_QueryInterface(rt, &iid_dc, &dc)) && dc) {
                 text_hook_slot(dc, 29, 0, base, size, "HWND render target, context");
                 text_hook_slot(dc, 82, 1, base, size, "HWND render target, context");
-                ((IUnknown *)dc)->lpVtbl->Release((IUnknown *)dc);
+                wxr_Release(dc);
             }
-            ((IUnknown *)rt)->lpVtbl->Release((IUnknown *)rt);
+            wxr_Release(rt);
         }
         DestroyWindow(w);
     }
-    ((IUnknown *)fac)->lpVtbl->Release((IUnknown *)fac);
+    wxr_Release(fac);
 }
 /* called with a device context of the d2d1 that XAML uses (a surface's s->dc): finds that module and hooks it once */
 void dc_text_hooks_install(void *dc)
@@ -363,7 +393,7 @@ void dc_text_hooks_install(void *dc)
         return;
     }
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            (LPCWSTR) * *(void ***)dc, &hm) ||
+                            (LPCWSTR)WXR_VTBL(dc)[0], &hm) ||
         !hm) {
         return;
     }

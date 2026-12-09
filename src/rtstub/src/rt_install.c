@@ -142,7 +142,7 @@ static void fire(QItem *q, int completed)
     unlock();
     /* TypedEventHandler<TSender, TArgs>::Invoke(sender, args) = slot 3 */
     for (i = 0; i < ni; i++) {
-        ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *))(*(void ***)ih[i])[3])(ih[i], q->obj, NULL);
+        winrt_handler_Invoke(ih[i], q->obj, NULL);
         ih[i]->lpVtbl->Release(ih[i]);
     }
     if (nm && cls >= 0 && (args = rt_new_object(cls, NULL))) {
@@ -154,7 +154,7 @@ static void fire(QItem *q, int completed)
     }
     for (i = 0; i < nm; i++) {
         if (args) {
-            ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *))(*(void ***)mh[i])[3])(mh[i], ms[i], args);
+            winrt_handler_Invoke(mh[i], ms[i], args);
         }
         mh[i]->lpVtbl->Release(mh[i]);
     }

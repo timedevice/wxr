@@ -35,7 +35,6 @@ static const GUID IID_IAgileObject_l = {0x94EA2B94, 0xE9CC, 0x49E0, {0xC0, 0xFF,
 static const GUID IID_IAsyncInfo_l = {0x00000036, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
 static const GUID *const g_lib_folderid[4] = {&FOLDERID_MusicLibrary, &FOLDERID_PicturesLibrary,
                                               &FOLDERID_VideosLibrary, &FOLDERID_DocumentsLibrary};
-#define VT(o, k, T) ((T)(*(void ***)(o))[k])
 static int is_base_iid(REFIID iid)
 {
     return IsEqualGUID(iid, &IID_IUnknown_l) || IsEqualGUID(iid, &IID_IInspectable_l) ||
@@ -126,7 +125,7 @@ static HRESULT STDMETHODCALLTYPE lop_put_completed(void *t, void *h)
 {
     rt_log("op %p put_Completed(%p) -> invoking", t, h);
     if (h) {
-        VT(h, 3, HRESULT(STDMETHODCALLTYPE *)(void *, void *, int))(h, t, 1);
+        winrt_completed_Invoke(h, t, 1);
     }
     return S_OK;
 }
@@ -346,7 +345,7 @@ static void fv_fire(FVec *v, int change, UINT32 index)
     }
     LeaveCriticalSection(&v->cs);
     for (k = 0; k < n; k++) {
-        VT(h[k], 3, HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *))(h[k], &v->vt_obs, a);
+        winrt_handler_Invoke(h[k], &v->vt_obs, a);
         h[k]->lpVtbl->Release(h[k]);
     }
     la_rl(a);
@@ -592,8 +591,8 @@ static HRESULT STDMETHODCALLTYPE fi_first(void *t, void **o)
     if (!it) {
         return E_OUTOFMEMORY;
     }
-    hr = VT(it, 6, HRESULT(STDMETHODCALLTYPE *)(void *, void **))(it, o);
-    ((IUnknown *)it)->lpVtbl->Release((IUnknown *)it);
+    hr = winrt_iterable_First(it, o);
+    wxr_Release(it);
     return hr;
 }
 static const void *const vt_fi[] = {fi_qi, fi_ar, fi_rl, l_iids, l_name, l_trust, fi_first};
@@ -738,7 +737,7 @@ static void lib_fire_definition(int id, void *sender)
     }
     LeaveCriticalSection(&g_lib_cs);
     for (k = 0; k < n; k++) {
-        VT(h[k], 3, HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *))(h[k], sender, NULL);
+        winrt_handler_Invoke(h[k], sender, NULL);
         h[k]->lpVtbl->Release(h[k]);
     }
 }
@@ -759,8 +758,8 @@ HRESULT STDMETHODCALLTYPE S_IStorageLibraryStatics_GetLibraryAsync(void *This, v
     if (!obj) {
         return E_OUTOFMEMORY;
     }
-    ((IUnknown *)obj)->lpVtbl->QueryInterface((IUnknown *)obj, &IID_IStorageLibrary_l, &lib);
-    ((IUnknown *)obj)->lpVtbl->Release((IUnknown *)obj);
+    wxr_QueryInterface(obj, &IID_IStorageLibrary_l, &lib);
+    wxr_Release(obj);
     if (!lib) {
         return E_NOINTERFACE;
     }
@@ -775,7 +774,7 @@ HRESULT STDMETHODCALLTYPE S_IStorageLibraryStatics_GetLibraryAsync(void *This, v
     rt_log("StorageLibrary.GetLibraryAsync(%d) -> %p (Win7 shell library)", id, lib);
     *(void **)a1 =
             lop_new("Windows.Foundation.IAsyncOperation`1<Windows.Storage.StorageLibrary>", (IUnknown *)lib, 0, 0);
-    ((IUnknown *)lib)->lpVtbl->Release((IUnknown *)lib);
+    wxr_Release(lib);
     return *(void **)a1 ? S_OK : E_OUTOFMEMORY;
 }
 HRESULT STDMETHODCALLTYPE S_IStorageLibraryStatics2_GetLibraryForUserAsync(void *This, void *a0, void *a1, void *a2)
@@ -930,11 +929,9 @@ HRESULT STDMETHODCALLTYPE S_IStorageLibrary_RequestRemoveFolderAsync(void *This,
         }
         grb = m ? (PGRB)GetProcAddress(m, "WindowsGetStringRawBuffer") : NULL;
     }
-    if (a0 &&
-        SUCCEEDED(((IUnknown *)a0)->lpVtbl->QueryInterface((IUnknown *)a0, &IID_IStorageItem_l, (void **)&item)) &&
-        item) {
+    if (a0 && SUCCEEDED(wxr_QueryInterface(a0, &IID_IStorageItem_l, (void **)&item)) && item) {
         /* IStorageItem.get_Path */
-        if (SUCCEEDED(VT(item, 12, HRESULT(STDMETHODCALLTYPE *)(void *, void **))(item, &hs)) && hs && grb) {
+        if (SUCCEEDED(winrt_storageitem_get_Path(item, &hs)) && hs && grb) {
             UINT32 n = 0;
             const WCHAR *p = grb(hs, &n);
             IShellLibrary *l = shell_lib(id, STGM_READWRITE);

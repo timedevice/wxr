@@ -103,6 +103,11 @@ static HRESULT WINAPI sf_trust(void *t, int *lvl)
 __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID *iid, void **out);
 static HRESULT done_op(HRESULT hr, IUnknown *result, void **out);
 static HRESULT sf_create(const WCHAR *path, REFIID riid, void **out);
+/* IShellItem (shobjidl.h): 5 GetDisplayName */
+WXR_INLINE HRESULT shellitem_GetDisplayName(void *item, DWORD sigdn, WCHAR **name)
+{
+    return WXR_SLOT(item, 5, HRESULT(STDMETHODCALLTYPE *)(void *, DWORD, WCHAR **))(item, sigdn, name);
+}
 static HRESULT sf_real_file_op(const WCHAR *path, void **op)
 {
     /* IStorageFileStatics */
@@ -117,8 +122,8 @@ static HRESULT sf_real_file_op(const WCHAR *path, void **op)
     p_create(path, (UINT32)wcslen(path), &hp);
     hr = RoGetActivationFactory(hc, &iid_sfs, &st);
     if (SUCCEEDED(hr) && st) {
-        hr = ((HRESULT(WINAPI *)(void *, void *, void **))(*(void ***)st)[6])(st, hp, op);
-        ((IUnknown *)st)->lpVtbl->Release((IUnknown *)st);
+        hr = winrt_storagefile_GetFileFromPathAsync(st, hp, op);
+        wxr_Release(st);
     }
     {
         typedef HRESULT(WINAPI * PDEL)(void *);
@@ -298,7 +303,7 @@ static HRESULT WINAPI do_put_completed(DoneOp *d, IUnknown *h)
     }
     h->lpVtbl->AddRef(h);
     /* Completed / Error */
-    return ((HRESULT(WINAPI *)(void *, void *, int))(*(void ***)h)[3])(h, &d->vt_op, SUCCEEDED(d->hr) ? 1 : 3);
+    return winrt_completed_Invoke(h, &d->vt_op, SUCCEEDED(d->hr) ? 1 : 3);
 }
 static HRESULT WINAPI do_get_completed(DoneOp *d, IUnknown **h)
 {
@@ -587,7 +592,7 @@ static HRESULT STDMETHODCALLTYPE w7item_bth(void *si, void *bc, REFGUID bhid, RE
     HRESULT hr;
     DWORD mode = STGM_READ;
     if (!IsEqualGUID(bhid, &BHID_RandomAccessStream_)) {
-        PBTH real = g_w10_itemvt && *(void ***)si == g_w10_itemvt ? g_w10_bth : g_w7_bth;
+        PBTH real = g_w10_itemvt && WXR_VTBL(si) == g_w10_itemvt ? g_w10_bth : g_w7_bth;
         HRESULT h = real(si, bc, bhid, riid, ppv);
         static const GUID bhsf = {0x3981E224, 0xF559, 0x11D3, {0x8E, 0x3A, 0x00, 0xC0, 0x4F, 0x68, 0x37, 0xD5}};
         /* diagnostic: which folder object lacks the interface (BHID_SFObject + IShellFolder3 for folder queries) */
@@ -601,7 +606,7 @@ static HRESULT STDMETHODCALLTYPE w7item_bth(void *si, void *bc, REFGUID bhid, RE
                 HMODULE m = NULL;
                 ULONG_PTR off = 0;
                 if (SUCCEEDED(real(si, bc, bhid, &isf, (void **)&o)) && o) {
-                    void **vt = *(void ***)o;
+                    void **vt = WXR_VTBL(o);
                     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                            (LPCWSTR)vt[0], &m)) {
@@ -631,8 +636,7 @@ static HRESULT STDMETHODCALLTYPE w7item_bth(void *si, void *bc, REFGUID bhid, RE
         }
     }
     /* IShellItem::GetDisplayName */
-    hr = ((HRESULT(STDMETHODCALLTYPE *)(void *, DWORD, WCHAR **))(*(void ***)si)[5])(
-            si, 0x80058000u /* SIGDN_FILESYSPATH */, &path);
+    hr = shellitem_GetDisplayName(si, 0x80058000u /* SIGDN_FILESYSPATH */, &path);
     if (FAILED(hr)) {
         return hr;
     }
@@ -649,7 +653,7 @@ static HRESULT STDMETHODCALLTYPE w7item_bth(void *si, void *bc, REFGUID bhid, RE
         st->lpVtbl->Release(st);
     }
     slog("[storage] %s shell item %ls: BHID_RandomAccessStream (mode 0x%lx) -> 0x%08lX",
-         g_w10_itemvt && *(void ***)si == g_w10_itemvt ? "Win10" : "Win7", path, mode, (unsigned long)hr);
+         g_w10_itemvt && WXR_VTBL(si) == g_w10_itemvt ? "Win10" : "Win7", path, mode, (unsigned long)hr);
     CoTaskMemFree(path);
     return hr;
 }
@@ -662,7 +666,7 @@ static void w7item_patch(void *item)
     if (!item || done) {
         return;
     }
-    vt = *(void ***)item;
+    vt = WXR_VTBL(item);
     /* only Win7 shell32's items */
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             (LPCWSTR)vt[3], &owner) ||
@@ -712,8 +716,7 @@ __declspec(dllexport) HRESULT WINAPI CreateStorageItemFromShellItem_FullTrustCal
         return E_INVALIDARG;
     }
     w7item_patch(item);
-    hr = ((HRESULT(WINAPI *)(void *, DWORD, WCHAR **))(*(void ***)item)[5])(item, 0x80058000u /* SIGDN_FILESYSPATH */,
-                                                                            &path);
+    hr = shellitem_GetDisplayName(item, 0x80058000u /* SIGDN_FILESYSPATH */, &path);
     /* IShellItem::GetDisplayName */
     if (FAILED(hr)) {
         return hr;

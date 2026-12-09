@@ -267,8 +267,7 @@ CObj *comp_obj_of_any(void *iface, const char *what)
                 HSTRING n = NULL;
                 UINT32 len = 0;
                 const WCHAR *s = L"?";
-                if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING *))(*(void ***)iface)[4])(iface, &n)) &&
-                    n) {
+                if (SUCCEEDED(wxr_GetRuntimeClassName(iface, &n)) && n) {
                     s = WindowsGetStringRawBuffer(n, &len);
                 }
                 comp_log("%s: foreign %p (%ls) vt=%p: asking for its real surface\n", what, iface, s, (void *)vt);
@@ -277,11 +276,9 @@ CObj *comp_obj_of_any(void *iface, const char *what)
                 }
             }
         }
-        if (SUCCEEDED(
-                    ((IUnknown *)iface)->lpVtbl->QueryInterface((IUnknown *)iface, &IID_FacadePartner, (void **)&fp)) &&
-            fp) {
+        if (SUCCEEDED(wxr_QueryInterface(iface, &IID_FacadePartner, (void **)&fp)) && fp) {
             void *real = NULL;
-            HRESULT hr2 = ((HRESULT(STDMETHODCALLTYPE *)(void *, void **))(*(void ***)fp)[6])(fp, &real);
+            HRESULT hr2 = xaml_facade_GetRealSurface(fp, &real);
             fp->lpVtbl->Release(fp);
             if (SUCCEEDED(hr2) && real) {
                 const BYTE *rv = *(const BYTE **)real;
@@ -291,7 +288,7 @@ CObj *comp_obj_of_any(void *iface, const char *what)
                     comp_log("%s: XAML surface %p -> real surface %p (%s)\n", what, iface, real,
                              ro ? "ours" : "foreign, treated as empty");
                 }
-                ((IUnknown *)real)->lpVtbl->Release((IUnknown *)real);
+                wxr_Release(real);
                 return ro;
             }
             {
@@ -310,7 +307,7 @@ CObj *comp_obj_of_any(void *iface, const char *what)
         UINT32 len = 0;
         const WCHAR *s = L"?";
         if (InterlockedIncrement(&nlog) <= 10) {
-            if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, HSTRING *))(*(void ***)iface)[4])(iface, &n)) && n) {
+            if (SUCCEEDED(wxr_GetRuntimeClassName(iface, &n)) && n) {
                 s = WindowsGetStringRawBuffer(n, &len);
             }
             comp_log("%s: foreign object %p (%ls) is not drawable yet; treated as empty\n", what, iface, s);

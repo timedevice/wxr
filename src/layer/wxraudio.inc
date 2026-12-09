@@ -61,6 +61,19 @@ __declspec(dllexport) HRESULT WINAPI mmdDevGetMMDeviceIdFromInterfaceId(LPCWSTR 
     slog("[audio] mmdDevGetMMDeviceIdFromInterfaceId(%ls) -> %ls", iface, id);
     return S_OK;
 }
+/* IMMDeviceEnumerator (mmdeviceapi.h): 4 GetDefaultAudioEndpoint, 5 GetDevice; IMMDevice: 5 GetId */
+WXR_INLINE HRESULT mmdev_enum_GetDefaultAudioEndpoint(void *e, int flow, int role, void **dev)
+{
+    return WXR_SLOT(e, 4, HRESULT(STDMETHODCALLTYPE *)(void *, int, int, void **))(e, flow, role, dev);
+}
+WXR_INLINE HRESULT mmdev_enum_GetDevice(void *e, LPCWSTR id, void **dev)
+{
+    return WXR_SLOT(e, 5, HRESULT(STDMETHODCALLTYPE *)(void *, LPCWSTR, void **))(e, id, dev);
+}
+WXR_INLINE HRESULT mmdev_GetId(void *dev, LPWSTR *id)
+{
+    return WXR_SLOT(dev, 5, HRESULT(STDMETHODCALLTYPE *)(void *, LPWSTR *))(dev, id);
+}
 __declspec(dllexport) HRESULT WINAPI mmdDevGetMMDeviceFromInterfaceId(LPCWSTR iface, void **dev)
 {
     WCHAR id[512];
@@ -78,8 +91,8 @@ __declspec(dllexport) HRESULT WINAPI mmdDevGetMMDeviceFromInterfaceId(LPCWSTR if
         return E_FAIL;
     }
     /* IMMDeviceEnumerator::GetDevice */
-    hr = ((HRESULT(STDMETHODCALLTYPE *)(void *, LPCWSTR, void **))(*(void ***)e)[5])(e, id, dev);
-    ((IUnknown *)e)->lpVtbl->Release((IUnknown *)e);
+    hr = mmdev_enum_GetDevice(e, id, dev);
+    wxr_Release(e);
     slog("[audio] mmdDevGetMMDeviceFromInterfaceId(%ls) -> 0x%08lX", iface, (unsigned long)hr);
     return hr;
 }
@@ -99,12 +112,12 @@ __declspec(dllexport) HRESULT WINAPI GetDefaultEndpointForCategory(int cat, int 
         return E_FAIL;
     }
     /* GetDefaultAudioEndpoint */
-    hr = ((HRESULT(STDMETHODCALLTYPE *)(void *, int, int, void **))(*(void ***)e)[4])(e, flow, cat == 3 ? 2 : 1, &d);
-    ((IUnknown *)e)->lpVtbl->Release((IUnknown *)e);
+    hr = mmdev_enum_GetDefaultAudioEndpoint(e, flow, cat == 3 ? 2 : 1, &d);
+    wxr_Release(e);
     /* IMMDevice::GetId */
     if (SUCCEEDED(hr)) {
-        hr = ((HRESULT(STDMETHODCALLTYPE *)(void *, LPWSTR *))(*(void ***)d)[5])(d, &id);
-        ((IUnknown *)d)->lpVtbl->Release((IUnknown *)d);
+        hr = mmdev_GetId(d, &id);
+        wxr_Release(d);
     }
     if (FAILED(hr)) {
         slog("[audio] GetDefaultEndpointForCategory(%d, %d) -> 0x%08lX", cat, flow, (unsigned long)hr);
@@ -169,7 +182,22 @@ typedef struct AC3 {
     LONG ref;
     IUnknown *in;
 } AC3;
-#define AC_IN(a, slot, T) ((T)(*(void ***)((AC3 *)(a))->in)[slot])
+/* IAudioClient (audioclient.h) on the wrapped client: 3 Initialize, 8 GetMixFormat, 9 GetDevicePeriod */
+WXR_INLINE HRESULT audioclient_Initialize(void *ac, int mode, DWORD flags, LONGLONG buffer, LONGLONG period,
+                                          const void *format, const GUID *session)
+{
+    return WXR_SLOT(ac, 3,
+                    HRESULT(STDMETHODCALLTYPE *)(void *, int, DWORD, LONGLONG, LONGLONG, const void *, const GUID *))(
+            ac, mode, flags, buffer, period, format, session);
+}
+WXR_INLINE HRESULT audioclient_GetMixFormat(void *ac, void *format)
+{
+    return WXR_SLOT(ac, 8, HRESULT(STDMETHODCALLTYPE *)(void *, void *))(ac, format);
+}
+WXR_INLINE HRESULT audioclient_GetDevicePeriod(void *ac, LONGLONG *def, LONGLONG *min)
+{
+    return WXR_SLOT(ac, 9, HRESULT(STDMETHODCALLTYPE *)(void *, LONGLONG *, LONGLONG *))(ac, def, min);
+}
 static HRESULT STDMETHODCALLTYPE ac_qi(AC3 *a, REFIID iid, void **o)
 {
     static const GUID iu = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
@@ -212,8 +240,7 @@ static HRESULT STDMETHODCALLTYPE ac_init(AC3 *a, int mode, DWORD flags, LONGLONG
     if (mode == 0) {
         f7 |= 0x00100000u;
     }
-    hr = AC_IN(a, 3, HRESULT(STDMETHODCALLTYPE *)(void *, int, DWORD, LONGLONG, LONGLONG, const void *, const GUID *))(
-            a->in, mode, f7, buf, per, fmt, sess);
+    hr = audioclient_Initialize(a->in, mode, f7, buf, per, fmt, sess);
     slog("[audio] IAudioClient::Initialize(mode %d, flags 0x%lx -> 0x%lx, buffer %lld, tag 0x%x ch %u rate %lu bits "
          "%u) -> 0x%08lX",
          mode, flags, f7, buf, fmt ? *(const WORD *)fmt : 0, fmt ? *(const WORD *)((const BYTE *)fmt + 2) : 0,
@@ -221,23 +248,23 @@ static HRESULT STDMETHODCALLTYPE ac_init(AC3 *a, int mode, DWORD flags, LONGLONG
          (unsigned long)hr);
     return hr;
 }
-#define AC_FWD(n, slot)                                                                                                \
-    static HRESULT STDMETHODCALLTYPE ac_##n(AC3 *a, void *p1, void *p2, void *p3, void *p4)                            \
-    {                                                                                                                  \
-        HRESULT hr = AC_IN(a, slot, HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *, void *, void *))(a->in, p1,   \
-                                                                                                          p2, p3, p4); \
-        if (FAILED(hr) || (slot == 7 && hr == S_FALSE)) {                                                              \
-            static LONG k;                                                                                             \
-            if (InterlockedIncrement(&k) <= 10) {                                                                      \
-                slog("[audio] IAudioClient slot %d -> 0x%08lX", slot, (unsigned long)hr);                              \
-                if (slot == 7 && p2) {                                                                                 \
-                    const BYTE *w = (const BYTE *)p2;                                                                  \
-                    slog("[audio]   IsFormatSupported(mode %d, tag 0x%x ch %u rate %lu bits %u)", (int)(INT_PTR)p1,    \
-                         *(const WORD *)w, *(const WORD *)(w + 2), *(const DWORD *)(w + 4), *(const WORD *)(w + 14));  \
-                }                                                                                                      \
-            }                                                                                                          \
-        }                                                                                                              \
-        return hr;                                                                                                     \
+#define AC_FWD(n, slot)                                                                                               \
+    static HRESULT STDMETHODCALLTYPE ac_##n(AC3 *a, void *p1, void *p2, void *p3, void *p4)                           \
+    {                                                                                                                 \
+        HRESULT hr = WXR_SLOT(a->in, slot, HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *, void *, void *))(     \
+                a->in, p1, p2, p3, p4);                                                                               \
+        if (FAILED(hr) || (slot == 7 && hr == S_FALSE)) {                                                             \
+            static LONG k;                                                                                            \
+            if (InterlockedIncrement(&k) <= 10) {                                                                     \
+                slog("[audio] IAudioClient slot %d -> 0x%08lX", slot, (unsigned long)hr);                             \
+                if (slot == 7 && p2) {                                                                                \
+                    const BYTE *w = (const BYTE *)p2;                                                                 \
+                    slog("[audio]   IsFormatSupported(mode %d, tag 0x%x ch %u rate %lu bits %u)", (int)(INT_PTR)p1,   \
+                         *(const WORD *)w, *(const WORD *)(w + 2), *(const DWORD *)(w + 4), *(const WORD *)(w + 14)); \
+                }                                                                                                     \
+            }                                                                                                         \
+        }                                                                                                             \
+        return hr;                                                                                                    \
     }
 AC_FWD(4, 4)
 AC_FWD(5, 5)
@@ -280,17 +307,17 @@ AC_FWD(8, 8)
 AC_FWD(9, 9)
 AC_FWD(13, 13)
 AC_FWD(14, 14)
-#define AC_LOG(n, slot, nm)                                                                                            \
-    static HRESULT STDMETHODCALLTYPE ac_##n(AC3 *a, void *p1, void *p2, void *p3, void *p4)                            \
-    {                                                                                                                  \
-        HRESULT hr = AC_IN(a, slot, HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *, void *, void *))(a->in, p1,   \
-                                                                                                          p2, p3, p4); \
-        {                                                                                                              \
-            static LONG k;                                                                                             \
-            if (InterlockedIncrement(&k) <= 8)                                                                         \
-                slog("[audio] IAudioClient::%s -> 0x%08lX", nm, (unsigned long)hr);                                    \
-        }                                                                                                              \
-        return hr;                                                                                                     \
+#define AC_LOG(n, slot, nm)                                                                                       \
+    static HRESULT STDMETHODCALLTYPE ac_##n(AC3 *a, void *p1, void *p2, void *p3, void *p4)                       \
+    {                                                                                                             \
+        HRESULT hr = WXR_SLOT(a->in, slot, HRESULT(STDMETHODCALLTYPE *)(void *, void *, void *, void *, void *))( \
+                a->in, p1, p2, p3, p4);                                                                           \
+        {                                                                                                         \
+            static LONG k;                                                                                        \
+            if (InterlockedIncrement(&k) <= 8)                                                                    \
+                slog("[audio] IAudioClient::%s -> 0x%08lX", nm, (unsigned long)hr);                               \
+        }                                                                                                         \
+        return hr;                                                                                                \
     }
 AC_LOG(10, 10, "Start")
 AC_LOG(11b, 11, "Stop")
@@ -318,7 +345,7 @@ static HRESULT STDMETHODCALLTYPE ac_props(AC3 *a, const void *p)
 static HRESULT STDMETHODCALLTYPE ac_limits(AC3 *a, const void *fmt, BOOL ev, LONGLONG *mn, LONGLONG *mx)
 {
     LONGLONG def = 0, min = 0;
-    HRESULT hr = AC_IN(a, 9, HRESULT(STDMETHODCALLTYPE *)(void *, LONGLONG *, LONGLONG *))(a->in, &def, &min);
+    HRESULT hr = audioclient_GetDevicePeriod(a->in, &def, &min);
     (void)fmt;
     (void)ev;
     if (SUCCEEDED(hr)) {
@@ -339,7 +366,7 @@ static UINT32 ac_frames(AC3 *a, const void *fmt, LONGLONG hns)
     BYTE *mix = NULL;
     if (fmt) {
         rate = *(const DWORD *)((const BYTE *)fmt + 4);
-    } else if (SUCCEEDED(AC_IN(a, 8, HRESULT(STDMETHODCALLTYPE *)(void *, BYTE **))(a->in, &mix)) && mix) {
+    } else if (SUCCEEDED(audioclient_GetMixFormat(a->in, &mix)) && mix) {
         rate = *(DWORD *)(mix + 4);
         CoTaskMemFree(mix);
     }
@@ -349,7 +376,7 @@ static HRESULT STDMETHODCALLTYPE ac_engper(AC3 *a, const void *fmt, UINT32 *def,
 {
     LONGLONG d = 0, m = 0;
     UINT32 f;
-    HRESULT hr = AC_IN(a, 9, HRESULT(STDMETHODCALLTYPE *)(void *, LONGLONG *, LONGLONG *))(a->in, &d, &m);
+    HRESULT hr = audioclient_GetDevicePeriod(a->in, &d, &m);
     slog("[audio] IAudioClient3::GetSharedModeEnginePeriod -> 0x%08lX", (unsigned long)hr);
     if (FAILED(hr)) {
         return hr;
@@ -374,12 +401,12 @@ static HRESULT STDMETHODCALLTYPE ac_curper(AC3 *a, void **fmt, UINT32 *per)
 {
     LONGLONG d = 0, m = 0;
     /* GetMixFormat */
-    HRESULT hr = AC_IN(a, 8, HRESULT(STDMETHODCALLTYPE *)(void *, void **))(a->in, fmt);
+    HRESULT hr = audioclient_GetMixFormat(a->in, fmt);
     slog("[audio] IAudioClient3::GetCurrentSharedModeEnginePeriod -> 0x%08lX", (unsigned long)hr);
     if (FAILED(hr)) {
         return hr;
     }
-    AC_IN(a, 9, HRESULT(STDMETHODCALLTYPE *)(void *, LONGLONG *, LONGLONG *))(a->in, &d, &m);
+    audioclient_GetDevicePeriod(a->in, &d, &m);
     if (per) {
         *per = ac_frames(a, fmt ? *fmt : NULL, d);
     }
@@ -613,17 +640,17 @@ static void mmdev_patch(void)
         return;
     }
     /* default render endpoint */
-    if (SUCCEEDED(((HRESULT(STDMETHODCALLTYPE *)(void *, int, int, void **))(*(void ***)e)[4])(e, 0, 1, &d)) && d) {
-        vt = *(void ***)d;
+    if (SUCCEEDED(mmdev_enum_GetDefaultAudioEndpoint(e, 0, 1, &d)) && d) {
+        vt = WXR_VTBL(d);
         if (VirtualProtect(&vt[3], sizeof(void *), PAGE_READWRITE, &old)) {
             g_mm_activate = (PMMACT)vt[3];
             vt[3] = (void *)mmdev_activate;
             VirtualProtect(&vt[3], sizeof(void *), old, &old);
             slog("[audio] Win7 endpoint device vtable patched: IAudioClient2/3 wrapped");
         }
-        ((IUnknown *)d)->lpVtbl->Release((IUnknown *)d);
+        wxr_Release(d);
     }
-    ((IUnknown *)e)->lpVtbl->Release((IUnknown *)e);
+    wxr_Release(e);
 }
 /* AvCreateTaskIndex (avrt, Win8+; rtworkq's MMCSS work queues: (task name, 0, &index) -> handle checked for NULL only). The stub left
    Win10 rtworkq's "Audio" queue unusable: the audio renderer started and never rendered a buffer. A token handle and index 0;

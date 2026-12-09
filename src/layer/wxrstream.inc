@@ -18,7 +18,6 @@ static const GUID RS_IID_IRandomAccessStreamWithContentType = {
         0xCC254827, 0x4B3D, 0x438F, {0x92, 0x32, 0x10, 0xC7, 0x6B, 0xC7, 0xE0, 0x38}};
 static const GUID RS_IID_IContentTypeProvider = {
         0x97D098A5, 0x3B99, 0x4DE9, {0x88, 0xA5, 0xE1, 0x1D, 0x2F, 0x50, 0xC7, 0x95}};
-#define RS_VT(o, k, T) ((T)(*(void ***)(o))[k])
 #ifndef RO_E_CLOSED
 #define RO_E_CLOSED ((HRESULT)0x80000013L)
 #endif
@@ -98,7 +97,7 @@ static ULONG WINAPI rsop_rl(void *t)
     LONG r = InterlockedDecrement(&p->ref);
     if (!r) {
         if (p->res_ptr) {
-            ((IUnknown *)p->res_ptr)->lpVtbl->Release((IUnknown *)p->res_ptr);
+            wxr_Release(p->res_ptr);
         }
         free(p);
     }
@@ -117,7 +116,7 @@ static HRESULT WINAPI rsop_put_completed(void *t, void *h)
 {
     RsOp *p = (RsOp *)t;
     if (h) {
-        RS_VT(h, 3, HRESULT(WINAPI *)(void *, void *, int))(h, p, SUCCEEDED(p->hr) ? 1 : 3);
+        winrt_completed_Invoke(h, p, SUCCEEDED(p->hr) ? 1 : 3);
     }
     return S_OK;
 }
@@ -147,7 +146,7 @@ static HRESULT WINAPI rsop_results(void *t, void *out)
     if (p->kind == 0) {
         *(void **)out = p->res_ptr;
         if (p->res_ptr) {
-            ((IUnknown *)p->res_ptr)->lpVtbl->AddRef((IUnknown *)p->res_ptr);
+            wxr_AddRef(p->res_ptr);
         }
     } else if (p->kind == 1) {
         *(UINT32 *)out = p->res_u32;
@@ -211,7 +210,7 @@ static HRESULT rsop_make(int progress, int kind, HRESULT hr, void *res_ptr, UINT
     RsOp *p = (RsOp *)calloc(1, sizeof *p);
     if (!p) {
         if (res_ptr) {
-            ((IUnknown *)res_ptr)->lpVtbl->Release((IUnknown *)res_ptr);
+            wxr_Release(res_ptr);
         }
         return E_OUTOFMEMORY;
     }
@@ -407,6 +406,24 @@ static HRESULT WINAPI rsa_true(void *t, boolean *v)
     return S_OK;
 }
 /* IInputStream::ReadAsync(buffer, count, options, op): reads straight into the caller's buffer, which is the operation's result */
+/* IBuffer (windows.storage.streams.h): 6 get_Capacity, 7 get_Length, 8 put_Length; IBufferByteAccess (robuffer.h):
+   3 Buffer, the pointer to its bytes */
+WXR_INLINE HRESULT buffer_get_Capacity(void *buf, UINT32 *capacity)
+{
+    return WXR_SLOT(buf, 6, HRESULT(WINAPI *)(void *, UINT32 *))(buf, capacity);
+}
+WXR_INLINE HRESULT buffer_get_Length(void *buf, UINT32 *length)
+{
+    return WXR_SLOT(buf, 7, HRESULT(WINAPI *)(void *, UINT32 *))(buf, length);
+}
+WXR_INLINE HRESULT buffer_put_Length(void *buf, UINT32 length)
+{
+    return WXR_SLOT(buf, 8, HRESULT(WINAPI *)(void *, UINT32))(buf, length);
+}
+WXR_INLINE HRESULT buffer_access_Buffer(void *acc, BYTE **data)
+{
+    return WXR_SLOT(acc, 3, HRESULT(WINAPI *)(void *, BYTE **))(acc, data);
+}
 static HRESULT WINAPI rsn_read(void *t, void *buf, UINT32 count, int opts, void **op)
 {
     RsStream *r = RS_FROM(t, vt_in);
@@ -423,16 +440,16 @@ static HRESULT WINAPI rsn_read(void *t, void *buf, UINT32 count, int opts, void 
     if (!r->s) {
         return RO_E_CLOSED;
     }
-    RS_VT(buf, 6, HRESULT(WINAPI *)(void *, UINT32 *))(buf, &cap); /* IBuffer::get_Capacity */
+    buffer_get_Capacity(buf, &cap);
     if (count > cap) {
         count = cap;
     }
-    if (FAILED(hr = ((IUnknown *)buf)->lpVtbl->QueryInterface((IUnknown *)buf, &RS_IID_IBufferByteAccess, &acc))) {
+    if (FAILED(hr = wxr_QueryInterface(buf, &RS_IID_IBufferByteAccess, &acc))) {
         slog("[stream] ReadAsync: buffer has no IBufferByteAccess 0x%08lX", (unsigned long)hr);
         return hr;
     }
-    hr = RS_VT(acc, 3, HRESULT(WINAPI *)(void *, BYTE **))(acc, &data);
-    ((IUnknown *)acc)->lpVtbl->Release((IUnknown *)acc);
+    hr = buffer_access_Buffer(acc, &data);
+    wxr_Release(acc);
     if (SUCCEEDED(hr) && count) {
         AcquireSRWLockExclusive(&g_rs_lock);
         hr = rs_seek(r->s, r->pos);
@@ -451,7 +468,7 @@ static HRESULT WINAPI rsn_read(void *t, void *buf, UINT32 count, int opts, void 
     }
     /* IBuffer::put_Length */
     if (SUCCEEDED(hr)) {
-        RS_VT(buf, 8, HRESULT(WINAPI *)(void *, UINT32))(buf, (UINT32)got);
+        buffer_put_Length(buf, (UINT32)got);
     }
     {
         static LONG n;
@@ -466,7 +483,7 @@ static HRESULT WINAPI rsn_read(void *t, void *buf, UINT32 count, int opts, void 
                  got > 1 ? data[1] : 0, got > 2 ? data[2] : 0, got > 3 ? data[3] : 0);
         }
     }
-    ((IUnknown *)buf)->lpVtbl->AddRef((IUnknown *)buf);
+    wxr_AddRef(buf);
     return rsop_make(1, 0, hr, buf, 0, op);
 }
 /* IOutputStream::WriteAsync(buffer, op) -> bytes written; FlushAsync(op) -> true */
@@ -485,12 +502,12 @@ static HRESULT WINAPI rso_write(void *t, void *buf, void **op)
     if (!r->s) {
         return RO_E_CLOSED;
     }
-    RS_VT(buf, 7, HRESULT(WINAPI *)(void *, UINT32 *))(buf, &len); /* IBuffer::get_Length */
-    if (FAILED(hr = ((IUnknown *)buf)->lpVtbl->QueryInterface((IUnknown *)buf, &RS_IID_IBufferByteAccess, &acc))) {
+    buffer_get_Length(buf, &len);
+    if (FAILED(hr = wxr_QueryInterface(buf, &RS_IID_IBufferByteAccess, &acc))) {
         return hr;
     }
-    hr = RS_VT(acc, 3, HRESULT(WINAPI *)(void *, BYTE **))(acc, &data);
-    ((IUnknown *)acc)->lpVtbl->Release((IUnknown *)acc);
+    hr = buffer_access_Buffer(acc, &data);
+    wxr_Release(acc);
     if (SUCCEEDED(hr) && len) {
         AcquireSRWLockExclusive(&g_rs_lock);
         hr = rs_seek(r->s, r->pos);

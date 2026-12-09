@@ -779,8 +779,7 @@ static HRESULT STDMETHODCALLTYPE a_put_completed(void *t, IUnknown *h)
         return S_OK; /* rt_async_complete invokes it */
     }
     /* AsyncOperationCompletedHandler::Invoke(asyncInfo, AsyncStatus_Completed = 1 / Error = 3), slot 3 of the delegate */
-    return ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, int))(*(void ***)h)[3])(h, &o->v[0],
-                                                                                  FAILED(o->asyncerr) ? 3 : 1);
+    return winrt_completed_Invoke(h, &o->v[0], FAILED(o->asyncerr) ? 3 : 1);
 }
 static HRESULT STDMETHODCALLTYPE a_get_completed(void *t, IUnknown **h)
 {
@@ -1129,8 +1128,7 @@ void rt_async_complete(void *op, IUnknown *result, const void *value, int size)
     }
     ReleaseSRWLockExclusive(&g_async_lk);
     if (h) {
-        ((HRESULT(STDMETHODCALLTYPE *)(void *, void *, int))(*(void ***)h)[3])(h, &o->v[0],
-                                                                               FAILED(o->asyncerr) ? 3 : 1);
+        winrt_completed_Invoke(h, &o->v[0], FAILED(o->asyncerr) ? 3 : 1);
         h->lpVtbl->Release(h);
     }
 }
