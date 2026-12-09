@@ -1,16 +1,11 @@
-/* comp_eval.c - animation parameters (Set*Parameter) and the composition expression evaluator
- *
- * An expression is parsed and evaluated in one pass from its text every time its value is needed (a running ExpressionAnimation: every
- * composition tick, see comp_anim.c). The language: numbers, + - * / %, unary - and !, comparisons, && ||, ?:, parentheses, parameters,
- * this.Target / this.StartingValue / this.CurrentValue, member access (properties of referenced objects, entries of property sets,
- * swizzles .X .XY ..., matrix elements ._11 / .M11), the constructors and static members of Vector2/3/4, Quaternion, Matrix3x2 and
- * Matrix4x4, and the functions listed in ev_call.
- *
- * Reference parameters are either composition objects of this module or foreign animation objects (IAnimationObject: XAML UIElements,
- * "visual0.ActualOffset.Y"). A foreign object names the composition object behind one of its properties when asked with
- * IAnimationObject::PopulatePropertyInfo (XAML: a property set it keeps current); the answer is kept per parameter.
- *
- * Results: 1 = value, 0 = not evaluable now (a referenced member does not exist yet; retried), -1 = the text is not supported. */
+/* comp_eval.c - animation parameters (Set*Parameter) and the composition expression evaluator. An expression is
+   parsed and evaluated in one pass from its text whenever its value is needed (a running ExpressionAnimation: every
+   tick, see comp_anim.c). The language: numbers, + - * / %, unary - and !, comparisons, && ||, ?:, parentheses,
+   parameters, this.Target / StartingValue / CurrentValue, member access (properties, property set entries, swizzles
+   .X .XY, matrix elements ._11 / .M11), the constructors and statics of Vector2/3/4, Quaternion, Matrix3x2 and
+   Matrix4x4, and the functions in ev_call. Reference parameters are composition objects of ours or foreign
+   IAnimationObjects (XAML UIElements), resolved with PopulatePropertyInfo and kept per parameter. Results: 1 =
+   value, 0 = not evaluable now (retried), -1 = the text is not supported. */
 #include "comp_types.h"
 #include <math.h>
 #include <wctype.h>
@@ -151,7 +146,8 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionAnimation, SetMatrix3x2Parameter)(W(IC
     float f[6] = {v.M11, v.M12, v.M21, v.M22, v.M31, v.M32};
     return par_floats(This, key, f, 6);
 }
-/* XAML's DirectManipulation content: "transform*manipTransform.Matrix" with the element's own transform as this parameter */
+/* XAML's DirectManipulation content: "transform*manipTransform.Matrix" with the element's own transform as this
+   parameter */
 HRESULT STDMETHODCALLTYPE CI_(ICompositionAnimation, SetMatrix4x4Parameter)(W(ICompositionAnimation) * This,
                                                                             HSTRING key, M44 v)
 {
@@ -211,8 +207,8 @@ HRESULT STDMETHODCALLTYPE CI_(IAnimationPropertyInfo,
     ((APInfo *)OBJ_OF(This))->access = (int)v;
     return S_OK;
 }
-/* every composition object of ours: "the property is mine" (XAML forwards its elements' PopulatePropertyInfo to the property set that
-   backs the element's facade properties, after writing the current value into it) */
+/* every composition object of ours: "the property is mine" (XAML forwards its elements' PopulatePropertyInfo to the
+   property set that backs the element's facade properties, after writing the current value into it) */
 HRESULT STDMETHODCALLTYPE CI_(IAnimationObject, PopulatePropertyInfo)(W(IAnimationObject) * This, HSTRING name,
                                                                       W(IAnimationPropertyInfo) * info)
 {
@@ -331,7 +327,8 @@ static int ev_isval(const EV *x)
 {
     return !x->obj && !x->xp && x->n >= 1;
 }
-/* matrices travel as their floats in System.Numerics order: Matrix3x2 = 6 (M11 M12 M21 M22 M31 M32), Matrix4x4 = 16 (row major) */
+/* matrices travel as their floats in System.Numerics order: Matrix3x2 = 6 (M11 M12 M21 M22 M31 M32), Matrix4x4 = 16
+   (row major) */
 static void m32_mul(const float *a, const float *b, float *r)
 {
     float t[6];
@@ -1203,7 +1200,8 @@ static void ep_primary(EP *e, EV *r)
             FAIL(e, 2);
             return;
         }
-        /* "this.TargetValue" (the Store's carousel animates its tracker's Position to it): a property of the target written without ".Target" */
+        /* "this.TargetValue" (the Store's carousel animates its tracker's Position to it): a property of the target
+           written without ".Target" */
         if (e->dry) {
             ev_any(r, 1);
             return;
@@ -1613,8 +1611,8 @@ int comp_expr_eval(CObj *anim, CObj *target, const WCHAR *prop, float *out, int 
     }
     return comp_expr_eval_text(a->expr, anim, target, prop, NULL, 0, out, dim);
 }
-/* syntax check without objects (tools\native\exprcheck): unknown names and all members are wildcards. 0 = the text parses; else the
-   offset where parsing stopped + 1 */
+/* syntax check without objects (tools\native\exprcheck): unknown names and all members are wildcards. 0 = the text
+   parses; else the offset where parsing stopped + 1 */
 __declspec(dllexport) int WINAPI WxrDcomp_ExprCheck(const WCHAR *text)
 {
     EP e;

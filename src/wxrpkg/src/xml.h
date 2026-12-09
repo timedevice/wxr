@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
-/* Small XML tree over Win7's XmlLite. Names are local names (namespace prefixes dropped), so "uap:VisualElements" is "VisualElements". */
+/* Small XML tree over Win7's XmlLite. Names are local names (namespace prefixes dropped), so "uap:VisualElements" is
+   "VisualElements". */
 typedef struct XNode {
     WCHAR *name, *text;
     int nattr;

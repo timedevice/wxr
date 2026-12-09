@@ -1,7 +1,6 @@
-/* rt_extra.c - interfaces of stand-in factories that are not in the winmd (COM interop interfaces), hand-written.
- *   <Class>Interop::GetForWindow(HWND, REFIID, void **), the desktop-app form of GetForCurrentView: one stand-in object per class.
- *     SystemMediaTransportControls (Media Player asks at startup), UserActivityRequestManager (Notepad 11: an unanswered
- *     IUserActivityRequestManagerInterop was an E_NOINTERFACE exception that ended the app when its first-run dialog closed). */
+/* rt_extra.c - hand-written interfaces of stand-in factories that are not in the winmd (COM interop interfaces).
+   <Class>Interop::GetForWindow(HWND, REFIID, void **), the desktop-app form of GetForCurrentView: one stand-in
+   object per class (SystemMediaTransportControls, UserActivityRequestManager). */
 #include "rt_core.h"
 #include <stdlib.h>
 
@@ -19,8 +18,8 @@ int rt_class_index(const WCHAR *name)
 static const GUID IID_IUnknown_x = {0, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
 static const GUID IID_IInspectable_x = {0xaf86e2e0, 0xb12d, 0x4c6a, {0x9c, 0x5a, 0xd7, 0xaa, 0x65, 0x10, 0x1e, 0x90}};
 
-/* an interop factory object: its vtable pointer first, then which class it hands out. One object per class and process (GetForWindow on
-   the same window gives the same object in Win10; the apps ask more than once). */
+/* an interop factory object: its vtable pointer first, then which class it hands out. One object per class and
+   process (GetForWindow on the same window gives the same object in Win10; the apps ask more than once). */
 typedef struct {
     const void *const *vt;
     const WCHAR *cls;
@@ -139,7 +138,8 @@ HRESULT STDMETHODCALLTYPE S_IAppCapability_CheckAccess(void *This, int *out)
     return S_OK;
 }
 
-/* StorageItemAccessList.MaximumItemsAllowed: 0 made Media Player's recent-files code index out of range after a pick (Win10: 25 recent, 1000 future-access). */
+/* StorageItemAccessList.MaximumItemsAllowed: 0 made Media Player's recent-files code index out of range after a pick
+   (Win10: 25 recent, 1000 future-access). */
 HRESULT STDMETHODCALLTYPE S_IStorageItemAccessList_get_MaximumItemsAllowed(void *This, UINT32 *out)
 {
     (void)This;
@@ -171,8 +171,8 @@ HRESULT STDMETHODCALLTYPE S_IDisplayRequest_RequestRelease(void *This)
     return S_OK;
 }
 
-/* User.GetFromId: no Win10 user manager -> null (Calculator: no Education policy, graphing stays on). An inert User object would make it query
-   NamedPolicy for that user. */
+/* User.GetFromId: no Win10 user manager -> null (Calculator: no Education policy, graphing stays on). An inert User
+   object would make it query NamedPolicy for that user. */
 HRESULT STDMETHODCALLTYPE S_IUserStatics_GetFromId(void *This, void *id, void **out)
 {
     (void)This;
@@ -184,7 +184,8 @@ HRESULT STDMETHODCALLTYPE S_IUserStatics_GetFromId(void *This, void *id, void **
     return S_OK;
 }
 
-/* SoundLevelBroker.SoundLevel: SoundLevel.Full (2). Win7 has no per-app audio policy to say otherwise (Muted 0 / Low 1). */
+/* SoundLevelBroker.SoundLevel: SoundLevel.Full (2). Win7 has no per-app audio policy to say otherwise (Muted 0 / Low
+   1). */
 HRESULT STDMETHODCALLTYPE S_ISoundLevelBrokerStatics_get_SoundLevel(void *This, int *out)
 {
     (void)This;
@@ -205,8 +206,8 @@ HRESULT STDMETHODCALLTYPE S_ISystemMediaTransportControls_get_SoundLevel(void *T
     return S_OK;
 }
 
-/* AppServiceConnection.OpenAsync: no app services on Win7 (the Store connects to its desktop extension). Answered Success (0): the
-   Store then carries on without its extension. */
+/* AppServiceConnection.OpenAsync: no app services on Win7 (the Store connects to its desktop extension). Answered
+   Success (0): the Store then carries on without its extension. */
 void *lop_new(const char *type, IUnknown *obj, int is_bool, int b);
 HRESULT STDMETHODCALLTYPE S_IAppServiceConnection_OpenAsync(void *This, void *a0)
 {

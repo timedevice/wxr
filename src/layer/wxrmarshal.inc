@@ -1,10 +1,9 @@
 /* wxrmarshal.inc - marshaling: Win10 proxy/stubs registered in-process, storage items passed by value, tracing. Included by wxrsys.c. */
 /* ---- marshaling trace (WinRT interfaces cross apartments inside Application.Start) ---- */
 #define OLE_FWD(name) (f ? f : (f = (void *)GetProcAddress(ole32_mod(), name)))
-/* Proxy/stubs for Win10-private interfaces. Win10 registers them under HKCR\Interface\{iid}\ProxyStubClsid32; Win7 has no entry ->
-   standard marshaling fails with REGDB_E_IIDNOTREG (windows.storage CThreadAffineStorageQueryItemArray: folder queries, Media Player
-   "Open folder"). Registered in-process instead (no registry step): CoRegisterPSClsid + the PSFactoryBuffer class object from the
-   Win10 proxy DLL (g_comcls), once per apartment (class registrations are per apartment), before any marshal/unmarshal. */
+/* Proxy/stubs for Win10-private interfaces: Win10 registers them under HKCR\Interface\{iid}\ProxyStubClsid32, Win7
+   has no entry (REGDB_E_IIDNOTREG). Registered in-process instead: CoRegisterPSClsid + the PSFactoryBuffer class
+   object from the Win10 proxy DLL (g_comcls), once per apartment, before any marshal or unmarshal. */
 static const struct {
     GUID iid;
     GUID ps;
@@ -69,12 +68,11 @@ static void ps_ensure(void)
         }
     }
 }
-/* Storage items by value. Win10's CStorageFile/CStorageFolder are apartment-bound and marshal through a lightweight handler that rebuilds
-   the item in the receiving apartment. Here they marshal through the FTM (CoGetStdMarshalEx), and the unmarshal shortcut below handed the
-   original object to the other thread, which then refused every call with RPC_E_WRONG_THREAD (Media Player: Properties 0x8001010E, the
-   access list could not read the path, no tags). So: at marshal time (owning thread) the item's path is recorded by object identity;
-   where the shortcut unmarshals, a fresh item for that path is made on the receiving thread (windows.storage
-   CreateStorageItemFromPath_FullTrustCaller(path, flags 0, riid, out) - synchronous). */
+/* Storage items by value. Win10's CStorageFile/CStorageFolder are apartment-bound and marshal through a handler that
+   rebuilds the item in the receiving apartment. Here they marshal through the FTM, so the other thread got the
+   original object and its calls failed with RPC_E_WRONG_THREAD. So at marshal time the item's path is recorded by
+   object identity, and where the shortcut unmarshals, a fresh item for that path is made on the receiving thread
+   (CreateStorageItemFromPath_FullTrustCaller, synchronous). */
 static struct {
     void *ident;
     WCHAR *path;
@@ -250,8 +248,9 @@ __declspec(dllexport) HRESULT WINAPI CoUnmarshalInterface(LPSTREAM strm, REFIID 
         back.QuadPart = (LONGLONG)pos.QuadPart;
         strm->lpVtbl->Seek(strm, back, STREAM_SEEK_SET, NULL);
     }
-    /* a bare FTM payload (mshlflags <= 4, pointer, process GUID) where an OBJREF is expected: Win10 lightweight handlers ({BE88F957}) unmarshal
-     their inner object with CoUnmarshalInterface, but the marshal side wrote it with our CoGetStdMarshalEx (= FTM) */
+    /* a bare FTM payload (mshlflags <= 4, pointer, process GUID) where an OBJREF is expected: Win10 lightweight
+       handlers ({BE88F957}) unmarshal their inner object with CoUnmarshalInterface, but the marshal side wrote it
+       with our CoGetStdMarshalEx (= FTM) */
     if (got >= 24 && *(DWORD *)hdr != 0x574F454D && *(DWORD *)hdr <= 4) {
         static const GUID iim0 = {0x00000003, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
         IUnknown *ftm = NULL;
@@ -268,9 +267,9 @@ __declspec(dllexport) HRESULT WINAPI CoUnmarshalInterface(LPSTREAM strm, REFIID 
         slog("[marshal] CoUnmarshalInterface(iid=%s): bare FTM payload -> 0x%08lX", a, (unsigned long)h0);
         return h0;
     }
-    /* custom OBJREF naming a shell class (CLSID_ShellItem ...): Win10 shell items marshal by value and name their CLSID as the unmarshaler.
-     Win7 COM would create that class from Win7's registry (shell32) and hand Win10 windows.storage a Win7 shell item (apartment-bound:
-     RPC_E_WRONG_THREAD in GetThumbnailAsync, no BHID_RandomAccessStream). The unmarshaler comes from Win10 windows.storage instead. */
+    /* custom OBJREF naming a shell class (CLSID_ShellItem ...): Win10 shell items marshal by value, and Win7 COM
+       would create that class from Win7's registry and hand windows.storage a Win7 shell item. The unmarshaler comes
+       from Win10 windows.storage instead. */
     if (got >= 48 && *(DWORD *)hdr == 0x574F454D && *(DWORD *)(hdr + 4) == 4) {
         static const GUID iim1 = {0x00000003, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
         IMarshal *m1 = NULL;
@@ -320,15 +319,16 @@ __declspec(dllexport) HRESULT WINAPI CoUnmarshalInterface(LPSTREAM strm, REFIID 
             hx[n * 3] = 0;
             slog("[marshal]   bytes @%llu: %s", (unsigned long long)pos.QuadPart, hx);
         }
-        /* OBJREF_CUSTOM whose unmarshaler only Win10 registers (windows.storage's StorageItem marshaler {BE88F957}: a picked file crossing to a
-       background thread failed with REGDB_E_CLASSNOTREG -> E_NOINTERFACE fail-fast in the app). Create it from our class table and hand it
-       the custom data: header = sig, flags, iid, clsid, cbExtension, size (48 bytes). */
+        /* OBJREF_CUSTOM whose unmarshaler only Win10 registers (windows.storage's StorageItem marshaler {BE88F957}):
+           create it from our class table and hand it the custom data. Header = sig, flags, iid, clsid, cbExtension,
+           size (48 bytes). */
         if (hr == REGDB_E_CLASSNOTREG && *(DWORD *)hdr == 0x574F454D && *(DWORD *)(hdr + 4) == 4) {
             static const GUID iim = {0x00000003, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
             IMarshal *m = NULL;
             HRESULT h2 = E_FAIL;
-            /* Win10 lightweight handlers (windows.storage CStorageFile) marshal through CoGetStdMarshalEx, which we answer with the FTM: the custom
-         payload then starts with FTM data (mshlflags, pointer, process GUID) - in this process the FTM unmarshals it to the original object. */
+            /* Win10 lightweight handlers (windows.storage CStorageFile) marshal through CoGetStdMarshalEx, which we
+               answer with the FTM: the custom payload then starts with FTM data (mshlflags, pointer, process GUID) -
+               in this process the FTM unmarshals it to the original object. */
             if (got >= 72 && *(DWORD *)(hdr + 48) <= 4) {
                 IUnknown *ftm = NULL;
                 if (SUCCEEDED(CoCreateFreeThreadedMarshaler(NULL, &ftm)) && ftm) {
@@ -413,8 +413,8 @@ __declspec(dllexport) HRESULT WINAPI CoMarshalInterThreadInterfaceInStream(REFII
     hr = f(iid, unk, strm);
     guid_str(iid, a);
     slog("[marshal] CoMarshalInterThreadInterfaceInStream(iid=%s) -> 0x%08lX", a, (unsigned long)hr);
-    /* Win7 ole32 refuses RPC_E_WRONG_THREAD for objects that marshal themselves (Win10 CShellItem: CMarshalByValue) once they were seen in
-     another apartment; Win10 asks the object. Retry: an OBJREF_CUSTOM written from the object's own IMarshal (in-process context). */
+    /* Win7 ole32 refuses RPC_E_WRONG_THREAD for objects that marshal themselves (Win10 CShellItem) once seen in
+       another apartment; Win10 asks the object. Retry: an OBJREF_CUSTOM written from the object's own IMarshal. */
     if (hr == RPC_E_WRONG_THREAD && unk && strm) {
         static const GUID iim = {0x00000003, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
         IMarshal *m = NULL;
@@ -490,8 +490,9 @@ __declspec(dllexport) HRESULT WINAPI CoGetStandardMarshal(REFIID iid, IUnknown *
     slog("[marshal] CoGetStandardMarshal(iid=%s) -> 0x%08lX", a, (unsigned long)hr);
     return hr;
 }
-/* CoGetStdMarshalEx(outer, smexflags, &inner): WinRT objects marshal through the standard marshaler. Without Win10's proxy/stub registry
-   entries a free-threaded marshaler (in-process pointers) is the practical replacement (same trick as wine-uwp). */
+/* CoGetStdMarshalEx(outer, smexflags, &inner): WinRT objects marshal through the standard marshaler. Without Win10's
+   proxy/stub registry entries a free-threaded marshaler (in-process pointers) is the practical replacement (same
+   trick as wine-uwp). */
 __declspec(dllexport) HRESULT WINAPI CoGetStdMarshalEx(IUnknown *outer, DWORD flags, IUnknown **inner)
 {
     HRESULT hr;

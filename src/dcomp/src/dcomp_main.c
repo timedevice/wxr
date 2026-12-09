@@ -74,11 +74,11 @@ static HRESULT make_device(IUnknown *dev, REFIID iid, void **out, const char *wh
     comp_log("%s(iid=%s) -> 0x%08lX\n", who, dc_guid(iid, g), (unsigned long)hr);
     return hr;
 }
-/* IInteropCompositorFactoryPartner {22118ADF-23F1-4801-BCFA-66CBF48CC51B} on the Compositor factory. Windows.UI.Xaml 19041
-   (DCompTreeHost::CreateWinRTInteropCompositionDevice) calls slot 6 with (renderingDevice = NULL, its IInteropCompositorPartnerCallback,
-   riid = interop device {D14B6158-...}, out). The callback (slot 3 NotifyDirty, slot 4 NotifyDeferralState) asks XAML for a frame. */
-/* XAML creates the interop device twice (background init thread and UI thread), each with its own callback; every one must hear NotifyDirty
-   or that thread's scheduler never ticks again (wine-uwp) */
+/* IInteropCompositorFactoryPartner {22118ADF-...} on the Compositor factory. XAML 19041 calls slot 6 with
+   (renderingDevice = NULL, its IInteropCompositorPartnerCallback, riid = interop device {D14B6158-...}, out). The
+   callback (slot 3 NotifyDirty, slot 4 NotifyDeferralState) asks XAML for a frame. XAML creates the interop device
+   twice (background init thread and UI thread), each with its own callback, and every one must hear NotifyDirty or
+   that thread's scheduler never ticks again. */
 IUnknown *g_dc_partner_cbs[4];
 LONG g_dc_npartner;
 HRESULT STDMETHODCALLTYPE dc_ifp_create(void *This, IUnknown *dev, IUnknown *cb, REFIID iid, void **out)
@@ -182,7 +182,8 @@ HRESULT WINAPI SerializeEffectDescription(void)
     return dc_stub("exports", 5, "SerializeEffectDescription", E_NOTIMPL);
 }
 
-/* ---------------- ordinal exports (numbers as in the real dcomp.dll; signatures mostly unknown: log the four integer-register arguments) ---------------- */
+/* ---------------- ordinal exports (numbers as in the real dcomp.dll; signatures mostly unknown: log the four
+   integer-register arguments) ---------------- */
 #define ORD(n)                                                                                                         \
     UINT_PTR WINAPI dcOrd_##n(UINT_PTR a, UINT_PTR b, UINT_PTR c, UINT_PTR d)                                          \
     {                                                                                                                  \
@@ -202,10 +203,9 @@ ORD(1044)
 ORD(1045)
 ORD(2006)
 ORD(2503)
-/* 1046..1051: our own named exports used to land on these ordinals by accident (the linker fills ordinal gaps with them), so a caller
-   by ordinal ran an unrelated function - twinapi.appcore calls #1047 when a XAML carousel arrow is clicked. Now explicit and inert;
-   the named exports have ordinals from 3001 (dcomp.def). */
-/* they FAIL: #1047 is a creator (twinapi.appcore passes (3, &out, ...) and uses *out after success; it handles the failure it always got) */
+/* 1046..1051: the linker used to fill these ordinal gaps with our named exports, so a caller by ordinal ran an
+   unrelated function (twinapi.appcore calls #1047). Now explicit and inert; named exports have ordinals from 3001
+   (dcomp.def). They fail: #1047 is a creator whose caller handles the failure. */
 #define ORDF(n)                                                                                                      \
     HRESULT WINAPI dcOrd_##n(UINT_PTR a, UINT_PTR b, UINT_PTR c, UINT_PTR d)                                         \
     {                                                                                                                \
@@ -231,7 +231,8 @@ HRESULT WINAPI dcOrd_1019(void *desc, HANDLE *h)
     *h = CreateEventW(NULL, TRUE, FALSE, NULL);
     return *h ? S_OK : E_FAIL;
 }
-/* 1038: DCompositionCreateTargetForHandle(HANDLE, IDCompositionTarget**): a handle means nothing on Win7: the target binds to the window given to WxrDcomp_SetTargetWindow */
+/* 1038: DCompositionCreateTargetForHandle(HANDLE, IDCompositionTarget**): a handle means nothing on Win7: the target
+   binds to the window given to WxrDcomp_SetTargetWindow */
 HRESULT WINAPI dcOrd_1038(HANDLE handle, void **target)
 {
     CObj *t;
@@ -252,7 +253,8 @@ HRESULT WINAPI dcOrd_1038(HANDLE handle, void **target)
     comp_release(t);
     return hr;
 }
-/* 2502: DCompositionCreateAnimationStats(ptr, ptr): the client delay-loads it and aborts when missing; layout unknown */
+/* 2502: DCompositionCreateAnimationStats(ptr, ptr): the client delay-loads it and aborts when missing; layout
+   unknown */
 HRESULT WINAPI dcOrd_2502(void *a, void *b)
 {
     comp_log("dcomp ordinal #2502 CreateAnimationStats(%p, %p)\n", a, b);
@@ -318,10 +320,10 @@ static HRESULT STDMETHODCALLTYPE af_activate_iv(void *T, IInspectable **out)
     return hr;
 }
 static const AFV VT_AFIV = {hv_QI, hv_AddRef, hv_Release, af_iids, af_name, af_trust, af_activate_iv};
-/* Windows.UI.Composition.CompositionEffectSourceParameter (not a composition object, so not in the engine's class table): XAML's
-   CPopup::ApplyHostBackdropTreatment names the backdrop effect's source with one (fail-fast when the class is missing). Factory
-   ICompositionEffectSourceParameterFactory {B3D9F276} slot 6 Create(name, out); the object answers ICompositionEffectSourceParameter
-   {858AB13A} (slot 6 get_Name) and IGraphicsEffectSource {2D8F9DDC} (no methods). Effects themselves are not rendered (capabilities say so). */
+/* Windows.UI.Composition.CompositionEffectSourceParameter (not a composition object, so not in the engine's class
+   table): XAML's CPopup::ApplyHostBackdropTreatment names the backdrop effect's source with one. Factory {B3D9F276}
+   slot 6 Create(name, out); the object answers ICompositionEffectSourceParameter {858AB13A} (slot 6 get_Name) and
+   IGraphicsEffectSource {2D8F9DDC} (no methods). */
 typedef struct EspObj {
     HObj h;
     HSTRING name;
@@ -393,12 +395,11 @@ static const void *const VT_ESPF_AF[] = {(void *)hv_QI,       (void *)hv_AddRef,
                                          (void *)esp_name_rc, (void *)af_trust,  (void *)espf_activate};
 static const void *const VT_ESPF[] = {(void *)hv_QI,       (void *)hv_AddRef, (void *)hv_Release, (void *)af_iids,
                                       (void *)esp_name_rc, (void *)af_trust,  (void *)espf_create};
-/* Windows.UI.Composition.Effects.SceneLightingEffect (activatable, default constructor): XAML's RevealBrush (Programmer mode's buttons)
-   builds its border effect from one and uses the object unchecked. Without the class a host fallback produced a NULL instance and
-   CreateRevealBorderEffect crashed, which surfaced as a .NET fail-fast. The effect is a description only (properties stored, never lit:
-   effects are drawn as their colour layers, comp_effect.c). Layout from Windows.UI.winmd: ISceneLightingEffect {91BB5E52} 6-15
-   Ambient/Diffuse/NormalMapSource/SpecularAmount/SpecularShine get+put, ISceneLightingEffect2 {9E270E81} 6/7 ReflectanceModel,
-   IGraphicsEffect {CB51C0CE} 6/7 Name, IGraphicsEffectSource {2D8F9DDC} (no methods). */
+/* Windows.UI.Composition.Effects.SceneLightingEffect (activatable): XAML's RevealBrush builds its border effect from
+   one and uses the object unchecked. A description only (properties stored, never lit). Layout from
+   Windows.UI.winmd: ISceneLightingEffect {91BB5E52} 6-15
+   Ambient/Diffuse/NormalMapSource/SpecularAmount/SpecularShine get+put, ISceneLightingEffect2 {9E270E81} 6/7
+   ReflectanceModel, IGraphicsEffect {CB51C0CE} 6/7 Name, IGraphicsEffectSource {2D8F9DDC} (no methods). */
 typedef struct SleObj {
     HObj h;
     float ambient, diffuse, specular, shine;
@@ -631,8 +632,8 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionCapabilitiesStatics,
     comp_release(o);
     return hr;
 }
-/* both FALSE, except in a process that asked for Mica's blurred wallpaper (AreEffectsFast as PR #6): WinUI's Mica policy shows its fallback
-   colour unless effects are supported and fast, and the effects it builds are drawn for real (dcomp_wallpaper.c). Other apps are unchanged. */
+/* both FALSE, except in a process that asked for Mica's blurred wallpaper: WinUI's Mica policy shows its fallback
+   colour unless effects are supported and fast, and the effects it builds are drawn for real (dcomp_wallpaper.c) */
 HRESULT STDMETHODCALLTYPE CI_(ICompositionCapabilities, AreEffectsSupported)(W(ICompositionCapabilities) * This,
                                                                              boolean *r)
 {

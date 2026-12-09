@@ -1,25 +1,20 @@
-/* comp_effect.c - CompositionEffectFactory / CompositionEffectBrush, drawn as a solid colour (acrylic's fallback look).
- *
- * XAML and WinUI build acrylic as an effect graph (backdrop -> blur -> saturation, blended with luminosity and tint colour layers). Effects
- * are not rendered here (a real blur costs every frame). Instead the factory walks the
- * graph once, collects every colour layer (D2D1 Flood effects = Win2D ColorSourceEffect), composites them in graph order and makes the result
- * opaque; brushes from that factory fill with it. This is what acrylic looks like when Windows itself falls back (transparency effects off).
- * A graph without colour layers keeps drawing nothing, as before.
- * Every factory also keeps its graph as D2D effects (eff_build_graph); a brush one of whose sources is a backdrop brush (Mica's blurred
- * wallpaper, acrylic's in-app or host backdrop) is drawn through that graph with real D2D effects instead of the fallbacks above. */
+/* comp_effect.c - CompositionEffectFactory / CompositionEffectBrush. A factory walks its effect graph once and
+   collects every colour layer (D2D1 Flood effects), composited in graph order and made opaque: what acrylic looks
+   like when Windows falls back (transparency effects off). A graph without colour layers draws nothing. Every
+   factory also keeps its graph as D2D effects (eff_build_graph): a brush with a backdrop source (Mica's blurred
+   wallpaper, acrylic's backdrop) is drawn through that graph with real D2D effects instead. */
 #include "comp_types.h"
 
 #define CI_(i, m) CI_##i##_##m
 
-/* Composite graphs: WinUI's animated icons (LottieGen code) build mattes and masks as CompositeEffect(Mode, sources =
-   CompositionEffectSourceParameter "source"/"mask"...) whose parameters are surface brushes over CompositionVisualSurfaces. The factory
-   records the mode and the parameter names in input order; dcomp_render.c draws such brushes with the D2D Composite effect. */
+/* Composite graphs: WinUI's animated icons build mattes and masks as CompositeEffect(Mode, source parameters) over
+   surface brushes of CompositionVisualSurfaces. The factory records the mode and parameter names in input order;
+   dcomp_render.c draws them with the D2D Composite effect. */
 #define EFF_MAXSRC 8
-/* Layered graphs: any other graph without colour layers whose leaves are source parameters - the Store draws every
-   tile icon as Opacity("OpacityEffect")/Blend/Composite over '_backgroundBrush' and '_imageSurfaceBrush' and fades the picture in by
-   animating 'OpacityEffect.Opacity'. Such a brush draws its source parameters bottom to top, each with the product of the Opacity /
-   CrossFade weights above it (lop); lopname = "<effect name>." of the nearest such effect, the prefix of its animatable property.
-   Blend modes, blurs, saturation ... are not applied. */
+/* Layered graphs: any other graph without colour layers whose leaves are source parameters (the Store's tile icons:
+   Opacity/Blend/Composite over two brushes, faded in by animating 'OpacityEffect.Opacity'). Such a brush draws its
+   sources bottom to top, each with the product of the Opacity / CrossFade weights above it (lop); lopname = "<effect
+   name>." of the nearest such effect. Blend modes, blurs and saturation are not applied. */
 typedef struct EffFact {
     CObj o;
     Col color;
@@ -138,7 +133,8 @@ static void eff_walk(IUnknown *e, float acc[4], int *found, int depth)
         IUnknown *pv = NULL;
         UINT32 len = 0;
         float *v = NULL;
-        /* property 0 = D2D1_FLOOD_PROP_COLOR, a Vector4 (r, g, b, a) handed out as IPropertyValue::GetSingleArray (slot 33) */
+        /* property 0 = D2D1_FLOOD_PROP_COLOR, a Vector4 (r, g, b, a) handed out as IPropertyValue::GetSingleArray
+           (slot 33) */
         if (SUCCEEDED(gfx_GetProperty(ip, 0, &pv)) && pv) {
             if (SUCCEEDED(pv_GetSingleArray(pv, &len, &v)) && v && len >= 4) {
                 float a = v[3] < 0 ? 0 : v[3] > 1 ? 1 : v[3];
@@ -226,7 +222,8 @@ static const GUID CLSID_D2D1Opacity_ = {0x811D79A4, 0xDE28, 0x4454, {0x80, 0x94,
 static const GUID CLSID_D2D1CrossFade_ = {0x12F575E8, 0x4DB1, 0x485F, {0x9A, 0x84, 0x03, 0xA0, 0x7D, 0xD3, 0x82, 0x9F}};
 /* IGraphicsEffect: 6 get_Name */
 static const GUID IID_GraphicsEffect_ = {0xCB51C0CE, 0x8FE6, 0x4636, {0xB2, 0x02, 0x86, 0x1F, 0xAA, 0x07, 0xD8, 0xF3}};
-/* collects the source parameters of a graph in drawing order with their opacity; logs the graph (first few factories) */
+/* collects the source parameters of a graph in drawing order with their opacity; logs the graph (first few
+   factories) */
 static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, int depth, int log)
 {
     IUnknown *ip = NULL, *sp = NULL, *ge = NULL;
@@ -306,9 +303,8 @@ static void eff_layers(IUnknown *e, EffFact *f, float op, const WCHAR *opname, i
     }
     ip->lpVtbl->Release(ip);
 }
-/* The graph as D2D effects (IGraphicsEffectD2D1Interop hands out D2D CLSIDs, D2D property indices and values already converted to D2D's
-   units), for dcomp_render.c to build with real effects. IPropertyValue: 6 get_Type, 15 GetSingle, 11 GetInt32, 12 GetUInt32, 16 GetDouble,
-   17 GetChar16, 18 GetBoolean, 33 GetSingleArray. Returns the node index, -(k+1) for source parameter k, or EFFG_FAIL. */
+/* The graph as D2D effects (IGraphicsEffectD2D1Interop hands out D2D CLSIDs, property indices and values already in
+   D2D's units), for dcomp_render.c. Returns the node index, -(k+1) for source parameter k, or EFFG_FAIL. */
 #define EFFG_FAIL (-1000)
 static int eff_param(EffFact *f, const WCHAR *name)
 {
@@ -442,8 +438,9 @@ static int eff_graph(IUnknown *e, EffFact *f, EffGraph *g, int depth)
             pv->lpVtbl->Release(pv);
         }
     }
-    { /* Windows.UI.Composition draws BlendEffectMode Color as D2D Luminosity and Luminosity as Color, and WinUI's Mica and Acrylic
-           graphs are written for that ("names ... are flipped" in MicaController.cpp): do the same, or Mica loses the wallpaper's hue */
+    /* Windows.UI.Composition draws BlendEffectMode Color as D2D Luminosity and Luminosity as Color, and WinUI's Mica
+       and Acrylic graphs rely on that: do the same, or Mica loses the wallpaper's hue */
+    {
         static const GUID blend = {0x81C5B77B, 0x13F8, 0x4CDD, {0xAD, 0x20, 0xC8, 0x90, 0x54, 0x7A, 0xC6, 0x5D}};
         if (IsEqualGUID(&nd->clsid, &blend)) {
             for (i = 0; i < (UINT)nd->nprop; i++) {
@@ -478,7 +475,8 @@ static void eff_graph_log(const EffGraph *g, int k, int depth, const EffFact *f)
         eff_graph_log(g, nd->in[i], depth + 1, f);
     }
 }
-/* after the mode is chosen: every parameter it did not record yet is added (a solid-colour graph records none), so SetSourceParameter keeps them */
+/* after the mode is chosen: every parameter it did not record yet is added (a solid-colour graph records none), so
+   SetSourceParameter keeps them */
 static void eff_build_graph(EffFact *f, IUnknown *graph)
 {
     EffGraph *g = (EffGraph *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(EffGraph));
@@ -503,10 +501,9 @@ static void eff_build_graph(EffFact *f, IUnknown *graph)
         eff_graph_log(g, root, 1, f);
     }
 }
-/* Reveal (XAML's RevealBrush: list items, DropDownButtons - Programmer mode's radix rows, Bitwise / Bit shift): its graph lights a flat
-   grey surface with a SceneLightingEffect (pointer and ambient lights) and turns the lit result into alpha. Its colour layers are the
-   lighting's inputs, not colours to show: flattened they made opaque #7F7F7F boxes. Lights are not rendered here, so such a graph draws
-   nothing - what Reveal shows on Windows while no light falls on the element. */
+/* Reveal (XAML's RevealBrush) lights a flat grey surface with a SceneLightingEffect and turns the result into alpha;
+   its colour layers are the lighting's inputs. Lights are not rendered here, so such a graph draws nothing - what
+   Reveal shows on Windows while no light falls on the element. */
 static const GUID IID_SceneLighting_ = {0x91BB5E52, 0x95D1, 0x4F8B, {0x9A, 0x5A, 0x64, 0x08, 0xB2, 0x4B, 0x8C, 0x6A}};
 static int eff_lit(IUnknown *e, int depth)
 {
@@ -762,7 +759,8 @@ int comp_effect_layers(CObj *o, CObj **srcs, float *op, int max)
     }
     return i;
 }
-/* "<effect name>.<property>" of a layered brush ('OpacityEffect.Opacity'): the opacity of the layers under that effect */
+/* "<effect name>.<property>" of a layered brush ('OpacityEffect.Opacity'): the opacity of the layers under that
+   effect */
 int comp_effect_prop(CObj *o, const WCHAR *path, int set, float *v)
 {
     EffBrush *b = (EffBrush *)o;
@@ -804,11 +802,9 @@ static void vsurf_destroy(CObj *o)
         comp_release(v->src);
     }
 }
-/* Windows.UI.Composition.Internal.ICompositionVisualSurfacePartner {F26DA89E-683D-4C67-AEA7-BA29B2217A70}: 19041 XAML's connected
-   animations (CConnectedAnimation::CreateSnapshotBrush / ConvertSourceBrushToClipped: the Store's tile -> product page transition)
-   ask every visual surface for it; E_NOINTERFACE failed the whole XAML frame (CXcpDispatcher::Tick -> unhandled error) and left the
-   page half built. Seen calls: slot 7 (Vector2 by value: the size the snapshot is realised at) and slot 9 (1: freeze the picture).
-   Names are guesses from the call sites; the surface stays live (not frozen), the other slots are inert. */
+/* Windows.UI.Composition.Internal.ICompositionVisualSurfacePartner {F26DA89E-...}: XAML 19041's connected animations
+   ask every visual surface for it, and E_NOINTERFACE failed the whole frame. Seen calls: slot 7 (Vector2 by value:
+   snapshot size) and slot 9 (1: freeze). Names are guesses; the surface stays live, the other slots are inert. */
 static HRESULT STDMETHODCALLTYPE vsp_inert(void *This)
 {
     static LONG n;

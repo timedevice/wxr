@@ -1,5 +1,4 @@
-/* wxruser.inc - user32 private / band APIs: a CoreWindow becomes an ordinary top-level window. Included by wxrsys.c. */
-/* ---- user32 private / band APIs: CoreWindow becomes an ordinary top-level window ---- */
+/* wxruser.inc - user32 private / band APIs: a CoreWindow becomes an ordinary top-level window. */
 static void notify_dcomp_window(HWND h)
 {
     HMODULE mods[512];
@@ -23,11 +22,10 @@ static void notify_dcomp_window(HWND h)
         slog("[win] dcomp target hook not found");
     }
 }
-/* CreateFileMappingW / OpenFileMappingW (forced, exported through wxrsys.def): a NAMED section in Global\ needs
-   SeCreateGlobalPrivilege (services/admins). On Win10 a service creates those first and apps only open them; on WXR that
-   service does not run, so the app's own create fails with ERROR_ACCESS_DENIED (GDK: xgameruntime gamewnf\sharedmem.cpp
-   creates Global\GameWnf_Memory[_<guid>] when GamingServices has not, -> InitializeApiImplEx2 E_ACCESSDENIED).
-   Fallback: create it in Local\ (shared by every process of the session); opens of Global\X that find nothing try Local\X. */
+/* CreateFileMappingW / OpenFileMappingW (forced): a named section in Global\ needs SeCreateGlobalPrivilege. On Win10
+   a service creates those first and apps only open them; here the app's own create fails (GDK: xgameruntime's
+   Global\GameWnf_Memory). Fallback: create it in Local\ (shared by the session); opens of Global\X that find nothing
+   try Local\X. */
 static const WCHAR *fm_local(const WCHAR *n, WCHAR *buf, int cap)
 {
     if (!n || _wcsnicmp(n, L"Global\\", 7) || lstrlenW(n) + 1 > cap) {
@@ -79,10 +77,9 @@ HANDLE WINAPI WxrOpenFileMappingW(DWORD acc, BOOL inh, const WCHAR *name)
     SetLastError(h ? 0 : e);
     return h;
 }
-/* RegOpenKeyExW (forced for WXR modules): machine-wide keys Win10 installers would write (HKLM, admin) that WXR provides per user
-   instead: an HKLM\<path> that does not exist is opened as HKCU\Software\WXR\Machine\<path> when that exists. Only lookups that failed
-   with "not found" are redirected, so a real HKLM key always wins. Bedrock reads HKLM\SOFTWARE\Microsoft\GameInput RedistDir (set by
-   GameInputRedist.msi on Win10) to find GameInputRedist.dll. */
+/* RegOpenKeyExW (forced): machine-wide keys Win10 installers would write (HKLM, admin) are provided per user: a
+   missing HKLM\<path> is opened as HKCU\Software\WXR\Machine\<path> when that exists. Only "not found" lookups are
+   redirected, so a real HKLM key always wins (Bedrock finds GameInputRedist.dll this way). */
 LONG WINAPI WxrRegOpenKeyExW(HKEY root, LPCWSTR sub, DWORD opt, REGSAM sam, PHKEY out)
 {
     LONG r = RegOpenKeyExW(root, sub, opt, sam, out);
@@ -104,8 +101,8 @@ LONG WINAPI WxrRegOpenKeyExW(HKEY root, LPCWSTR sub, DWORD opt, REGSAM sam, PHKE
     return ERROR_SUCCESS;
 }
 
-/* CreateWindowExW (forced, exported as "CreateWindowExW" through wxrsys.def): Win7 fails WS_EX_NOREDIRECTIONBITMAP (Win8+) with
-   ERROR_INVALID_PARAMETER. WinUI 3 creates its input-site and content windows with it (Microsoft.UI.Input InputSiteHwndWinRT::CreateHwnd). */
+/* CreateWindowExW (forced): Win7 fails WS_EX_NOREDIRECTIONBITMAP (Win8+) with ERROR_INVALID_PARAMETER; WinUI 3
+   creates its input-site and content windows with it. */
 static void in_install(const char *who);
 HWND WINAPI WxrCreateWindowExW(DWORD ex, const WCHAR *cls, const WCHAR *name, DWORD style, int x, int y, int w, int h,
                                HWND parent, HMENU menu, HINSTANCE inst, void *param)
@@ -118,8 +115,8 @@ HWND WINAPI WxrCreateWindowExW(DWORD ex, const WCHAR *cls, const WCHAR *name, DW
         }
         ex &= ~0x00200000u;
     }
-    /* layered CHILD windows are Win8+ too (WinUI 3 InputNonClientPointerSourceWinRT::CreateTransparentChildWindow: a transparent
-     overlay for caption hit-testing). Without WS_EX_LAYERED it is an ordinary child window: KNOWN GAP - it is not see-through. */
+    /* layered child windows are Win8+ too (WinUI 3's transparent overlay for caption hit-testing). Without
+       WS_EX_LAYERED it is an ordinary child window: known gap, it is not see-through. */
     if ((ex & WS_EX_LAYERED) && (style & WS_CHILD)) {
         static volatile LONG nl;
         if (InterlockedIncrement(&nl) <= 10) {
@@ -134,8 +131,8 @@ HWND WINAPI WxrCreateWindowExW(DWORD ex, const WCHAR *cls, const WCHAR *name, DW
     }
     return CreateWindowExW(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
 }
-/* SetLayeredWindowAttributes (forced): the child windows that lost WS_EX_LAYERED above (Win7) - WinUI 3's caption-controls window
-   (Windowing.Core CTitleBar::CreateCaptionControlsWindow fail-fasts when this fails). Accepted without effect for non-layered children. */
+/* SetLayeredWindowAttributes (forced): child windows that lost WS_EX_LAYERED above (WinUI 3's caption-controls
+   window fail-fasts when this fails). Accepted without effect for non-layered children. */
 __declspec(dllexport) BOOL WINAPI WxrSetLayeredWindowAttributes(HWND h, COLORREF key, BYTE alpha, DWORD flags)
 {
     if (!(GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_LAYERED) && (GetWindowLongW(h, GWL_STYLE) & WS_CHILD)) {
@@ -146,18 +143,12 @@ __declspec(dllexport) BOOL WINAPI WxrSetLayeredWindowAttributes(HWND h, COLORREF
 static HWND g_corewnd;
 static HWND g_lastwnd_created;
 
-/* shcore's current-window tracker is host-side on Win10: it watches top-level windows and
-   tells XAML when the CoreWindow changes. Win7 has no such tracker, so the API-set shims
-   need to retain the callbacks and replay the event when our CoreWindow is created.
-
-   The ABI below is from the 10.0.19041.3636 kernelbase/shcore implementation:
-     RegisterWindowMonitorChangeListener(HWND, IWindowMonitorChangeListener *, UINT64 *);
-     RegisterCurrentWindowChangeListener(ICurrentWindowChangeListener *, UINT64 *);
-     UnregisterWindowMonitorChangeListener(HWND, UINT64);
-     UnregisterCurrentWindowChangeListener(UINT64);
-     GetCurrentWindow(HWND *);
-   Both listener interfaces are COM-like and CurrentWindowChanged/WindowMoved is slot 3
-   (IUnknown takes slots 0..2). */
+/* shcore's current-window tracker is host-side on Win10 and tells XAML when the CoreWindow changes. Win7 has none,
+   so the callbacks are kept and the event is replayed when our CoreWindow is created. ABI from 10.0.19041.3636:
+   RegisterWindowMonitorChangeListener(HWND, IWindowMonitorChangeListener *, UINT64 *),
+   RegisterCurrentWindowChangeListener(ICurrentWindowChangeListener *, UINT64 *),
+   UnregisterWindowMonitorChangeListener(HWND, UINT64), UnregisterCurrentWindowChangeListener(UINT64),
+   GetCurrentWindow(HWND *). CurrentWindowChanged / WindowMoved is slot 3 of both listeners. */
 typedef struct WxrWindowListener_ {
     void *obj;
     HWND hwnd;
@@ -433,10 +424,9 @@ __declspec(dllexport) BOOL WINAPI IsCurrentProcessGdiScaledX(void)
 {
     return FALSE;
 }
-/* PowerSettingRegisterNotification (Win8+, powrprof / api-ms-win-power-setting-l1-1-0), DEVICE_NOTIFY_CALLBACK (2): recipient =
-   {callback(context, type, setting), context}. WinUI 3's lifted compositor (dwmcorei CComposition::RegisterMonitorPowerNotification)
-   registers for the monitor/console display state and fails its engine start without it. Windows reports the current value right
-   after registering: here once, "on" (1), from a worker thread. No later changes are reported. */
+/* PowerSettingRegisterNotification (Win8+), DEVICE_NOTIFY_CALLBACK (2): recipient = {callback(context, type,
+   setting), context}. WinUI 3's dwmcorei registers for the display state and fails its engine start without it.
+   Reported once, "on" (1), from a worker thread, as Windows reports the current value; no later changes. */
 static void guid_str(const GUID *g, char *o);
 typedef ULONG(CALLBACK *PPOWERCB_)(PVOID ctx, ULONG type, PVOID setting);
 typedef struct {
@@ -486,12 +476,11 @@ __declspec(dllexport) DWORD WINAPI PowerSettingRegisterNotification(const GUID *
     *reg = r;
     return ERROR_SUCCESS;
 }
-/* DwmSetWindowAttribute (forced): Win7's DWM knows attributes 1..14 and fails the rest with E_INVALIDARG. Win8+/Win11 ones are
-   appearance requests (17 USE_HOSTBACKDROPBRUSH - WinUI 3's Theming_TryEnableHostBackdropBrush, whose failure broke the Gallery's
-   Window.SystemBackdrop assignment; 19/20 dark mode; 33 corner preference; 34-36 border/caption/text colour; 38 system backdrop):
-   accepted and ignored, except 38 and 20: a system backdrop (Mica 2, acrylic 3, tabbed 4: Win11's DWM draws it behind the window, and
-   pages such as Notepad's Settings are transparent over it) becomes Aero glass over the whole client area, and the window carries
-   "wxr.sysbackdrop" (type + 1) and "wxr.darkmode" (2 dark, 1 light) for dcomp, which draws a Mica-coloured tint under the content. */
+/* DwmSetWindowAttribute (forced): Win7's DWM knows attributes 1..14 and fails the rest with E_INVALIDARG. Newer ones
+   are appearance requests (17 host backdrop brush, 19/20 dark mode, 33 corners, 34-36 colours) and are accepted and
+   ignored, except 38 and 20: a system backdrop (Mica 2, acrylic 3, tabbed 4) becomes Aero glass over the whole
+   client area, and the window carries "wxr.sysbackdrop" (type + 1) and "wxr.darkmode" (2 dark, 1 light) for dcomp,
+   which draws a Mica-coloured tint under the content. */
 __declspec(dllexport) HRESULT WINAPI DwmSetWindowAttribute(HWND h, DWORD attr, const void *v, DWORD cb)
 {
     typedef HRESULT(WINAPI * F)(HWND, DWORD, const void *, DWORD);
@@ -538,9 +527,9 @@ __declspec(dllexport) HRESULT WINAPI DwmSetWindowAttribute(HWND h, DWORD attr, c
     }
     return f(h, attr, v, cb);
 }
-/* SetWindowCompositionAttribute (forced): Win7's user32 has it but not attribute 19 WCA_ACCENT_POLICY. WinUI 3's FrameworkUdk
-   Theming_TryEnableHostBackdropBrush uses it below build 19041-ish (ACCENT_ENABLE_HOSTBACKDROP = 5) and turns FALSE into E_FAIL,
-   which failed the Gallery's Window.SystemBackdrop. Accent requests are accepted without effect (backdrop = solid fallback). */
+/* SetWindowCompositionAttribute (forced): Win7's user32 lacks attribute 19 WCA_ACCENT_POLICY, which WinUI 3's
+   Theming_TryEnableHostBackdropBrush uses on older builds and turns a FALSE into E_FAIL. Accent requests are
+   accepted without effect. */
 typedef struct {
     DWORD attr;
     PVOID data;
@@ -565,9 +554,8 @@ __declspec(dllexport) BOOL WINAPI SetWindowCompositionAttribute(HWND h, WCADATA_
     }
     return r;
 }
-/* ext-ms-win-windowing-internal-l1-1-0 Windowing_DllGetActivationFactory(HSTRING cls, IActivationFactory **out): the OS's own windowing
-   classes (Windows 11). WinUI 3's Microsoft.UI.Windowing(.Core) asks it first (AppWindowTitleBar) and uses its own copy when the OS has
-   none. The generic thunk answered 0 = S_OK with *out untouched -> AV in AppWindow::GetTitleBar. */
+/* Windowing_DllGetActivationFactory(HSTRING cls, IActivationFactory **out): the OS's own windowing classes (Windows
+   11). WinUI 3's Windowing asks it first and uses its own copy when the OS has none, so it must fail cleanly. */
 __declspec(dllexport) HRESULT WINAPI Windowing_DllGetActivationFactory(void *cls, void **out)
 {
     (void)cls;
@@ -576,9 +564,8 @@ __declspec(dllexport) HRESULT WINAPI Windowing_DllGetActivationFactory(void *cls
     }
     return REGDB_E_CLASSNOTREG;
 }
-/* win32u NtCreateCompositionInputSink(desc, HANDLE *out) (WinUI 3 InputStateManager SystemInputSinkHelpers::CreateInputSinkForHwnd,
-   looked up at run time): on Win10 DWM routes input for the HWND through it. Here input reaches the app through wxrinput's hooks, so
-   - like dcomp's #1019 - a closable handle of our own is enough. */
+/* win32u NtCreateCompositionInputSink(desc, HANDLE *out): on Win10 DWM routes the HWND's input through it. Here
+   input reaches the app through wxrinput's hooks, so a closable handle of our own is enough (like dcomp's #1019). */
 __declspec(dllexport) NTSTATUS NTAPI NtCreateCompositionInputSink(void *desc, HANDLE *out)
 {
     (void)desc;

@@ -158,7 +158,8 @@ static int wxr_inject(HANDLE proc, const char *dll)
     WXR_OUT("  [wxr]  exe at %p: imports replaced in memory by %s (block at %p)\n", (void *)base, dll, rb);
     return 1;
 }
-/* VxKex is enabled per exact exe path (IFEO\<name>\VxKex_*\FilterFullPath + VerifierDlls=kexdll.dll), or inherited from a VxKex parent */
+/* VxKex is enabled per exact exe path (IFEO\<name>\VxKex_*\FilterFullPath + VerifierDlls=kexdll.dll), or inherited
+   from a VxKex parent */
 static int vxkex_enabled(const char *exe)
 {
     char key[400], sub[200], v[MAX_PATH];
@@ -376,9 +377,10 @@ static int wxr_resolve_aumid(const char *root, const char *aumid, char *exe, cha
                 }
             }
         }
-        /* Win10 passes the app's registered WinRT server name; ours is made up the same shape (wxrshell accepts any). Only to UWP
-         (CoreApplication) entry points: a full-trust desktop app gets its plain command line - Notepad 11 took the switch for a file
-         to open ("The system cannot find the path specified" on every start). */
+        /* Win10 passes the app's registered WinRT server name; ours is made up the same shape (wxrshell accepts
+           any). Only to UWP (CoreApplication) entry points: a full-trust desktop app gets its plain command line -
+           Notepad 11 took the switch for a file to open ("The system cannot find the path specified" on every
+           start). */
         if (fulltrust) {
             server[0] = 0;
         } else {

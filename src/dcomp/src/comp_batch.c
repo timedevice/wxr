@@ -114,7 +114,8 @@ void comp_batch_detach(CObj *co, ActiveAnim *a)
     }
     a->nb = 0;
 }
-/* the same bookkeeping for things that are not ActiveAnims (expression bindings: typemask 4 = InfiniteAnimation batches only) */
+/* the same bookkeeping for things that are not ActiveAnims (expression bindings: typemask 4 = InfiniteAnimation
+   batches only) */
 void comp_batch_attach_list(CObj *co, CObj **batches, int *nb, int typemask)
 {
     Compositor *c = (Compositor *)co;

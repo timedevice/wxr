@@ -1,6 +1,6 @@
-/* exprcheck <dcomp.dll> <file>: syntax check of composition expressions, one per line (UTF-8; '#' lines are comments), with the
-   layer's own parser (dcomp.dll WxrDcomp_ExprCheck: unknown names and members are wildcards). Prints the lines that do not parse.
-   Built by build.ps1 (target tools) as out\tools\exprcheck.exe. */
+/* exprcheck <dcomp.dll> <file>: syntax check of composition expressions, one per line (UTF-8; '#' lines are
+   comments), with the layer's own parser (dcomp.dll WxrDcomp_ExprCheck: unknown names and members are wildcards).
+   Prints the lines that do not parse. Built by build.ps1 (target tools) as out\tools\exprcheck.exe. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>

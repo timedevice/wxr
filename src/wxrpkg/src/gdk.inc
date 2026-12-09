@@ -174,8 +174,8 @@ out:
     return rc;
 }
 
-/* a game's Installers\GameInputRedist.msi -> <root>\Program Files\Microsoft GameInput\x64\GameInputRedist.dll (if newer).
-   0 = done or nothing to do, 1 = failed */
+/* a game's Installers\GameInputRedist.msi -> <root>\Program Files\Microsoft GameInput\x64\GameInputRedist.dll (if
+   newer). 0 = done or nothing to do, 1 = failed */
 static int gdk_gameinput(const WCHAR *pkgdir)
 {
     WCHAR msi[MAX_PATH], tmp[MAX_PATH], src[MAX_PATH], dstd[MAX_PATH], dst[MAX_PATH], sys[MAX_PATH], exe[MAX_PATH],

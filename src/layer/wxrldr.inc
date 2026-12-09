@@ -1,22 +1,11 @@
-/* wxrldr.inc - the WXR loader layer: runs Microsoft's unmodified Windows 10 files from a WXR root.  Included by wxrsys.c.
-
-   On by WXR_LOADER=1 (set by the launcher, wxrrun --wxr).  The launcher starts the app suspended and makes the exe's in-memory import
-   directory name only wxrsys.dll, so this DLL is loaded first; its DllMain (wxr_start) then
-     1. hooks ntdll!NtMapViewOfSection.  Every image mapped from <root>\Windows, <root>\WindowsApps or <root>\Layer\override (a "WXR module")
-        gets its import directory emptied in memory (the Win7 loader then binds nothing) and its entry point pointed at a stub (wxr_entry);
-     2. binds the exe's real imports (read from the exe file), then the loader continues.
-   wxr_entry runs before the module's own DllMain: it hides the module's base name from the Win7 loader when Win7 has a DLL of that name
-   (Win7 code importing dwrite.dll must keep getting Win7's), binds the module's imports and calls the real entry point.
-
-   Binding rules:
-     - an import name that is a file in the package graph, <root>\Layer\override or <root>\Windows\System32 (after the api-set -> sibling
-       table) binds to that file, loaded by full path (never KernelBase & co.);
-     - else the host: LoadLibrary(name) (Win7 + VxKex);
-     - per function: names on the forced list go to wxrsys when it exports them; else the module's export (forwarders through the same
-       rules); else wxrsys; else the same name in the classic Win7 DLLs; else a logging thunk (WxrUnimpl, returns 0).
-     - ordinal imports are named with <root>\Layer\ordmap\<dll>.txt (data\ordmap, made by tools\genordmap.py).
-   Delay loads: wxrsys's ResolveDelayLoadedAPI / ResolveDelayLoadsFromDll (forced) bind through the same rules.
-   Logs: [ldr] lines in wxrsys.log; WXR_LDRLOG=1 logs every binding. */
+/* wxrldr.inc - the WXR loader: runs Microsoft's unmodified Windows 10 files from a WXR root (WXR_LOADER=1, set by
+   the launcher). The launcher starts the app suspended with wxrsys.dll as the exe's only import, so wxr_start runs
+   first. It hooks NtMapViewOfSection: every image mapped from <root>\Windows, <root>\WindowsApps or
+   <root>\Layer\override (a "WXR module") gets its imports emptied and its entry point redirected to wxr_entry, which
+   binds the imports and then calls the real entry. A DLL name binds to the file in the package graph, Layer\override
+   or the image's System32 when there is one, else to the host's DLL. A function goes to wxrsys when it is on the
+   forced list, else to the module's export, wxrsys, the classic Win7 DLLs, or a logging thunk (WxrUnimpl). Ordinal
+   imports are named from Layer\ordmap\<dll>.txt. WXR_LDRLOG=1 logs every binding. */
 
 typedef struct {
     USHORT Length, MaximumLength;
@@ -116,7 +105,7 @@ static const char *const g_wxr_forced[] = {
         "AppXGetOSMaxVersionTested", "GetStringValueForManifestField", "GetProcessDpiAwarenessInternal",
         "SetProcessDpiAwarenessInternal", "GetWindowDpiAwarenessContext", "AreDpiAwarenessContextsEqual",
         "GetAwarenessFromDpiAwarenessContext",
-        /* new with the loader: delay loads of WXR modules bind through our rules (the host's would load the original names) */
+        /* delay loads of WXR modules bind through these rules */
         "ResolveDelayLoadedAPI", "ResolveDelayLoadsFromDll", "LoadLibraryExA", 0};
 static int wxr_forced(const char *n)
 {
@@ -132,11 +121,10 @@ static int wxr_forced(const char *n)
 static const char *const g_wxr_apisib[][2] = {
         {"ext-ms-win-rometadata-dispenser-l1-1-0.dll", "rometadata.dll"},
         {"api-ms-win-shell-namespace-l1-1-0.dll", "windows.storage.dll"},
-        /* the resource-manager apiset forwards to MrmCoreR's public export; leaving it as a logging thunk
-     turns a resource reference into an empty string and XAML then tries to construct Uri(''). */
+        /* the resource-manager apiset forwards to MrmCoreR's export: a logging thunk turned resource references into
+           empty strings */
         {"ext-ms-win-mrmcorer-resmanager-l1-1-0.dll", "mrmcorer.dll"},
-        /* search folder: SearchFolder.dll imports the winrt set (17 functions: scopes, result sets, IsMSSearchEnabled ...); with
-     logging thunks returning 0 every indexer query came back empty (Media Player library pages showed no tracks) */
+        /* SearchFolder.dll imports the search set; with logging thunks every indexer query came back empty */
         {"api-ms-win-winrt-search-folder-l1-1-0.dll", "windows.storage.search.dll"},
         {"ext-ms-win-search-folder-l1-1-0.dll", "searchfolder.dll"}};
 /* never bound to the image's copy: Win7's own core DLLs */
@@ -408,9 +396,8 @@ static WxrDll_ *wxr_dll(const char *name0)
     } else {
         m = r_LoadLibraryA(name);
     }
-    /* pin it: Windows pins statically imported DLLs, so a stray FreeLibrary is harmless there. WinUI 3's Microsoft.UI.Windowing does
-     GetModuleHandleW("Microsoft.UI.Windowing.Core.dll") ... FreeLibrary(it) - with our dynamic load (count 1) that unloaded Windowing.Core
-     under live objects (AV in AppWindow::GetTitleBar). */
+    /* pinned as Windows pins static imports: WinUI 3's Windowing frees Windowing.Core after GetModuleHandleW, which
+       unloaded it under live objects */
     if (m) {
         HMODULE pinned;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)m, &pinned);
@@ -624,8 +611,8 @@ static WxrMod_ *wxr_mod(BYTE *base)
     wxr_lock(0);
     return r;
 }
-/* Win7 binds static imports by base name: a WXR module whose name Win7 also has (dwrite, d2d1, propsys ...) is renamed in the loader's
-   list ("w10_<name>") so that Win7 DLLs importing that name keep getting Win7's. Loads by full path still find it. */
+/* Win7 binds static imports by base name: a WXR module whose name Win7 also has (dwrite, d2d1, propsys ...) is
+   renamed "w10_<name>" in the loader's list, so Win7 DLLs keep getting Win7's. Loads by full path still find it. */
 static void wxr_hide_name(WxrMod_ *r)
 {
     BYTE *peb = (BYTE *)__readgsqword(0x60);
@@ -657,8 +644,8 @@ static void wxr_hide_name(WxrMod_ *r)
 }
 static void wxr_fixups(WxrMod_ *r);
 static void wxr_note_delay(BYTE *b);
-/* once bound, the module's import directory goes back into its header: the Win7 loader is done with it, and code that walks imports to
-   patch them (wxrsys: windows.storage TryEnterCriticalSection, the mfcore/rtworkq scheduling hooks) must see a normal module */
+/* once bound, the import directory goes back into the header, so code that walks imports to patch them sees a normal
+   module */
 static void wxr_restore_imports(WxrMod_ *r)
 {
     IMAGE_NT_HEADERS64 *h = wxr_nt(r->base);
@@ -696,8 +683,8 @@ static BOOL WINAPI wxr_entry(HINSTANCE h, DWORD reason, LPVOID res)
     }
     return TRUE;
 }
-/* TLS callbacks run before the entry point: the module's first callback slot points here (the others at wxr_tls_nop); this binds the
-   imports on process attach and then calls the module's real callbacks in order */
+/* TLS callbacks run before the entry point: the module's first callback slot points here (the others at
+   wxr_tls_nop); this binds the imports on process attach and then calls the module's real callbacks in order */
 static VOID NTAPI wxr_tls_nop(PVOID h, DWORD reason, PVOID res)
 {
     (void)h;
@@ -787,8 +774,7 @@ static void wxr_on_map(BYTE *base, LONG st)
         return;
     }
     lstrcpynW(rel, nt + rl, MAX_PATH);
-    /* <root>\Program Files\: Win10 components WXR installs into the root (GameInput's GameInputRedist.dll, found through the machine overlay
-     HKLM\SOFTWARE\Microsoft\GameInput RedistDir and loaded by full path - Windows' own loader failed it on CheckTokenMembershipEx) */
+    /* <root>\Program Files\: Win10 components WXR installs into the root (GameInputRedist.dll), loaded by full path */
     if (_wcsnicmp(rel, L"\\Windows\\", 9) && _wcsnicmp(rel, L"\\WindowsApps\\", 13) &&
         _wcsnicmp(rel, L"\\Layer\\override\\", 16) && _wcsnicmp(rel, L"\\Program Files\\", 15)) {
         return;
@@ -834,8 +820,8 @@ static void wxr_on_map(BYTE *base, LONG st)
     } else {
         slog("[ldr] cannot unprotect the headers of %ls", path);
     }
-    /* TLS callbacks: the array holds VAs. When the loader still has to relocate the image (STATUS_IMAGE_NOT_AT_BASE) the values are
-     preferred-base VAs and will get the delta added, so ours are written minus that delta. */
+    /* TLS callbacks: the array holds VAs. When the loader still has to relocate the image (STATUS_IMAGE_NOT_AT_BASE)
+       the values are preferred-base VAs and will get the delta added, so ours are written minus that delta. */
     {
         IMAGE_DATA_DIRECTORY t = h->OptionalHeader.DataDirectory[9];
         if (t.VirtualAddress) {
@@ -881,7 +867,8 @@ static LONG NTAPI wxr_map_hook(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR z
     }
     return st;
 }
-/* inline hook of the ntdll syscall stub (mov r10,rcx; mov eax,N; syscall; ret; 5-byte nop) or of a hook someone already put there */
+/* inline hook of the ntdll syscall stub (mov r10,rcx; mov eax,N; syscall; ret; 5-byte nop) or of a hook someone
+   already put there */
 static int wxr_hook_map(void)
 {
     BYTE *f = (BYTE *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtMapViewOfSection"), *o;
@@ -988,10 +975,9 @@ __declspec(dllexport) LONG WINAPI ResolveDelayLoadsFromDll(void *parent, const c
     return (LONG)0xC0000135;
 } /* STATUS_DLL_NOT_FOUND */
 
-/* the module an api-set name stands for, for GetModuleHandleW (Win10 code probes api sets this way: CoreMessaging ties itself to a thread's
-   message loop only when ext-ms-win-rtcore-ntuser-window-ext answers). As with shimgen's shim DLLs, a contract counts as present when a WXR
-   module imports it (statically or delay-loaded); one Win7 cannot load is answered with wxrsys, whose GetProcAddress then also looks in the
-   classic DLLs. Contracts nobody imports stay absent. */
+/* The module an api-set name stands for, for GetModuleHandleW (Win10 code probes api sets this way). A contract
+   counts as present when a WXR module imports it; one Win7 cannot load is answered with wxrsys, whose GetProcAddress
+   also searches the classic DLLs. */
 static void wxr_note(const char *name0)
 {
     char name[96];
@@ -1028,8 +1014,8 @@ static void wxr_note_delay(BYTE *b)
         const char *dn = (const char *)(b + dd->DllNameRVA);
         WxrDll_ *d;
         wxr_note(dn);
-        /* a contract Win7 cannot load: bind its delay slots now (wxrsys / classic DLLs / ordmap / thunks, as shimgen's shim did). Left lazy,
-       the CRT delay helper would get only a stand-in handle and could not resolve ordinals through it (0xC06D007F). */
+        /* A contract Win7 cannot load: bind its delay slots now. Left lazy, the CRT delay helper could not resolve
+           ordinals through the stand-in handle (0xC06D007F). */
         if ((!_strnicmp(dn, "api-", 4) || !_strnicmp(dn, "ext-", 4)) && (d = wxr_dll(dn)) != NULL && !d->m &&
             dd->ImportNameTableRVA) {
             ULONGLONG *iat = (ULONGLONG *)(b + dd->ImportAddressTableRVA),
@@ -1078,9 +1064,8 @@ static HMODULE wxr_module_for(const char *name0)
     return d->m ? d->m : g_wxr_self;
 }
 
-/* plain-name LoadLibraryW/ExW of a DLL Win7's System32 does NOT have (e.g. WinUI 3's CoreMessagingXP: LoadLibraryW("CoreMessaging.dll")
-   for the system DispatcherQueue exports - VxKex's DLL rewrite answered with Kx.dll): the image's copy through the binding rules.
-   Names Win7 has keep Win7's behaviour (NULL = not handled here). */
+/* Plain-name LoadLibraryW/ExW of a DLL Win7's System32 does not have (WinUI 3 loads CoreMessaging.dll): the image's
+   copy, through the binding rules. Names Win7 has keep Win7's behaviour (NULL = not handled here). */
 static HMODULE wxr_plain_loadw(const WCHAR *n, HANDLE file, DWORD fl)
 {
     char a[96];
@@ -1101,9 +1086,8 @@ static HMODULE wxr_plain_loadw(const WCHAR *n, HANDLE file, DWORD fl)
     }
     WideCharToMultiByte(CP_ACP, 0, n, -1, a, sizeof a, NULL, NULL);
     if (GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES) {
-        /* Win7 has one too: Win7's, unless the image copy is already loaded for Win10 modules (their static imports took it, "listed as
-       w10_..."). Then a dynamic load from a Win10 module gets the same copy - AppxPackaging loads OpcServices.dll at run time and asked
-       Win7's for ordinal 13 (the bundle reader failed with 0x80070002). */
+        /* Win7 has one too: Win7's, unless the image's copy is already loaded for Win10 modules; then they share it
+           (AppxPackaging loads OpcServices.dll at run time). */
         if ((d = wxr_dll(a)) == NULL || !d->m || !d->wxr) {
             return NULL;
         }
@@ -1128,10 +1112,8 @@ static HMODULE wxr_plain_loadw(const WCHAR *n, HANDLE file, DWORD fl)
     return d->m;
 }
 
-/* LoadLibraryExA (forced, so only WXR modules get it): the C runtime's delay-load helper (__delayLoadHelper2, used by CoreMessaging & co.)
-   loads its DLLs with the original import names. shimgen had renamed those; here plain module loads take the binding rules (image/package
-   copy first, Win7's otherwise; a contract Win7 cannot load is answered with wxrsys like wxr_module_for). Data-file / special loads and
-   paths go to Win7 unchanged. */
+/* LoadLibraryExA (forced, WXR modules only): the CRT delay-load helper loads DLLs by their original import names,
+   which go through the binding rules. Data-file and path loads go to Win7 unchanged. */
 __declspec(dllexport) HMODULE WINAPI LoadLibraryExA(LPCSTR n, HANDLE file, DWORD fl)
 {
     static HMODULE(WINAPI * real)(LPCSTR, HANDLE, DWORD);
@@ -1155,9 +1137,8 @@ __declspec(dllexport) HMODULE WINAPI LoadLibraryExA(LPCSTR n, HANDLE file, DWORD
     return real(n, file, fl);
 }
 
-/* ---- the app window as the Win10 shell shows it: title, icon and taskbar identity from <root>\ProgramData\Shell\<AUMID>.ini (wxr sync) ----
-   Title = DisplayName (WXR_WINDOW_TITLE overrides), icon = the .ico made from the manifest logo, System.AppUserModel.ID = the AUMID (the
-   taskbar groups the app's windows with its Start-menu shortcut and pins it), RelaunchCommand = wxr.exe activate <AUMID>. */
+/* The app window as the Win10 shell shows it, from <root>\ProgramData\Shell\<AUMID>.ini: title, icon, AppUserModelID
+   (taskbar grouping and pinning) and RelaunchCommand (wxr.exe activate <AUMID>). */
 static void wxr_pv_set(void *ps, DWORD pid, const WCHAR *s)
 {
     static const GUID fmt = {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}};
@@ -1238,11 +1219,9 @@ static void wxr_window_decorate(HWND h)
 }
 
 #include "../common/wxr_mica.h"
-/* ---- splash screen: what Win10's shell shows from the manifest until the app's first frame ----
-   An owned popup exactly over the CoreWindow's client area (a child window would clip the app's first frames away) paints SplashColor and the SplashImage (centred, at its logical size: the image's
-   pixels / SplashScale%, times the screen scale). It goes away at the second frame dcomp presents after the app's activation returned
-   (WxrFramePresented, called by dcomp after each Present), or after 20 s. SplashColor "transparent" is the accent colour, as on Win10 (here
-   Win7's glass colour, GetUserColorPreference); a manifest with no colour gets a light tint of the wallpaper (wxr_mica.h). */
+/* Splash screen until the app's first frame: an owned popup over the CoreWindow's client area paints SplashColor and
+   SplashImage. It goes at the second frame dcomp presents after activation, or after 20 s. "transparent" means the
+   accent colour; no colour gives a light tint of the wallpaper. */
 static HWND g_splash, g_splash_parent;
 static volatile LONG g_splash_ready, g_splash_frames;
 static void *g_splash_img;
@@ -1479,7 +1458,8 @@ static void wxr_start(HINSTANCE self)
     }
     g_wxr_on = 1;
     slog("[ldr] WXR loader layer on: root %ls (%ls), image %ls", g_wxr_root, g_wxr_rootnt, g_wxr_img);
-    /* the exe: its real import directory is in the file (the launcher replaced the in-memory one with a single import of wxrsys) */
+    /* the exe: its real import directory is in the file (the launcher replaced the in-memory one with a single
+       import of wxrsys) */
     GetModuleFileNameW(NULL, exe, MAX_PATH);
     if (ent) {
         HANDLE f = CreateFileW(exe, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
@@ -1511,15 +1491,10 @@ static void wxr_start(HINSTANCE self)
     crash_log_install();
 }
 
-/* module fixups that used to be file patches or fixed-address code elsewhere */
-/* Windows.UI.Xaml 19041.3803: XAML alpha masks (TextBlock/Image/Shape.GetAlphaMask, used by apps for DropShadow.Mask - the Store does)
-   rasterise the element with D2D into a WIC bitmap target on a WARP device (AlphaMask::Impl::UpdateIfAvailable -> EnsureBackingSurface,
-   ConnectBackingSurface, RasterizeElement -> WinTextCore::CreateSharedD2DResources). Win7's WARP cannot do what Win10's D2D asks of it
-   (0x88990024; a hardware device fails too), and AlphaMask::Impl::Ensure fail-fasts on any error -> the app dies whenever such content renders.
-   Rasterising works for most content, and masks are not only for shadows: the Store shows its nav pane and search box through them, so
-   an always-empty mask hides those (tried first; wrong). So UpdateIfAvailable (RVA 0x133D70) is wrapped: the original runs, and only a
-   failure is turned into S_OK (that element's mask stays as it was, logged). Applied only when the prologues of UpdateIfAvailable and
-   RasterizeElement (0x8C0110) match. */
+/* Module fixups, each applied only when the bytes match. Windows.UI.Xaml 19041.3803: alpha masks (GetAlphaMask,
+   DropShadow.Mask) are rasterised with D2D on a WARP device, which on Win7 cannot do everything asked (0x88990024),
+   and AlphaMask::Impl::Ensure fail-fasts on any error. UpdateIfAvailable (RVA 0x133D70) is wrapped so a failure
+   becomes S_OK and that mask stays as it was. Applied only when it and RasterizeElement (0x8C0110) match. */
 typedef HRESULT (*PAMUPD_)(void *, void *, void *, void *);
 static PAMUPD_ g_amupd_real;
 static HRESULT am_update_hook(void *impl, void *elem, void *a3, void *a4)
@@ -1572,10 +1547,8 @@ static void wxr_fix_alphamask(WxrMod_ *r)
     VirtualProtect(f, 12, old, &old);
     FlushInstructionCache(GetCurrentProcess(), f, 12);
     slog("[ldr] XAML alpha masks: AlphaMask::Impl::UpdateIfAvailable wrapped (failures -> S_OK, no fail-fast)");
-    /* RasterizeElement's own fail-fast: CD2DRenderTarget<...>::EndDraw (0x62B910, XAML's wrapper of ID2D1RenderTarget::EndDraw) returns
-     device-lost errors to the caller and fail-fasts on every other one (Win7 WARP: 0x88990024). Its `je` after IsDeviceLostError
-     (0x62B945: 74 09 -> fail-fast block) now goes to the success exit (74 3B -> 0x62B982): device lost behaves as before, any other
-     EndDraw error counts as drawn (that mask may stay partly empty). */
+    /* RasterizeElement's other fail-fast: XAML's EndDraw wrapper (0x62B910) fail-fasts on every error but device
+       lost. Its je at 0x62B945 (74 09) now goes to the success exit (74 3B): other EndDraw errors count as drawn. */
     {
         static const BYTE ed[] = {0x8B, 0xD8, 0x85, 0xC0, 0x79, 0x46, 0x8B, 0xC8, 0xE8,
                                   0x75, 0x02, 0xB8, 0xFF, 0x84, 0xC0, 0x74, 0x09, 0xE8};
@@ -1591,10 +1564,9 @@ static void wxr_fix_alphamask(WxrMod_ *r)
     }
 }
 
-/* Windows.UI.Xaml 19041.3803: OnFailure<423> (RVA 0x26B130) is XAML's failure tracer - every failing IFC level calls it with the HRESULT,
-   so its callers are XAML's failure chain (the one HRESULT RoReportUnhandledError shows comes from the outermost level). Logged with the
-   caller (each site at most 3 times), then the original runs. Its prologue has a RIP-relative load (the stack cookie) at +9: the trampoline
-   carries it as an absolute load. */
+/* Windows.UI.Xaml 19041.3803: OnFailure<423> (RVA 0x26B130) is XAML's failure tracer, called with each failing
+   HRESULT. Logged with the caller (each site at most 3 times), then the original runs; its RIP-relative stack-cookie
+   load at +9 becomes an absolute load in the trampoline. */
 static void (*g_xfail_real)(HRESULT);
 static void xfail_hook(HRESULT hr)
 {
@@ -1663,8 +1635,8 @@ static void wxr_hook_xaml_failures(WxrMod_ *r)
     slog("[ldr] XAML failure log: OnFailure hooked");
 }
 
-/* generic inline hook: the first n prologue bytes (n >= 12, whole instructions, nothing RIP-relative) must equal `pro`; returns the
-   trampoline that runs the original, or NULL (logged by the caller) */
+/* generic inline hook: the first n prologue bytes (n >= 12, whole instructions, nothing RIP-relative) must equal
+   `pro`; returns the trampoline that runs the original, or NULL (logged by the caller) */
 static void *wxr_hook(BYTE *f, const BYTE *pro, int n, void *hook)
 {
     BYTE *t;
@@ -1696,9 +1668,9 @@ static void *wxr_hook(BYTE *f, const BYTE *pro, int n, void *hook)
     return t;
 }
 
-/* twinapi.appcore 19041: CoreApplicationViewTitleBar::get_Height (RVA 0x18F00) returns its cached value or asks the frame host
-   (ApplicationFrameHost on Win10) - there is none here, so 0. Apps that draw their own title bar row size it from this (the Store's
-   "Microsoft Store" title text was laid out 0 wide). 0 -> 32, Win10's caption height at 100 %. */
+/* twinapi.appcore 19041: CoreApplicationViewTitleBar::get_Height (RVA 0x18F00) asks the frame host, which does not
+   exist here, and returns 0; apps that size their own title bar from it laid it out 0 high. 0 -> 32, Win10's caption
+   height at 100 %. */
 typedef HRESULT (*PTBH_)(void *, double *);
 static PTBH_ g_tbh_real;
 static HRESULT (*g_tb_visible_real)(void *, unsigned char *);
@@ -1749,15 +1721,11 @@ static void wxr_fix_titlebar(WxrMod_ *r)
     slog("[ldr] twinapi.appcore: CoreApplicationViewTitleBar.Height 0 -> 32");
 }
 
-/* Microsoft.UI.Input (WinAppSDK in the WinUI 3 Gallery, image size 0x186000): InputSiteWinRT::IsPointerInputOnUIThread (RVA 0x216D0)
-   decides where mouse/pointer input is processed. It is true only when an InputSiteHwndWinRT is already attached, but
-   PointerInputObserverWinRT::RuntimeClassInitialize asks during the input-site window's creation, before the attachment -> false ->
-   input-thread mode, where Win10's composition input sinks deliver WM_POINTER to the input thread (no Win7 equivalent; clicks were
-   ignored, only the wheel worked). True = UI-thread mode: the observer emulates mouse-in-pointer from the legacy mouse messages that
-   wxrinput.inc forwards to the input site. Applied only on an exact prologue match, per build (RVAs from Microsoft's public PDBs):
-     WinUI Gallery's WinAppSDK (2.5 experimental, PDB 7E317994...): 0x216D0
-     Windows App Runtime 2.7 (Notepad 11, Paint 11; PDB 79015684...): 0x1CB00 - Notepad's menus, tabs and toolbar ignored clicks
-   Windows App Runtime 1.8 (App Installer) has no such method; its input-thread choice is made elsewhere (not handled yet). */
+/* Microsoft.UI.Input: InputSiteWinRT::IsPointerInputOnUIThread is asked before the input site is attached and
+   answers false, which picks input-thread mode; that needs Win10's composition input sinks, so clicks were ignored.
+   Forced true: the observer then emulates pointer input from the mouse messages wxrinput.inc forwards. Exact
+   prologue match per build: WinAppSDK 2.5 experimental (Gallery) RVA 0x216D0, Windows App Runtime 2.7 (Notepad,
+   Paint) 0x1CB00. Runtime 1.8 (App Installer) has no such method (not handled yet). */
 static void wxr_fix_winui_input(WxrMod_ *r)
 {
     static const BYTE pro_gallery[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0xC7, 0x44, 0x24, 0x20, 0xFE,
@@ -1792,8 +1760,8 @@ static void wxr_fix_winui_input(WxrMod_ *r)
     }
     slog("[ldr] Microsoft.UI.Input: unknown build, pointer input stays on the input thread (clicks will not work)");
 }
-/* every IAT slot of a WXR module that holds fn_old gets fn_new (matches by bound address: name and ordinal imports alike); delay-load
-   slots count once bound (ResolveDelayLoadsFromDll first) */
+/* every IAT slot of a WXR module that holds fn_old gets fn_new (matches by bound address: name and ordinal imports
+   alike); delay-load slots count once bound (ResolveDelayLoadsFromDll first) */
 static int wxr_iat_swap1(ULONGLONG *ft, void *fn_old, void *fn_new)
 {
     int n = 0;
@@ -1830,7 +1798,8 @@ static int wxr_iat_swap(WxrMod_ *r, void *fn_old, void *fn_new)
     }
     return n;
 }
-/* <root>\Users\<user>\AppData\Local (created): the local appdata of Win10 components whose caches would otherwise collide with Win7's */
+/* <root>\Users\<user>\AppData\Local (created): the local appdata of Win10 components whose caches would otherwise
+   collide with Win7's */
 static int wxr_user_localappdata(WCHAR *p)
 {
     static const WCHAR *const sub[] = {L"", L"\\AppData", L"\\AppData\\Local"};
@@ -1847,15 +1816,11 @@ static int wxr_user_localappdata(WCHAR *p)
     }
     return 1;
 }
-/* Win10 propsys keeps its property schema cache in %ProgramData%\Microsoft\Windows\Caches with Global\ objects named after that path
-   (GetCachePath, GetObjectNamePrefix) - the files and objects Win7's propsys uses, in the same format (cversions.2). Win10 propsys took
-   Win7's cached global mapping as valid and never merged its own system schema (SystemResources\propsys.dll.mun): Win10-only names such
-   as System.Devices.InterfaceClassGuid did not resolve (0x8002802B), so Windows.Devices.Enumeration could not parse a device selector
-   (Media Player's CD drive lookup). Two changes, for the image's propsys only:
-     - its ProgramData is <root>\ProgramData: its own Win10 cache (built-in schema plus the .propdesc files registered on this machine);
-     - its shared objects are Local\ (Windows' own prefix for per-user caches): a user process may not create Global\ file mappings
-       (no SeCreateGlobalPrivilege; Windows builds the Global\ cache at setup), so it could not build that cache and every process ran
-       without one. GetObjectNamePrefix(flags) returns Local\ for bit 0: `and ecx, 1` -> `or ecx, 1` (19041.3803, bytes checked). */
+/* Win10 propsys keeps its schema cache in %ProgramData%\Microsoft\Windows\Caches with Global\ objects named after
+   that path, the same names Win7's propsys uses; it took Win7's cache as its own and Win10-only properties did not
+   resolve. For the image's propsys only: its ProgramData is <root>\ProgramData, and its shared objects are Local\ (a
+   user process may not create Global\ mappings): GetObjectNamePrefix's `and ecx, 1` -> `or ecx, 1` (19041.3803,
+   bytes checked). */
 static DWORD WINAPI wxr_propsys_getenv(LPCWSTR name, LPWSTR buf, DWORD n)
 {
     WCHAR p[MAX_PATH];
@@ -1900,10 +1865,8 @@ static void wxr_fix_propsys(WxrMod_ *r)
     }
     slog("[ldr] propsys: own schema cache in %ls\\ProgramData, Local\\ objects (%d import(s))", g_wxr_root, a);
 }
-/* Win10 StructuredQuery (the AQS parser: Windows.Devices.Enumeration selectors, Windows.Storage queries) keeps its compiled schema in
-   <local appdata>\Microsoft\Windows\<LCID>\StructuredQuerySchema.bin - the file Win7's StructuredQuery writes from Win7's property schema.
-   Win10's loaded Win7's file: Win10-only properties were unknown words (System.Devices.InterfaceClassGuid:=... -> "Full text search is
-   not supported", E_INVALIDARG). Its local appdata is <root>\Users\<user>\AppData\Local, where it builds its own from Win10 propsys. */
+/* Win10 StructuredQuery (the AQS parser) read the compiled schema Win7's writes in local appdata, so Win10-only
+   properties were unknown. Its local appdata is <root>\Users\<user>\AppData\Local, where it builds its own. */
 static HRESULT WINAPI wxr_sq_profpath(DWORD type, HANDLE tok, WCHAR *buf, DWORD cch)
 {
     WCHAR p[MAX_PATH];
@@ -1927,8 +1890,8 @@ static void wxr_fix_structuredquery(WxrMod_ *r)
     n = wxr_iat_swap(r, (void *)GetBasicProfileFolderPath, (void *)wxr_sq_profpath);
     slog("[ldr] StructuredQuery: schema binary under %ls\\Users\\<user>\\AppData\\Local (%d import(s))", g_wxr_root, n);
 }
-/* Windows.Devices.Custom (CustomDevice: Media Player's CD access): device opens and IOCTLs logged - the first 60 calls, then every
-   failure other than pending I/O, and every open/cancel (diagnosing CD ripping) */
+/* Windows.Devices.Custom (Media Player's CD access): logs device opens and IOCTLs - the first 60 calls, then
+   failures other than pending I/O, and every open and cancel */
 static BOOL WINAPI wxr_cd_ioctl(HANDLE h, DWORD code, void *in, DWORD nin, void *out, DWORD nout, DWORD *ret,
                                 OVERLAPPED *ov)
 {
@@ -1993,12 +1956,10 @@ static void wxr_fix_customdevice(WxrMod_ *r)
     b = wxr_iat_swap(r, (void *)CreateFileW, (void *)wxr_cd_open); /* the layer's (forced) CreateFileW */
     slog("[ldr] Windows.Devices.Custom: device I/O logged (%d/%d/%d import(s))", a, b, c);
 }
-/* CoreMessaging 19041 (UserAdapter): work at its lowest priority ("after input and paint") is scheduled with SetTimer(adapter, 1, 0)
-   (helper at RVA 0x137C4: hwnd, elapse). Win7 delivers that WM_TIMER at the next timer tick, 10..16 ms later, and XAML hands its deferred
-   messages to CoreMessaging one per such round: the few hundred IsEnabledChanged of a page of buttons (Calculator's mode switch) took
-   4..5 s, a key press's chain of work up to a second or two. A zero-elapse request is noted for the thread here; the pump
-   (CoMsgWaitInProcessEvents) posts that WM_TIMER itself as soon as no input, posted message or paint is queued. The real timer stays as
-   the fallback (the handler's own SetTimer(.., 0x7FFFFFFF) replaces it once the posted one has run). */
+/* CoreMessaging 19041 schedules its lowest-priority work with SetTimer(adapter, 1, 0) (helper at RVA 0x137C4). Win7
+   delivers it at the next timer tick, 10-16 ms later, one item per round (Calculator's mode switch took 4-5 s). The
+   zero-elapse request is noted here and the pump (CoMsgWaitInProcessEvents) posts the WM_TIMER as soon as nothing
+   else is queued; the real timer stays as the fallback. */
 WXR_THREAD_VAR(HWND, t_cmzero)
 #define t_cmzero (*t_cmzero_ptr())
 typedef UINT_PTR (*PCMST_)(HWND, UINT);

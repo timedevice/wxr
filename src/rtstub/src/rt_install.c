@@ -174,8 +174,8 @@ static void set_state(QItem *q, int st)
     }
 }
 
-/* ---- running the engine ---- */
-/* runs wxrpkg store <what> [--check] --progress; calls line(ctx, text) for every output line; returns the exit code, -1 if it did not start */
+/* ---- running the engine ---- runs wxrpkg store <what> [--check] --progress; calls line(ctx, text) for every output
+   line; returns the exit code, -1 if it did not start */
 static int run_engine(const WCHAR *what, int check, HANDLE *procOut, void (*line)(void *, const char *), void *ctx)
 {
     WCHAR root[MAX_PATH], exe[MAX_PATH], cmd[MAX_PATH + 400];

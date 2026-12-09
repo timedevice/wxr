@@ -1,11 +1,11 @@
-/* wxrinput.inc - mouse as pointer input on Win7, included by wxrsys.c.
-   Win10's CoreWindow and XAML read only WM_POINTER* messages and GetPointerInfo (on Win10, mouse-in-pointer is always on for UWP processes);
-   Win7 has neither. A WH_GETMESSAGE hook on the thread that enables mouse-in-pointer rewrites its mouse messages into WM_POINTER* before
-   anyone sees them, and keeps the state GetPointerInfo & co. report: the mouse is pointer id 1, PT_MOUSE, primary.
-   XAML also needs QuirkIsEnabled(0x20046) (wxrsys.c) to take its subclassed-CoreWindow input path. */
+/* wxrinput.inc - mouse as pointer input on Win7. Win10's CoreWindow and XAML read only WM_POINTER* and
+   GetPointerInfo (mouse-in-pointer is always on for UWP processes); Win7 has neither. A WH_GETMESSAGE hook on the
+   thread that enables mouse-in-pointer rewrites its mouse messages into WM_POINTER* and keeps the state
+   GetPointerInfo & co. report: the mouse is pointer id 1, PT_MOUSE, primary. XAML also needs QuirkIsEnabled(0x20046)
+   (wxrsys.c). */
 #define IN_POINTER_ID 1
-/* POINTER_INFO.sourceDevice of the mouse: ninput's ProcessFrameHistory rejects a frame without one (0x80400003), and XAML then never sees
-   a Tapped (nav menu items, pivot headers). Any non-NULL handle will do; it only identifies the device. */
+/* POINTER_INFO.sourceDevice of the mouse: ninput rejects a frame without one, and XAML then never sees a Tapped. Any
+   non-NULL handle will do. */
 #define IN_MOUSE_DEVICE ((HANDLE)(ULONG_PTR)0x55573701)
 #define IN_PT_MOUSE     4
 typedef struct InPointerInfo { /* POINTER_INFO (Win8 SDK), 96 bytes on x64 */
@@ -156,9 +156,8 @@ static void in_translate(MSG *m)
     g_in_pi.pointerFlags = flags;
     g_in_pi.sourceDevice = IN_MOUSE_DEVICE;
     g_in_pi.hwndTarget = m->hwnd;
-    /* "himetric" = pixels on purpose: Windows.UI's PointerPoint maps the himetric location through GetPointerDeviceRects (device rect ->
-     display rect), and both rects are the virtual screen in pixels. Real himetric made Position ~26x too large (slider seek jumped to the
-     end, scrollbar thumbs dragged far too fast). */
+    /* "himetric" = pixels on purpose: PointerPoint maps the himetric location through GetPointerDeviceRects, and
+       both rects are the virtual screen in pixels */
     g_in_pi.ptPixelLocation = pt;
     g_in_pi.ptPixelLocationRaw = pt;
     g_in_pi.ptHimetricLocation = pt;
@@ -171,14 +170,15 @@ static void in_translate(MSG *m)
     g_in_pi.PerformanceCount = (UINT64)qpc.QuadPart;
     g_in_pi.ButtonChangeType = change;
     in_lock(0);
-    /* wParam: low word pointer id, high word POINTER_MESSAGE_FLAG_* (= the low 16 pointer-flag bits); the wheel carries its delta there instead */
+    /* wParam: low word pointer id, high word POINTER_MESSAGE_FLAG_* (= the low 16 pointer-flag bits); the wheel
+       carries its delta there instead */
     hi = msg == WM_MOUSEWHEEL ? (WORD)GET_WHEEL_DELTA_WPARAM(m->wParam) : (WORD)(flags & 0xFFFF);
     if ((msg != WM_MOUSEMOVE || g_in_log < 3) && InterlockedIncrement(&g_in_log) <= 30) {
         slog("[input] mouse 0x%x -> pointer 0x%x at (%ld,%ld) flags 0x%x hwnd %p", msg, newmsg, pt.x, pt.y, flags,
              (void *)m->hwnd);
     }
-    /* the edited MSG is not what gets dispatched here (XAML's subclass still saw the mouse messages), so the pointer message is sent to the
-     window directly: XAML's CoreWindowSubclassProc and CoreWindow's WindowServer both handle WM_POINTER* in the window procedure */
+    /* the edited MSG is not what gets dispatched, so the pointer message is sent to the window directly: XAML's
+       CoreWindowSubclassProc and CoreWindow's WindowServer both handle WM_POINTER* in the window procedure */
     m->message = newmsg;
     m->wParam = MAKEWPARAM(IN_POINTER_ID, hi);
     m->lParam = MAKELPARAM((short)pt.x, (short)pt.y);
@@ -218,8 +218,7 @@ static int in_is_client_mouse(const MSG *m)
     }
     return (LRESULT)hit == HTCLIENT;
 }
-/* per-thread state through TlsAlloc: __declspec(thread) variables turned out to be SHARED between threads in wxrsys (the UI thread saw another
-   thread's hook and never installed its own) */
+/* per-thread state through TlsAlloc: gcc ignores __declspec(thread) (see WXR_THREAD_VAR in wxrsys.c) */
 typedef struct {
     int sending, selective;
     HHOOK hook;
@@ -243,11 +242,10 @@ static InTls_ *in_tls(void)
     return p;
 }
 #define t_in_sending (in_tls()->sending)
-/* WinUI 3 (Microsoft.UI.Input): pointer input reaches the hidden InputSiteWindowClass child as WM_POINTER*, routed on Win10 by DWM through
-   composition input sinks (ours are inert). Only the wheel is handled as a legacy mouse message there. Threads that create an input-site window
-   get a SELECTIVE rewrite: mouse messages for a Microsoft.UI.Content.DesktopChildSiteBridge window are delivered as WM_POINTER* to its
-   InputSiteWindowClass child, and those already aimed at an input site (capture) likewise; the title-bar windows (non-client pointer source,
-   caption controls) keep their legacy mouse messages (dragging works that way). */
+/* WinUI 3 (Microsoft.UI.Input): pointer input reaches the hidden InputSiteWindowClass child as WM_POINTER*, routed
+   on Win10 by DWM. Threads that create an input-site window get a selective rewrite: mouse messages for a
+   DesktopChildSiteBridge window, or already aimed at an input site (capture), are delivered to its
+   InputSiteWindowClass child; the title-bar windows keep their legacy mouse messages (dragging works that way). */
 #define t_in_selective (in_tls()->selective)
 static HWND in_site_target(HWND h)
 {
@@ -279,15 +277,16 @@ static LRESULT CALLBACK in_getmsg_hook(int code, WPARAM wp, LPARAM lp)
         }
     }
     gti.cbSize = sizeof gti;
-    /* Windows' own move/size loop pumps the mouse messages through this hook too; it must see them, or a drag freezes and cancels */
+    /* Windows' own move/size loop pumps the mouse messages through this hook too; it must see them, or a drag
+       freezes and cancels */
     if (code == HC_ACTION && wp == PM_REMOVE && lp && !t_in_sending &&
         !(GetGUIThreadInfo(GetCurrentThreadId(), &gti) &&
           (gti.flags & (GUI_INMOVESIZE | GUI_INMENUMODE | GUI_SYSTEMMENUMODE)))) {
         MSG *m = (MSG *)lp, p = *m;
         HWND site = NULL;
-        /* WinUI 3 threads (selective): Microsoft.UI.Input emulates mouse-in-pointer ITSELF from legacy mouse messages at the input site
-       (PointerInputObserverWinRT [+0x300], switched off by the first WM_POINTER with id 1) - so no translation there: mouse messages for the
-       content window (DesktopChildSiteBridge) are forwarded unchanged to its input site, as Win10's input routing delivers them. */
+        /* WinUI 3 threads (selective): Microsoft.UI.Input emulates mouse-in-pointer itself from legacy mouse
+           messages at the input site, so no translation there: mouse messages for the content window are forwarded
+           unchanged to its input site, as Win10's input routing delivers them. */
         if (t_in_selective) {
             if (m->message >= WM_MOUSEFIRST && m->message <= WM_MOUSELAST && m->message != WM_MOUSEWHEEL &&
                 (site = in_site_target(m->hwnd)) && site != m->hwnd) {
@@ -320,7 +319,8 @@ static LRESULT CALLBACK in_getmsg_hook(int code, WPARAM wp, LPARAM lp)
             if (p.message != m->message && IsWindow(p.hwnd)) {
                 LRESULT r;
                 static volatile LONG n;
-                /* call the window procedure chain directly: Win7's SendMessage goes through win32k, which does not deliver the Win8 message numbers intact */
+                /* call the window procedure chain directly: Win7's SendMessage goes through win32k, which does not
+                   deliver the Win8 message numbers intact */
                 WNDPROC wproc = (WNDPROC)GetWindowLongPtrW(p.hwnd, GWLP_WNDPROC);
                 t_in_sending = 1;
                 r = wproc ? CallWindowProcW(wproc, p.hwnd, p.message, p.wParam, p.lParam) : 0;
@@ -343,7 +343,8 @@ static LRESULT CALLBACK in_getmsg_hook(int code, WPARAM wp, LPARAM lp)
     }
     return CallNextHookEx(NULL, code, wp, lp);
 }
-/* install the message rewrite once per thread (the thread that owns the CoreWindow calls the mouse-in-pointer enablers) */
+/* install the message rewrite once per thread (the thread that owns the CoreWindow calls the mouse-in-pointer
+   enablers) */
 #define t_in_hook (in_tls()->hook)
 static void in_install(const char *who)
 {
@@ -355,7 +356,8 @@ static void in_install(const char *who)
             return;
         }
     }
-    /* a full enabler (XAML's EnableMouseInPointer) on a WinUI input-site thread does not switch translation on: WinUI emulates it itself */
+    /* a full enabler (XAML's EnableMouseInPointer) on a WinUI input-site thread does not switch translation on:
+       WinUI emulates it itself */
     if (t_in_hook) {
         return;
     }
@@ -468,7 +470,8 @@ __declspec(dllexport) BOOL WINAPI IsMouseInPointerEnabled(void)
 {
     return TRUE;
 }
-/* the mouse is not a pointer *device* on Windows either: GetPointerDevice fails, there are no devices, transforms are identity (wine-uwp) */
+/* the mouse is not a pointer *device* on Windows either: GetPointerDevice fails, there are no devices, transforms
+   are identity (wine-uwp) */
 __declspec(dllexport) BOOL WINAPI GetPointerDevice(HANDLE dev, void *out)
 {
     static volatile LONG n;
@@ -491,8 +494,8 @@ __declspec(dllexport) BOOL WINAPI GetPointerDevices(UINT32 *count, void *devs)
     *count = 0;
     return TRUE;
 }
-/* Windows.UI's CPointerPointStatics::GetPointsHelper (PointerPoint.GetCurrentPoint) needs the mouse's rects (a failure becomes E_INVALIDARG
-   in every Button's OnPointerMoved): the device and display rectangles are both the virtual screen */
+/* PointerPoint.GetCurrentPoint needs the mouse's rects (a failure becomes E_INVALIDARG in every Button's
+   OnPointerMoved): the device and display rectangles are both the virtual screen */
 __declspec(dllexport) BOOL WINAPI GetPointerDeviceRects(HANDLE dev, RECT *dr, RECT *sr)
 {
     RECT v;

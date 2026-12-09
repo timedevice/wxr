@@ -1,7 +1,6 @@
-/* wxractivation.inc - WinRT activation: the class catalog of the image and the package graph. Included by wxrsys.c. */
-/* RoGetActivationFactory / RoActivateInstance of the image's DLLs come here (wxrbuiltin.inc): a "registry in code".
-   Resolution order: built-in stand-ins -> wxrstub.dll -> the catalog built by scanning the image's DLLs (and the app's manifests) for
-   the class names of DLLs that export DllGetActivationFactory -> the host's own implementation (VxKex). */
+/* wxractivation.inc - WinRT activation: the class catalog of the image and the package graph, a "registry in code".
+   Resolution order: built-in stand-ins (wxrbuiltin.inc) -> wxrstub.dll -> the catalog of the image's DLLs that
+   export DllGetActivationFactory (and the app's manifests) -> the host's own implementation (VxKex). */
 typedef struct {
     WCHAR cls[160];
     int dll;
@@ -106,8 +105,9 @@ static void scan_file(const WCHAR *path, int dll)
     }
     free(b);
 }
-/* in-process WinRT servers declared by the app's own manifest: <InProcessServer><Path>X.dll</Path><ActivatableClass ActivatableClassId="..."/> */
-/* wxrpackage.inc: install path of package-graph entry i (>= 1 = dependencies); 0 when there is none */
+/* in-process WinRT servers declared by the app's own manifest: <InProcessServer><Path>X.dll</Path><ActivatableClass
+   ActivatableClassId="..."/> wxrpackage.inc: install path of package-graph entry i (>= 1 = dependencies); 0 when
+   there is none */
 static int pkg_dep_path(int i, WCHAR *out);
 static void act_manifest_dir(const WCHAR *dir0)
 {
@@ -189,9 +189,9 @@ static void act_manifest_dir(const WCHAR *dir0)
     free(b);
     slog("[act] manifest %ls: %d activatable classes from in-process servers", dir, count);
 }
-/* Reg-free WinRT (Win10 1903+): the exe's embedded side-by-side manifest (RT_MANIFEST #1) lists
-   <asmv3:file name="X.dll"><winrtv1:activatableClass name="..."/></asmv3:file>. Self-contained Windows App SDK / WinUI 3 apps register
-   all of Microsoft.UI.* this way (no AppxManifest entries). X.dll is relative to the exe. Read before the image scan so these win. */
+/* Reg-free WinRT (Win10 1903+): the exe's embedded manifest (RT_MANIFEST #1) lists <asmv3:file
+   name="X.dll"><winrtv1:activatableClass name="..."/></asmv3:file>, X.dll relative to the exe. Self-contained
+   Windows App SDK apps register Microsoft.UI.* this way. Read before the image scan so these win. */
 static void act_sxs_exe(void)
 {
     WCHAR dir[MAX_PATH], *s;
@@ -316,8 +316,8 @@ static void act_init(void)
             *s = 0;
         }
     }
-    /* WXR (loader layer): the catalog is the image's own files under their original names - <root>\Layer\override first (our dcomp.dll),
-     then <root>\Windows\System32. KernelBase.dll is Win7's. */
+    /* WXR (loader layer): the catalog is the image's own files under their original names - <root>\Layer\override
+       first (our dcomp.dll), then <root>\Windows\System32. KernelBase.dll is Win7's. */
     if (g_wxr_on) {
         const WCHAR *dirs[2];
         int k;
@@ -370,7 +370,8 @@ static HMODULE act_load(int d)
     }
     return g_dllmod[d];
 }
-/* LoadLibraryW (forced; exported as "LoadLibraryW" through wxrsys.def so wxrsys's own calls keep kernel32's): the same rules as below */
+/* LoadLibraryW (forced; exported as "LoadLibraryW" through wxrsys.def so wxrsys's own calls keep kernel32's): the
+   same rules as below */
 HMODULE WINAPI WxrLoadLibraryW(LPCWSTR n)
 {
     HMODULE m = wxr_plain_loadw(n, NULL, 0);
@@ -386,11 +387,10 @@ __declspec(dllexport) HMODULE WINAPI LoadLibraryExW(LPCWSTR n, HANDLE file, DWOR
     if (!f) {
         f = (F)GetProcAddress(GetModuleHandleA("kernel32.dll"), "LoadLibraryExW");
     }
-    /* XAML asks DWriteCreateFactory for IDWriteFactory4 (Win10 1607+); Win7's dwrite 6.2 stops at IDWriteFactory1, so dynamic loads of
-     dwrite.dll get the image's Win10 copy (Win7's stays loaded for d2d1 & co under its own name). XAML loads dcomp.dll the same way
-     (LOAD_LIBRARY_SEARCH_SYSTEM32); Win7 has none, ours is in <root>\Layer\override. */
-    /* msftedit.dll: XAML's TextBox needs Win10's (RichEdit 8); once anything has loaded Win7's by name, a plain load returns that one and the
-     next TextBox failed (ShutdownTextServices missing, E_POINTER) */
+    /* XAML asks DWriteCreateFactory for IDWriteFactory4, and Win7's dwrite stops at IDWriteFactory1, so dynamic
+       loads of dwrite.dll get the image's Win10 copy (Win7's stays loaded under its own name). XAML loads dcomp.dll
+       the same way; ours is in <root>\Layer\override. msftedit.dll: XAML's TextBox needs Win10's (RichEdit 8), also
+       once something has loaded Win7's by name. */
     if (n && (!lstrcmpiW(n, L"dwrite.dll") || !lstrcmpiW(n, L"dcomp.dll") || !lstrcmpiW(n, L"d2d1.dll") ||
               !lstrcmpiW(n, L"msftedit.dll"))) { /* d2d1: Win7's 6.2 crashes on Win10 DWrite objects */
         alock(1);
@@ -416,9 +416,9 @@ __declspec(dllexport) HMODULE WINAPI LoadLibraryExW(LPCWSTR n, HANDLE file, DWOR
         return m;
     }
     m = f(n, file, fl);
-    /* A dynamic lookup of an absent API contract gets the same wxrsys stand-in as a static/delayed import and as GetModuleHandleW.
-     .NET Native/CsWinRT use this for api-ms-win-core-com-l1-1-0.dll before resolving CoIncrementMTAUsage. */
-    /* Only that contract: for any other one a failed load is the right answer (callers probe api sets this way). */
+    /* A dynamic lookup of an absent API contract gets the same wxrsys stand-in as a static import. .NET Native /
+       CsWinRT do this for api-ms-win-core-com-l1-1-0.dll before resolving CoIncrementMTAUsage. Only that contract:
+       for any other one a failed load is the right answer (callers probe api sets this way). */
     if (!m && n && !file && !(fl & 0x6A) && !_wcsicmp(n, L"api-ms-win-core-com-l1-1-0.dll")) {
         static volatile LONG nl;
         if (InterlockedIncrement(&nl) <= 20) {
@@ -427,8 +427,9 @@ __declspec(dllexport) HMODULE WINAPI LoadLibraryExW(LPCWSTR n, HANDLE file, DWOR
         SetLastError(ERROR_SUCCESS);
         return g_self;
     }
-    /* data-file loads of an image DLL's own name (XAML reads its error strings from LoadLibraryExW("windows.ui.xaml.dll", AS_DATAFILE)):
-     Win7 has no such file in System32, so hand out the image's en-US\<name>.mui, which carries the string tables */
+    /* data-file loads of an image DLL's own name (XAML reads its error strings from
+       LoadLibraryExW("windows.ui.xaml.dll", AS_DATAFILE)): Win7 has no such file in System32, so hand out the
+       image's en-US\<name>.mui, which carries the string tables */
     if (!m && n && (fl & 0x62) && !wcschr(n, L'\\')) {
         WCHAR p[MAX_PATH];
         int h = 0;
@@ -452,8 +453,8 @@ __declspec(dllexport) HMODULE WINAPI LoadLibraryExW(LPCWSTR n, HANDLE file, DWOR
             }
         }
     }
-    /* any other bare name of an image DLL that the system cannot find (XAML loads Windows.UI.Xaml.Controls.dll - TextCommandBarFlyout,
-     RevealBackgroundBrush - and its theme DLLs, Windows.UI.Xaml.Resources.*.dll, as data files from System32): the image's file */
+    /* any other bare name of an image DLL the system cannot find (XAML loads Windows.UI.Xaml.Controls.dll and its
+       theme DLLs as data files from System32): the image's file */
     if (m || !n || wcschr(n, L'\\') || wcschr(n, L'/')) {
         return m;
     }
@@ -469,9 +470,9 @@ __declspec(dllexport) HMODULE WINAPI LoadLibraryExW(LPCWSTR n, HANDLE file, DWOR
                 return m;
             }
         }
-        /* a packaged app's DLL loading a SIBLING by bare name (WinUI 3's Microsoft.UI.Xaml.dll loads Microsoft.UI.Xaml.Resources.19H1.dll as an
-       image-resource datafile; the Store/winget do likewise): on Windows the package directory is on the DLL search path, under WXR it is not,
-       so resolve the name against the CALLER module's own directory. Only taken when the normal load already failed and the file is really there. */
+        /* a packaged app's DLL loading a sibling by bare name (WinUI 3 loads Microsoft.UI.Xaml.Resources.19H1.dll as
+           a datafile): the package directory is on Windows' DLL search path but not here, so resolve the name
+           against the caller module's directory. Only when the normal load failed and the file is there. */
         {
             HMODULE cm = NULL;
             WCHAR cp[MAX_PATH], *sl;
@@ -497,9 +498,8 @@ __declspec(dllexport) HMODULE WINAPI LoadLibraryExW(LPCWSTR n, HANDLE file, DWOR
         return NULL;
     }
 }
-/* Win10 code probes api-set names with GetModuleHandleW (CoreMessaging's IsCurrentThreadUserInitialized asks for
-   ext-ms-win-rtcore-ntuser-window-ext-l1-1-0.dll and only then ties itself to the thread's message loop): the module the loader layer
-   binds that api set to (wxr_module_for: loaded now if nothing bound it yet; wxrsys for a contract Win7 cannot load). */
+/* Win10 code probes api-set names with GetModuleHandleW (CoreMessaging ties itself to the thread's message loop only
+   when ext-ms-win-rtcore-ntuser-window-ext answers): the module the loader binds that api set to (wxr_module_for). */
 __declspec(dllexport) HMODULE WINAPI GetModuleHandleW(LPCWSTR n)
 {
     typedef HMODULE(WINAPI * F)(LPCWSTR);
@@ -510,8 +510,9 @@ __declspec(dllexport) HMODULE WINAPI GetModuleHandleW(LPCWSTR n)
         f = (F)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetModuleHandleW");
     }
     m = f(n);
-    /* win32u.dll (Win10's syscall stubs) does not exist on Win7: wxrsys stands in, so GetProcAddress finds the few Nt* we implement
-     (NtCreateCompositionInputSink for WinUI 3's InputStateManager) and returns NULL for the rest, as a missing export would */
+    /* win32u.dll (Win10's syscall stubs) does not exist on Win7: wxrsys stands in, so GetProcAddress finds the few
+       Nt* we implement (NtCreateCompositionInputSink for WinUI 3's InputStateManager) and returns NULL for the rest,
+       as a missing export would */
     if (!m && n && g_wxr_on && !lstrcmpiW(n, L"win32u.dll")) {
         HMODULE self = NULL;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -540,8 +541,9 @@ __declspec(dllexport) HMODULE WINAPI GetModuleHandleW(LPCWSTR n)
     }
     return m;
 }
-/* Win8 token pseudo-handles: GetCurrentProcessToken() = -4, GetCurrentThreadToken() = -5, GetCurrentThreadEffectiveToken() = -6.
-   Win7's kernel rejects them (STATUS_INVALID_HANDLE; ApplicationData.Current queries TokenUser on -4). */
+/* Win8 token pseudo-handles: GetCurrentProcessToken() = -4, GetCurrentThreadToken() = -5,
+   GetCurrentThreadEffectiveToken() = -6. Win7's kernel rejects them (STATUS_INVALID_HANDLE; ApplicationData.Current
+   queries TokenUser on -4). */
 static HANDLE token_real(HANDLE h, int *own)
 {
     HANDLE t = NULL;
@@ -565,8 +567,8 @@ static HANDLE token_real(HANDLE h, int *own)
 static int pkg_appcontainer_for(void *ret_addr);
 /* wxrpackage.inc */
 static ULONG pkg_appcontainer_sid(BYTE *sid, ULONG cap);
-/* Win8 token classes Win7 does not know: 29 TokenIsAppContainer, 30 TokenCapabilities,
-   31 TokenAppContainerSid, 32 TokenAppContainerNumber. Returns 0 = handled, 1 = buffer too small, -1 = not one of them */
+/* Win8 token classes Win7 does not know: 29 TokenIsAppContainer, 30 TokenCapabilities, 31 TokenAppContainerSid, 32
+   TokenAppContainerNumber. Returns 0 = handled, 1 = buffer too small, -1 = not one of them */
 static int token_win8_class(int cls, void *buf, ULONG len, ULONG *ret, void *caller)
 {
     ULONG need;

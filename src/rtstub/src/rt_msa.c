@@ -416,8 +416,8 @@ static int user_ini(WCHAR *out)
     lstrcpyW(wcsrchr(out, L'\\') + 1, L"user.ini");
     return 1;
 }
-/* the "Microsoft account sign-in" component (environment.ini [components] msa, set by setup): when it is off, no account is used at
-   all - no credential is imported, read or redeemed, and the Store runs signed out. Not recorded (older roots) = on. */
+/* the msa component (environment.ini [components] msa): when off, no account is used at all and the Store runs
+   signed out. Not recorded (older roots) = on. */
 static int msa_enabled(void)
 {
     WCHAR p[MAX_PATH], v[8], *b;
@@ -460,7 +460,8 @@ void msa_set_user_cred(const char *token, ULONGLONG expiry, const WCHAR *id)
     ReleaseSRWLockExclusive(&g_lk);
     rt_log("user identity: credential stored (id %ls)", id && id[0] ? id : L"?");
 }
-/* load the persisted credential (and take over user.import). Caller holds the lock. 1 = a non-expired token is in g_usertoken. */
+/* load the persisted credential (and take over user.import). Caller holds the lock. 1 = a non-expired token is in
+   g_usertoken. */
 static int user_cred(const WCHAR *ini)
 {
     WCHAR w[9000], imp[MAX_PATH];
@@ -510,7 +511,8 @@ static int user_cred(const WCHAR *ini)
     return 0;
 }
 
-/* the consumer-enabled client the device-code sign-in used; a refresh token must be redeemed against the same client. */
+/* the consumer-enabled client the device-code sign-in used; a refresh token must be redeemed against the same
+   client. */
 #define USER_CLIENT "000000004C12AE6F"
 
 /* POST application/x-www-form-urlencoded to login.live.com<path>; answer malloc'ed, NULL on failure. */
@@ -610,10 +612,9 @@ static int json_int(const char *json, const char *key, int def)
     return (*p >= '0' && *p <= '9') ? atoi(p) : def;
 }
 
-/* Redeem the persisted refresh token for the service's USER access token (an RPS ticket, e.g. "EwAI...") at the OAuth
- * endpoint. The device-code sign-in gives, for scope service::www.microsoft.com::MBI_SSL, exactly the ticket the Store's
- * order needs - so no WS-Trust is involved on the user side. Caller holds the lock. *ttl = the ticket's lifetime (FILETIME
- * units) so it can be cached. A rotated refresh token in the answer is persisted. Answer malloc'ed, NULL on failure. */
+/* Redeem the refresh token for the service's user access token (an RPS ticket) at the OAuth endpoint; for scope
+   service::www.microsoft.com::MBI_SSL this is the ticket the Store's order needs. Caller holds the lock. *ttl = the
+   ticket's lifetime (FILETIME units). A rotated refresh token is persisted. Answer malloc'ed, NULL on failure. */
 static char *oauth_service_ticket(const WCHAR *ini, const char *service, const char *policy, ULONGLONG *ttl)
 {
     char *body = (char *)HeapAlloc(GetProcessHeap(), 0, 2048), scope[700], *resp, *at = NULL;
@@ -676,9 +677,8 @@ static char *oauth_service_ticket(const WCHAR *ini, const char *service, const c
     return at;
 }
 
-/* 1 = a non-expired USER ticket for this service/policy is delivered. Order of preference:
- *   (1) a minted ticket still in the 12 h cache, (2) a ticket handed in directly ([usertickets], e.g. the old bridge),
- *   (3) mint a fresh one from the persisted user credential. The Store's order wants this (a user identity claim), not the device ticket. */
+/* 1 = a non-expired user ticket for this service/policy is delivered: from the 12 h cache, else one handed in
+   directly ([usertickets]), else minted from the persisted credential. */
 int msa_user_ticket(const WCHAR *service, const WCHAR *policy, WCHAR *ticket, int cap, WCHAR *id, int idcap)
 {
     WCHAR ini[MAX_PATH], key[520], val[9000], *comma;

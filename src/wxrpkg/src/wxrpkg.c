@@ -804,7 +804,8 @@ static int lang_match(const WCHAR *a, const WCHAR *b, int exact)
     }
     return la == lb && !_wcsnicmp(a, b, la);
 }
-/* bundle: choose the x64 (or neutral) application package + resource packs for the user's language and scale, copy them to tmp */
+/* bundle: choose the x64 (or neutral) application package + resource packs for the user's language and scale, copy
+   them to tmp */
 static int load_bundle(const WCHAR *path, const WCHAR *tmpdir, Pkg *out, int *nout, int cap, WCHAR *why)
 {
     Zip z;
@@ -873,8 +874,8 @@ static int load_bundle(const WCHAR *path, const WCHAR *tmpdir, Pkg *out, int *no
     user_lang(lang);
     info(L"Bundle %ls: your language %ls, display scale %d", bfull, lang, scale);
     pk = xchild(root, L"Packages");
-    /* Stub packages (b5:IsStub="true", AppxMetadata\Stub\...: a tiny launcher Win10 installs first and swaps for the full app on first
-       use) are not installable apps here: taken out of the selection by blanking their Type. Seen in Windows Clock 11.2607.20. */
+    /* Stub packages (b5:IsStub, a small launcher Win10 swaps for the full app on first use) are not installable apps
+       here: taken out of the selection by blanking their Type. */
     for (x = pk ? xchild(pk, L"Package") : NULL; x; x = xnext(x, L"Package")) {
         const WCHAR *st = xattr(x, L"IsStub"), *fn = xattr(x, L"FileName");
         WCHAR *ty = (WCHAR *)xattr(x, L"Type");
@@ -1112,8 +1113,9 @@ static int stage_from_zip(Pkg *p, const WCHAR *dir, WCHAR *why)
     free(buf);
     return ok;
 }
-/* folder packages (an already installed copy, e.g. from WindowsApps): copied file by file, checked against its block map if it has one.
-   Files the block map does not list were added after install (by hand or by other tools) and are left out, so the staged copy is the package. */
+/* folder packages (an already installed copy, e.g. from WindowsApps): copied file by file, checked against its block
+   map if it has one. Files the block map does not list were added after install (by hand or by other tools) and are
+   left out, so the staged copy is the package. */
 static int g_extra;
 static int copy_dir_verified(const WCHAR *src, const WCHAR *dst, const WCHAR *rel, BlockMap *bm, BYTE *buf, int *nfiles,
                              WCHAR *why)
@@ -1419,7 +1421,8 @@ static void make_data_dirs(const WCHAR *family)
 static void gc_store(void);
 static int unregister_pkg(const WCHAR *full, int delete_data);
 #define MAXB 256
-/* a resource pack from -DependencyPath is used only if it is for the user's UI language or the display scale (as a bundle would pick) */
+/* a resource pack from -DependencyPath is used only if it is for the user's UI language or the display scale (as a
+   bundle would pick) */
 static int resource_fits(const Pkg *p)
 {
     WCHAR lang[LOCALE_NAME_MAX_LENGTH], l[512], *tok, *ctx = NULL;
@@ -1433,7 +1436,8 @@ static int resource_fits(const Pkg *p)
     }
     return p->scales[0] && _wtoi(p->scales) == scale;
 }
-/* loads one input into the batch. dep = from -DependencyPath: problems there skip the file instead of failing the install */
+/* loads one input into the batch. dep = from -DependencyPath: problems there skip the file instead of failing the
+   install */
 static int load_input(const WCHAR *full, DWORD a, int dep, const WCHAR *tmp, Pkg *b, int *nb, WCHAR *why)
 {
     const WCHAR *ext = wcsrchr(full, '.');
@@ -1492,7 +1496,8 @@ static int cmd_add(WCHAR **paths, int npaths, WCHAR **dpaths, int ndpaths, int f
     parse_ver(g_osver, &osv);
     _snwprintf(tmp, MAX_PATH, L"%ls\\Temp\\deploy-%lu", g_root, GetCurrentProcessId());
     mkdirs(tmp);
-    /* 1. open every input: dependencies first (a folder without AppxManifest.xml = every package file in it), then the packages */
+    /* 1. open every input: dependencies first (a folder without AppxManifest.xml = every package file in it), then
+       the packages */
     for (pass = 0; pass < 2; pass++) {
         for (i = 0; i < (pass ? npaths : ndpaths); i++) {
             const WCHAR *in = pass ? paths[i] : dpaths[i];
@@ -1764,8 +1769,7 @@ static int cmd_add(WCHAR **paths, int npaths, WCHAR **dpaths, int ndpaths, int f
             gdk_gameinput(d);
         }
     }
-    /* a new app: start menu entry, icon and display name (wxr sync). Without it the app was installed but neither in the start menu nor
-       launchable through Package.GetAppListEntries (App Installer's "Launch when ready" did nothing). */
+    /* a new app: Start menu entry, icon and display name (wxr sync), which Package.GetAppListEntries needs too */
     {
         int app = 0;
         for (i = 0; i < no; i++) {

@@ -255,7 +255,8 @@ static void rm_fail(RmStat *rs, const WCHAR *what, const WCHAR *p)
         warn(L"more delete failures follow (not listed)");
     }
 }
-/* delete everything inside dirlp (\\?\ path); skip = a top-level name to keep (or NULL); never follows junctions/symlinks */
+/* delete everything inside dirlp (\\?\ path); skip = a top-level name to keep (or NULL); never follows
+   junctions/symlinks */
 static void rm_contents(const WCHAR *dirlp, const WCHAR *skip, RmStat *rs)
 {
     size_t n = wcslen(dirlp) + 4;
@@ -383,7 +384,8 @@ static int uwp_present(void)
     _snwprintf(p, MAX_PATH, L"%ls\\Windows\\System32\\Windows.UI.Xaml.dll", g_root);
     return exists(p);
 }
-/* the recorded choice; -1 = not recorded (roots from before the split: uwp then follows the files, the others count as off) */
+/* the recorded choice; -1 = not recorded (roots from before the split: uwp then follows the files, the others count
+   as off) */
 static int comp_recorded(int i)
 {
     WCHAR v[8];
@@ -444,7 +446,8 @@ static int split_hive(const WCHAR *data, HKEY *hive, const WCHAR **sub)
     return 0;
 }
 static int is_elevated(void);
-/* VxKex's own configuration tool: KexCfg.exe /EXE:"<path>" /ENABLE:0|1 (writes VxKex's IFEO entry for that exact path) */
+/* VxKex's own configuration tool: KexCfg.exe /EXE:"<path>" /ENABLE:0|1 (writes VxKex's IFEO entry for that exact
+   path) */
 static int kexcfg(const WCHAR *exe, int enable)
 {
     HKEY k;
@@ -1063,7 +1066,8 @@ static int cmd_check(const WCHAR *which)
     } else {
         chk(2, L"not running as administrator: create, extract and status work; later steps (register) will need it");
     }
-    /* PowerShell execution policy (effective order: machine policy, user policy, CurrentUser, LocalMachine; default Restricted) */
+    /* PowerShell execution policy (effective order: machine policy, user policy, CurrentUser, LocalMachine; default
+       Restricted) */
     {
         static const struct {
             HKEY h;
@@ -1595,8 +1599,8 @@ static int cmd_register(void)
                 L"098B2E36B887}");
     }
 
-    /* KnownFolders.RemovableDevices is Win10's shell folder shell:::{A6482830} ("Removable Storage Devices": Win10's This PC folder with a
-       property bag that keeps removable and optical drives; Media Player finds audio CDs there). Win7 does not define it. Per user. */
+    /* KnownFolders.RemovableDevices is Win10's shell folder {A6482830}, where Media Player finds audio CDs; Win7
+       does not define it. Per user. */
     info(L"3. 'Removable Storage Devices' folder (Win10 KnownFolders.RemovableDevices: removable and optical drives; "
          L"per user)");
     res[4] = reg_from_hive(&hv, L"Classes\\CLSID\\{a6482830-08eb-41e2-84c1-73920c2badb9}",
@@ -1695,9 +1699,8 @@ static int copy_tree(const WCHAR *src, const WCHAR *dst, unsigned *n)
     FindClose(h);
     return ok;
 }
-/* <root>\Layer\Modules goes to the front of the user's PSModulePath (HKCU\Environment), so PowerShell finds the Appx
-   cmdlets by itself (module auto-loading). PowerShell 5.1 adds the system module folders back, even when a login hands it
-   only the user value (tested). Footprint: tier "layer", type ENVPATH "PSModulePath|<folder>". */
+/* <root>\Layer\Modules goes to the front of the user's PSModulePath so PowerShell auto-loads the Appx cmdlets (5.1
+   adds the system folders back). Footprint: tier layer, ENVPATH PSModulePath|<folder>. */
 static void env_broadcast(void)
 {
     DWORD_PTR r;
@@ -2356,7 +2359,8 @@ static int run_logged(const WCHAR *exe, const WCHAR *args)
     CloseHandle(pi.hThread);
     return (int)code;
 }
-/* WXR's own tools in the Start menu: Programs\WXR\Tools\<name>.lnk (footprint, tier layer; the app entries beside Tools are wxr sync's) */
+/* WXR's own tools in the Start menu: Programs\WXR\Tools\<name>.lnk (footprint, tier layer; the app entries beside
+   Tools are wxr sync's) */
 static void tool_lnk_path(const WCHAR *name, WCHAR *dir, WCHAR *lnk)
 {
     dir[0] = lnk[0] = 0;

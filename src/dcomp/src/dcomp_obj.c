@@ -216,8 +216,9 @@ static BOOL CALLBACK dev_default(PINIT_ONCE io, PVOID p, PVOID *c)
     if (g_dev.d2d) {
         return TRUE;
     }
-    { /* XAML's D3D device when it already exists (wxrsys records it): XAML draws into our surfaces with its own device (IDXGISurface route),
-           so they must live on that device. A separate default device made Clock's surfaces cross-device: device removed (0x887A0005). */
+    /* XAML's D3D device when it already exists (wxrsys records it): XAML draws into our surfaces with its own
+       device, so they must live on that device */
+    {
         typedef HRESULT(WINAPI * PGD)(REFIID, void **);
         PGD gd = (PGD)GetProcAddress(GetModuleHandleW(L"wxrsys.dll"), "WxrDx_GetDevice");
         if (gd && SUCCEEDED(gd(&IID_ID3D11Device, (void **)&d3d)) && d3d) {
@@ -245,8 +246,9 @@ static BOOL CALLBACK dev_default(PINIT_ONCE io, PVOID p, PVOID *c)
         comp_log("D3D11CreateDevice failed 0x%08lX\n", (unsigned long)hr);
         return TRUE;
     }
-    { /* XAML's render thread draws into our surfaces (BeginDraw/EndDraw) while the UI thread composes and presents on this device:
-           serialise the immediate context (Clock crashed in the driver's worker thread on its first frames) */
+    /* XAML's render thread draws into our surfaces while the UI thread composes and presents on this device:
+       serialise the immediate context */
+    {
         /* ID3D10Multithread */
         static const GUID iid_mt = {0x9B7E4E00, 0x342C, 0x4106, {0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0}};
         void *mt = NULL;
@@ -263,11 +265,10 @@ static BOOL CALLBACK dev_default(PINIT_ONCE io, PVOID p, PVOID *c)
     ID3D11Device_Release(d3d);
     return TRUE;
 }
-/* After a device loss (driver reset or update, adapter disabled, VirtualBox's VBoxSVGA dropping it) XAML makes a new D3D11 device and
-   hands the compositor its new ID2D1Device. The primary device then moves to a new snapshot: XAML's new D3D11 device (the recent device
-   that pairs with that ID2D1Device; any other healthy device may be d2d1's WARP device) with a D2D device of the SAME factory - geometries made earlier
-   stay usable (a new factory: D2DERR_WRONG_FACTORY at EndDraw). Surfaces and targets rebuild themselves on it (gen). Retired snapshots
-   are kept: another thread may still hold one, and device losses are rare. */
+/* After a device loss XAML makes a new D3D11 device and hands the compositor its new ID2D1Device. The primary device
+   then moves to a new snapshot: XAML's new D3D11 device (the recent device that pairs with that ID2D1Device) with a
+   D2D device of the same factory, so earlier geometries stay usable. Surfaces and targets rebuild themselves on it
+   (gen). Retired snapshots are kept: another thread may still hold one, and device losses are rare. */
 static DcDev *volatile g_cur;
 static SRWLOCK g_recover_lock = SRWLOCK_INIT;
 DcDev *dc_dev(void)
@@ -337,8 +338,8 @@ BOOL dc_dev_lost(void)
     }
     return (rr ? rr(c->d3d) : ID3D11Device_GetDeviceRemovedReason(c->d3d)) != S_OK;
 }
-/* dc_dev_lost for every frame: the removed reason is a kernel call (D3DKMT through gdi32), a large part of a frame's CPU time. A healthy
-   answer is kept for 250 ms; the loss itself is still noticed by the error paths, which ask dc_dev_lost directly */
+/* dc_dev_lost every frame: the removed reason is a kernel call and a large part of a frame's CPU time. A healthy
+   answer is kept for 250 ms; the error paths still ask dc_dev_lost directly. */
 BOOL dc_dev_lost_cached(void)
 {
     static volatile LONG ok_until;
@@ -356,9 +357,8 @@ BOOL dc_dev_lost_cached(void)
     }
     return FALSE;
 }
-/* ... and a hardware device can be made again (wxrsys WxrDx_GpuReady): only then is the loss reported to XAML (BeginDraw). Before that its
-   recovery fails (Win7 lists no adapter while the GPU is disabled) and XAML stops rendering for good, so drawing on the dead device
-   meanwhile "succeeds" (nothing reaches the screen) */
+/* ... and a hardware device can be made again (wxrsys WxrDx_GpuReady): only then is the loss reported to XAML
+   (BeginDraw). Before that XAML's recovery fails for good, so drawing on the dead device "succeeds" meanwhile. */
 BOOL dc_dev_loss_reportable(void)
 {
     typedef BOOL(WINAPI * PGR)(void);
@@ -471,11 +471,10 @@ done:
     }
     return moved;
 }
-/* The rendering device's own lock (ID3D10Multithread::Enter/Leave; wxrsys switches on multithread protection for every device that is not
-   single-threaded). A frame (D2D draw + Present) runs on the UI thread, often on a client's device: WinUI 3's lifted compositor (dwmcorei)
-   renders on that same device from its own thread, and the two interleaved on one immediate context - NVIDIA's driver crashed tearing down
-   a context state (Notepad 11, ~3 s after start). Holding the lock for the whole frame makes the other thread's D3D calls wait; D2D restores
-   the context state it swapped in, so that thread finds its state as it left it. Taken after g_dc_lock, never before (lock order). */
+/* The rendering device's own lock (ID3D10Multithread::Enter/Leave). A frame runs on the UI thread, often on a
+   client's device that WinUI 3's dwmcorei renders on from its own thread; interleaved on one immediate context,
+   NVIDIA's driver crashed. Holding the lock for the whole frame makes the other thread wait, and D2D restores the
+   context state it swapped in. Taken after g_dc_lock, never before (lock order). */
 void dc_dev_lock(int on)
 {
     static void *mt;
@@ -485,8 +484,8 @@ void dc_dev_lock(int on)
         static const GUID iid_mt = {0x9B7E4E00, 0x342C, 0x4106, {0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0}};
         DcDev *d = dc_dev();
         void *m = NULL;
-        /* only alongside the lifted compositor (WinUI 3). With UWP XAML (Calculator) XAML's render thread holds the device lock inside D2D
-           while it calls into dcomp (g_dc_lock): a frame lock there deadlocked the UI thread against it. */
+        /* only alongside the lifted compositor (WinUI 3). With UWP XAML the render thread holds the device lock
+           inside D2D while it calls into dcomp, and a frame lock there deadlocked. */
         if (!GetModuleHandleW(L"dwmcorei.dll")) {
             d = NULL;
         }
@@ -534,8 +533,8 @@ HRESULT dc_set_rendering_device(IUnknown *u)
         hr = IUnknown_QueryInterface(u, &IID_IDXGIDevice, (void **)&dx);
     }
     if ((FAILED(hr) || !dx) && SUCCEEDED(IUnknown_QueryInterface(u, &IID_ID2D1Device, (void **)&d2))) {
-        /* XAML 19041 hands CreateSurfaceFactory its ID2D1Device: draw with that device (Win10 d2d1, the same one XAML's text uses). Its D3D device is
-           not reachable through public API; wxrsys recorded XAML's D3D11CreateDevice (WxrDx_GetDevice). */
+        /* XAML 19041 hands CreateSurfaceFactory its ID2D1Device: draw with that device. Its D3D device is not
+           reachable through public API; wxrsys recorded it (WxrDx_GetDevice). */
         typedef HRESULT(WINAPI * PGD)(REFIID, void **);
         PGD gd = (PGD)GetProcAddress(GetModuleHandleW(L"wxrsys.dll"), "WxrDx_GetDevice");
         ID2D1Factory *fac = NULL;
@@ -580,10 +579,10 @@ HRESULT dc_set_rendering_device(IUnknown *u)
     }
     return g_dev.d2d ? S_OK : E_FAIL;
 }
-/* Client devices: a dcomp device created with a D3D device other than the primary one (WinUI 3's lifted compositor, dwmcorei, renders on
-   its own hardware device). Its surfaces stay on the primary device (the renderer composes them there) but are created SHARED, and
-   BeginDraw(ID3D11Texture2D) hands out the texture opened on the client's device: D2D on that device refuses a texture of another device
-   (D2DERR_UNSUPPORTED_OPERATION, the content stayed black). Keyed by the compositor object; the device reference is kept. */
+/* Client devices: a dcomp device created with a D3D device other than the primary one (WinUI 3's dwmcorei). Its
+   surfaces stay on the primary device, where the renderer composes them, but are created shared, and
+   BeginDraw(ID3D11Texture2D) hands out the texture opened on the client's device. Keyed by the compositor object;
+   the device reference is kept. */
 static struct {
     CObj *comp;
     ID3D11Device *d3d;

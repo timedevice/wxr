@@ -1,4 +1,5 @@
-/* comp_visual.c - Compositor factory methods, Visual / ContainerVisual / SpriteVisual / VisualCollection, clips, brushes, gradient stops */
+/* comp_visual.c - Compositor factory methods, Visual / ContainerVisual / SpriteVisual / VisualCollection, clips,
+   brushes, gradient stops */
 #include "comp_types.h"
 
 #define CI_(i, m) CI_##i##_##m
@@ -670,8 +671,9 @@ HRESULT STDMETHODCALLTYPE CI_(IVisualCollection, RemoveAll)(W(IVisualCollection)
     return S_OK;
 }
 
-/* IIterable<Visual>.First (XAML 19041 walks visual collections with it and fail-fasts on E_NOTIMPL): an iterator over a snapshot of the children.
-   IIterator<Visual> {ECA15496-DCAA-5095-A898-F8602A40E10A} (pinterface signature IID): 6 get_Current, 7 get_HasCurrent, 8 MoveNext, 9 GetMany. */
+/* IIterable<Visual>.First (XAML 19041 walks visual collections with it and fail-fasts on E_NOTIMPL): an iterator
+   over a snapshot of the children. IIterator<Visual> {ECA15496-DCAA-5095-A898-F8602A40E10A} (pinterface signature
+   IID): 6 get_Current, 7 get_HasCurrent, 8 MoveNext, 9 GetMany. */
 static const GUID IID_IIteratorVisual_ = {0xECA15496, 0xDCAA, 0x5095, {0xA8, 0x98, 0xF8, 0x60, 0x2A, 0x40, 0xE1, 0x0A}};
 typedef struct VIter {
     const void *const *vt;

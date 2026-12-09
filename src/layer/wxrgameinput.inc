@@ -603,7 +603,8 @@ static HRESULT STDMETHODCALLTYPE gi_m8(void *t, void *dev, UINT32 kind, UINT32 s
     }
     return S_OK;
 }
-/* 9 RegisterSystemButtonCallback(device, filter, context, callback, token *) / 10 RegisterKeyboardLayoutCallback(device, context, callback, token *) */
+/* 9 RegisterSystemButtonCallback(device, filter, context, callback, token *) / 10
+   RegisterKeyboardLayoutCallback(device, context, callback, token *) */
 static HRESULT STDMETHODCALLTYPE gi_m9(void *t, void *dev, UINT32 f, void *ctx, void *cb, UINT64 *tok)
 {
     (void)t;
@@ -655,7 +656,8 @@ static HRESULT STDMETHODCALLTYPE gi_m13(void *t, void **out)
     }
     return E_NOTIMPL;
 }
-/* 14 FindDeviceFromId(APP_LOCAL_DEVICE_ID *, IGameInputDevice **) / 15 FindDeviceFromPlatformString(LPCWSTR, IGameInputDevice **) */
+/* 14 FindDeviceFromId(APP_LOCAL_DEVICE_ID *, IGameInputDevice **) / 15 FindDeviceFromPlatformString(LPCWSTR,
+   IGameInputDevice **) */
 static HRESULT STDMETHODCALLTYPE gi_m14(void *t, const BYTE *id, void **out)
 {
     (void)t;
@@ -721,7 +723,8 @@ static HRESULT WINAPI WxrGameInputCreate(void **pp)
     HRESULT hr = g_gi_create_real ? g_gi_create_real(pp) : E_NOTIMPL;
     return SUCCEEDED(hr) ? hr : gi_standin(pp, hr);
 }
-/* called by WxrGetProcAddress for every successful lookup: wraps the two entry points of GameInput.dll / GameInputRedist.dll */
+/* called by WxrGetProcAddress for every successful lookup: wraps the two entry points of GameInput.dll /
+   GameInputRedist.dll */
 static FARPROC gi_wrap(HMODULE m, LPCSTR name, FARPROC r)
 {
     WCHAR p[MAX_PATH];

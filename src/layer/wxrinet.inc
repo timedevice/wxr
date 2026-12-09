@@ -1,8 +1,8 @@
-/* wxrinet.inc - WinINet: options and header flags Win7 rejects. Included by wxrsys.c. */
-/* InternetSetOptionW (forced for WXR modules): Win7's WinINet (IE11) rejects options added in Win10 with ERROR_INVALID_PARAMETER /
-   ERROR_INTERNET_INVALID_OPTION. Windows.Web.Http sets INTERNET_OPTION_ENABLE_HTTP_PROTOCOL (148, HTTP/2) on every new session and gave up on
-   the failure - every Store request ended before a connection. Win10-only options are accepted and dropped (the request runs over HTTP/1.1);
-   any other failure is logged and returned unchanged. */
+/* wxrinet.inc - WinINet: options and header flags Win7 rejects. Included by wxrsys.c. InternetSetOptionW (forced for
+   WXR modules): Win7's WinINet (IE11) rejects options added in Win10 with ERROR_INVALID_PARAMETER /
+   ERROR_INTERNET_INVALID_OPTION. Windows.Web.Http sets INTERNET_OPTION_ENABLE_HTTP_PROTOCOL (148, HTTP/2) on every
+   new session and gave up on the failure - every Store request ended before a connection. Win10-only options are
+   accepted and dropped (the request runs over HTTP/1.1); any other failure is logged and returned unchanged. */
 __declspec(dllexport) BOOL WINAPI InternetSetOptionW(void *h, DWORD opt, void *buf, DWORD len)
 {
     typedef BOOL(WINAPI * F)(void *, DWORD, void *, DWORD);
@@ -40,8 +40,9 @@ __declspec(dllexport) BOOL WINAPI InternetSetOptionW(void *h, DWORD opt, void *b
     SetLastError(e);
     return FALSE;
 }
-/* HttpAddRequestHeadersA/W (forced for WXR modules): HTTP_ADDREQ_FLAG_ALLOW_EMPTY_VALUES (0x04000000) is Win10's; Win7's WinINet refuses the
-   whole call with ERROR_INVALID_PARAMETER (Windows.Web.Http adds every request's headers with it). Retried without it. */
+/* HttpAddRequestHeadersA/W (forced for WXR modules): HTTP_ADDREQ_FLAG_ALLOW_EMPTY_VALUES (0x04000000) is Win10's;
+   Win7's WinINet refuses the whole call with ERROR_INVALID_PARAMETER (Windows.Web.Http adds every request's headers
+   with it). Retried without it. */
 #define INET_ADDREQ_W10 0x04000000u
 __declspec(dllexport) BOOL WINAPI HttpAddRequestHeadersA(void *h, const char *hd, DWORD len, DWORD mods)
 {
@@ -58,7 +59,8 @@ __declspec(dllexport) BOOL WINAPI HttpAddRequestHeadersA(void *h, const char *hd
     }
     ok = f(h, hd, len, mods);
     if (!ok && (mods & INET_ADDREQ_W10) && GetLastError() == ERROR_INVALID_PARAMETER) {
-        /* without the flag Win7 still refuses a block holding an empty-valued header ("OSContentId:"): those lines are dropped */
+        /* without the flag Win7 still refuses a block holding an empty-valued header ("OSContentId:"): those lines
+           are dropped */
         DWORD L = (len == (DWORD)-1) ? (DWORD)lstrlenA(hd) : len, i = 0, o = 0, dropped = 0;
         char *c = (char *)malloc(L + 1);
         /* line [s, e2) without its \n */

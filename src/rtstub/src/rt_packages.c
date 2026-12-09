@@ -131,7 +131,8 @@ static int load_rec(const WCHAR *root, const WCHAR *full, PkgRec *r)
     lstrcpynW(r->display, r->name, 128);
     return 1;
 }
-/* the display name wxr sync resolved for the package's start menu entry (the manifest only has an ms-resource: reference) */
+/* the display name wxr sync resolved for the package's start menu entry (the manifest only has an ms-resource:
+   reference) */
 static void load_display(const WCHAR *root, PkgRec *r)
 {
     WCHAR pat[MAX_PATH], ini[MAX_PATH], v[200];
@@ -294,8 +295,9 @@ static HRESULT find_full(const WCHAR *full, void **out)
         load_display(root, &r);
         *out = new_with_rec(g_cls_pkg, &r);
     }
-    /* a bundle's full name (Name_Version_neutral_~_PublisherId): Windows finds the installed package of that bundle. wxrpkg records it
-       as Bundle= in the main package's record. App Installer's Launch looked the bundle up, got nothing and did nothing. */
+    /* a bundle's full name (Name_Version_neutral_~_PublisherId): Windows finds the installed package of that bundle.
+       wxrpkg records it as Bundle= in the main package's record. App Installer's Launch looked the bundle up, got
+       nothing and did nothing. */
     if (!*out && full[0] && wcsstr(full, L"_~_")) {
         int n = 0, i;
         PkgRec *all = load_all(&n);
@@ -485,7 +487,8 @@ HRESULT STDMETHODCALLTYPE S_IPackage2_get_DisplayName(void *This, void **out)
     return put_str(out, REC(This)->display);
 }
 HRESULT STDMETHODCALLTYPE S_IPackage2_get_PublisherDisplayName(void *This, void **out)
-/* the CN of the publisher ("CN=Microsoft Corporation, O=..."): the manifest's display name is an ms-resource: reference */
+/* the CN of the publisher ("CN=Microsoft Corporation, O=..."): the manifest's display name is an ms-resource:
+   reference */
 {
     const WCHAR *p = wcsstr(REC(This)->publisher, L"CN=");
     WCHAR b[128];

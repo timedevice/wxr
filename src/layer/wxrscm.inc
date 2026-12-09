@@ -23,8 +23,9 @@ __declspec(dllexport) SC_HANDLE WINAPI OpenSCManagerW(LPCWSTR m, LPCWSTR d, DWOR
 }
 __declspec(dllexport) SC_HANDLE WINAPI OpenServiceW(SC_HANDLE h, LPCWSTR n, DWORD a)
 {
-    /* other services (AudioSrv: Windows.Media.MediaControl's SoundLevelBroker checks it when the audio renderer rebuilds its device, e.g. on a
-     playback-rate change; "does not exist" became "We can't find an audio playback device") come from Win7's real SCM */
+    /* other services (AudioSrv: Windows.Media.MediaControl's SoundLevelBroker checks it when the audio renderer
+       rebuilds its device, e.g. on a playback-rate change; "does not exist" became "We can't find an audio playback
+       device") come from Win7's real SCM */
     if (h == FAKE_SCM) {
         static SC_HANDLE real;
         SC_HANDLE s;
@@ -32,10 +33,11 @@ __declspec(dllexport) SC_HANDLE WINAPI OpenServiceW(SC_HANDLE h, LPCWSTR n, DWOR
             slog("[scm] OpenServiceW(%ls) -> fake", n);
             return FAKE_SVC;
         }
-        /* Windows Search: Win10's Windows.Storage queries a folder that Win7 indexes through the indexer with a Win10-only OLE DB command
-       interface {48B37235} that Win7's Search.CollatorDSO lacks: GetFilesAsync failed E_NOINTERFACE (windows.storage.search
-       CResultSetFactory::_CreateCommand) and Media Player's "Open folder" died. "Not installed" makes Win10 code
-       (IsMSSearchEnabled) use its file-system enumeration, which works for every folder. */
+        /* Windows Search: Win10's Windows.Storage queries a folder that Win7 indexes through the indexer with a
+           Win10-only OLE DB command interface {48B37235} that Win7's Search.CollatorDSO lacks: GetFilesAsync failed
+           E_NOINTERFACE (windows.storage.search CResultSetFactory::_CreateCommand) and Media Player's "Open folder"
+           died. "Not installed" makes Win10 code (IsMSSearchEnabled) use its file-system enumeration, which works
+           for every folder. */
         if (n && !lstrcmpiW(n, L"wsearch")) {
             slog("[scm] OpenServiceW(%ls) -> not installed (Win10 search uses the file system)", n);
             SetLastError(ERROR_SERVICE_DOES_NOT_EXIST);

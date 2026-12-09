@@ -29,10 +29,11 @@ static HMODULE ole32_mod(void)
     }
     return m;
 }
-/* Global Interface Table for the image's Win10 DLLs (they reach CoCreateInstance through us; Win7 modules keep ole32's): Win7's GIT
-   unmarshals inside ole32, past our CoUnmarshalInterface fallbacks, so Win10 objects registered there came back as E_UNEXPECTED
-   (windows.storage AgileGitPtr::CopyLocal -> IAsyncOperation<StorageFile>::GetResults failed for every file of an opened folder).
-   As with CoGetStdMarshalEx = FTM, Win10 objects are treated as agile: the table keeps the pointer, Get = QueryInterface. */
+/* Global Interface Table for the image's Win10 DLLs (they reach CoCreateInstance through us; Win7 modules keep
+   ole32's): Win7's GIT unmarshals inside ole32, past our CoUnmarshalInterface fallbacks, so Win10 objects registered
+   there came back as E_UNEXPECTED (windows.storage AgileGitPtr::CopyLocal ->
+   IAsyncOperation<StorageFile>::GetResults failed for every file of an opened folder). As with CoGetStdMarshalEx =
+   FTM, Win10 objects are treated as agile: the table keeps the pointer, Get = QueryInterface. */
 typedef struct {
     void *unk;
     GUID iid;
@@ -149,11 +150,12 @@ static HRESULT STDMETHODCALLTYPE git_get(void *t, DWORD cookie, REFIID iid, void
 static const void *const g_git_vt[6] = {(void *)git_qi,  (void *)git_ref,    (void *)git_ref,
                                         (void *)git_reg, (void *)git_revoke, (void *)git_get};
 static const void *const *g_git_obj = g_git_vt;
-/* CLSID_RestrictedErrorObject {00000352-...} with combase's private interface {66818B96-DC17-4C12-8CA1-8E1FBAA5BF80}: XAML's
-   DirectUI::ErrorInfo::CreateRestrictedErrorInfo creates one for every error it reports with a message (slot 3 = initialise
-   with two strings and the HRESULT, then QI IRestrictedErrorInfo). Win7's COM has no such interface: the E_NOINTERFACE replaced
-   the real error and XAML reported that instead (Store: a tap on a product tile "did nothing"). The stand-in also
-   logs what the error really was. */
+/* CLSID_RestrictedErrorObject {00000352-...} with combase's private interface
+   {66818B96-DC17-4C12-8CA1-8E1FBAA5BF80}: XAML's DirectUI::ErrorInfo::CreateRestrictedErrorInfo creates one for
+   every error it reports with a message (slot 3 = initialise with two strings and the HRESULT, then QI
+   IRestrictedErrorInfo). Win7's COM has no such interface: the E_NOINTERFACE replaced the real error and XAML
+   reported that instead (Store: a tap on a product tile "did nothing"). The stand-in also logs what the error really
+   was. */
 typedef struct REObj {
     const void *vt_int, *vt_rei, *vt_ei;
     LONG ref;

@@ -1,7 +1,7 @@
-/* wxrshell.inc - stand-ins for the Windows shell brokers a packaged app talks to (ported in shape from wine-uwp's wineuwp):
-     * CLSID_ActivatableApplicationRegistrar {dea794e0-...}: CoreApplication::RegisterActivatableApplication hands the app's activation object here,
-       and we call back IActivatableApplication::Activate(...) with a LaunchActivatedEventArgs, from a separate MTA thread (that is what the shell does).
-   Included at the end of wxrsys.c. */
+/* wxrshell.inc - stand-ins for the Windows shell brokers a packaged app talks to (shapes from wine-uwp).
+   CLSID_ActivatableApplicationRegistrar: CoreApplication::RegisterActivatableApplication hands the app's activation
+   object here, and IActivatableApplication::Activate is called back with LaunchActivatedEventArgs, as the shell
+   does. */
 
 typedef HRESULT(WINAPI *PHsCreate)(const WCHAR *, UINT32, void **);
 typedef HRESULT(WINAPI *PHsDup)(void *, void **);
@@ -77,7 +77,8 @@ typedef struct {
     WCHAR *file_path;
     SRWLOCK files_lk;
 } LArgs;
-/* FileActivatedEventArgs (ActivationKind::File = 3): .Files is an IVectorView<IStorageItem> holding the activated file(s). */
+/* FileActivatedEventArgs (ActivationKind::File = 3): .Files is an IVectorView<IStorageItem> holding the activated
+   file(s). */
 static const GUID SH_IID_IFileActivatedEventArgs = {
         0xBB2AFC33, 0x93B1, 0x42ED, {0x8B, 0x26, 0x23, 0x6D, 0xD9, 0xC7, 0x84, 0x96}};
 static const GUID SH_IID_IVectorViewStorage = {
@@ -350,7 +351,8 @@ static HRESULT WINAPI la_zero_bool(void *i, unsigned char *o)
     slog("[shell] args.PrelaunchActivated");
     return S_OK;
 }
-/* IInitializeActivatedEventArgs::Initialize( UINT64, HSTRING args, state, byte, byte, HSTRING tile, GUID* ) / InitializeViewDependent( state, viewId, ISplashScreen*, byte ) */
+/* IInitializeActivatedEventArgs::Initialize( UINT64, HSTRING args, state, byte, byte, HSTRING tile, GUID* ) /
+   InitializeViewDependent( state, viewId, ISplashScreen*, byte ) */
 static HRESULT WINAPI la_init1(void *i, unsigned long long u, void *args, int st, unsigned char f1, unsigned char f2,
                                void *tile, const GUID *id)
 {
@@ -682,8 +684,8 @@ static HRESULT WINAPI fv_first(void *i, void **o)
 static const void *const fvv_view[] = {fvv_qi,   fvv_ar,   fvv_rl,  la_iids,    fv_class,
                                        la_trust, fv_getat, fv_size, fv_indexof, fv_getmany};
 static const void *const fvv_iter[] = {fvi_qi, fvi_ar, fvi_rl, la_iids, fv_class, la_trust, fv_first};
-/* a real Windows.Storage.StorageFile for a path (synchronous windows.storage helper, same one sip_rebuild uses). The item is
-   apartment-bound, so it is built lazily in get_Files - on the app's own (view) thread, where it will be used. */
+/* a real Windows.Storage.StorageFile for a path. It is apartment-bound, so it is built lazily in get_Files, on the
+   thread that uses it. */
 static IUnknown *make_storage_item(const WCHAR *path, HRESULT *phr)
 {
     typedef HRESULT(WINAPI * PCSI)(const WCHAR *, int, REFIID, void **);
@@ -729,7 +731,8 @@ static IUnknown *make_storage_item(const WCHAR *path, HRESULT *phr)
     *phr = S_OK;
     return (IUnknown *)it;
 }
-/* IFileActivatedEventArgs: get_Files -> IVectorView<IStorageItem> (built on first call, on the caller's thread), get_Verb -> "" */
+/* IFileActivatedEventArgs: get_Files -> IVectorView<IStorageItem> (built on first call, on the caller's thread),
+   get_Verb -> "" */
 static HRESULT WINAPI fa_get_files(void *i, void **o)
 {
     LArgs *a = LA_FROM(i, vt_file);
@@ -759,7 +762,7 @@ static HRESULT WINAPI fa_get_files(void *i, void **o)
         *o = a->files;
         hr = S_OK;
     }
-    /* never S_OK with no vector: the app dereferences it (App Installer: AV at +0x2060F) */
+    /* never S_OK with no vector: the app dereferences it */
     else if (SUCCEEDED(hr)) {
         hr = E_FAIL;
     }
@@ -804,7 +807,8 @@ static IUnknown *make_file_args(const WCHAR *path)
     slog("[shell] file activation: %ls", path);
     return (IUnknown *)&a->vt_activated;
 }
-/* the file path the app was activated with: the first command-line argument that is not a switch (skips the exe and -ServerName) and names an existing file */
+/* the file path the app was activated with: the first command-line argument that is not a switch (skips the exe and
+   -ServerName) and names an existing file */
 static int activation_file_arg(WCHAR *out, int cap)
 {
     typedef LPWSTR *(WINAPI * PCLA)(LPCWSTR, int *);
@@ -831,9 +835,9 @@ static int activation_file_arg(WCHAR *out, int cap)
     LocalFree(av);
     return got && GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
 }
-/* Windows.ApplicationModel.AppInstance.GetActivatedEventArgs (the Windows App SDK / packaged-Win32 activation path, which does NOT
-   use CoreApplication::RegisterActivatableApplication): rtstub forwards here. Returns a FileActivatedEventArgs when the app was
-   launched with a file on its command line, else S_FALSE (caller reports no activation args = plain launch). Runs on the app's thread. */
+/* AppInstance.GetActivatedEventArgs (the Windows App SDK / packaged-Win32 path, which does not use
+   RegisterActivatableApplication; rtstub forwards here): FileActivatedEventArgs when the app was launched with a
+   file on its command line, else S_FALSE (plain launch). */
 __declspec(dllexport) HRESULT WINAPI WxrGetActivatedEventArgs(void **out)
 {
     WCHAR fp[MAX_PATH * 2];
@@ -896,8 +900,8 @@ typedef struct {
     HRESULT hr;
     HANDLE done;
 } ActCtx;
-/* runs ON the view thread: CoreApplicationView / DXamlCore are per-thread, so Activate must be made from there. Delivered from the
-   view thread's dispatcher wait (view_call_poll in CoMsgWaitInProcessEvents); an APC only if the thread never gets there. */
+/* runs on the view thread: CoreApplicationView and DXamlCore are per-thread. Delivered from the view thread's
+   dispatcher wait (view_call_poll in CoMsgWaitInProcessEvents); an APC only if the thread never gets there. */
 static VOID CALLBACK shell_activate_apc(ULONG_PTR p)
 {
     ActCtx *c = (ActCtx *)p;
@@ -1037,7 +1041,8 @@ static HRESULT WINAPI reg_other(void *i)
 static const void *const rvt_registrar[] = {reg_qi, reg_ar, reg_rl, reg_register, reg_other, reg_other, reg_other};
 static Registrar g_registrar = {rvt_registrar, 1, NULL};
 
-/* ---------------- INavigationClient stand-in (slot-for-slot with CoreUIComponents' NavigationClient; 138 slots) ---------------- */
+/* ---------------- INavigationClient stand-in (slot-for-slot with CoreUIComponents' NavigationClient; 138 slots)
+   ---------------- */
 typedef struct {
     const void *vt_client, *vt_prepare;
     IUnknown *ftm;
@@ -1529,11 +1534,12 @@ static HRESULT make_nav_client(IUnknown **out)
     return S_OK;
 }
 
-/* ---------------- window client adapter (CoreUIComponents' NavigationClientWindowClientAdapter, Windows 10 19041 slot layout) ----------------
-   twinapi's ApplicationView, CoreApplicationView and Windows.UI's WindowServer ask the shell for window facts through three cloaked interfaces installed with
-   ICoreWindowAdapterInterop::SetWindowClientAdapter. Without one ApplicationView.GetForCurrentView() fails (no file-mapped view service) and the app's start-up
-   dereferences the null. Shape and behaviour follow wine-uwp's clientadapter.c; slot order is this build's own vtables (PDB of CoreUIComponents.dll):
-     IWindowClientAdapter {6d015416} 58 slots (IUnknown based), IApplicationViewClientAdapter {f02ee4c8} 35, ICoreApplicationViewClientAdapter {c86d297c} 7. */
+/* ---- window client adapter (CoreUIComponents' NavigationClientWindowClientAdapter, Windows 10 19041 slot layout)
+   ---- twinapi's ApplicationView, CoreApplicationView and WindowServer ask the shell for window facts through three
+   interfaces installed with ICoreWindowAdapterInterop::SetWindowClientAdapter; without one
+   ApplicationView.GetForCurrentView() fails. Behaviour follows wine-uwp's clientadapter.c; slot order from
+   CoreUIComponents.dll's PDB: IWindowClientAdapter {6d015416} 58 slots (IUnknown based),
+   IApplicationViewClientAdapter {f02ee4c8} 35, ICoreApplicationViewClientAdapter {c86d297c} 7. */
 static const GUID SH_IID_IWindowClientAdapter = {
         0x6D015416, 0x85E6, 0x48C2, {0x8B, 0x21, 0x66, 0xB2, 0xBE, 0x16, 0x6A, 0xEB}};
 static const GUID SH_IID_IApplicationViewClientAdapter = {
@@ -1828,14 +1834,12 @@ static HRESULT WINAPI wa_w_logical_size(void *i, VSize *v)
     SLOG_FIRST(4, "[dpi-size] WindowClient.LogicalSize -> %gx%g", v->w, v->h);
     return S_OK;
 }
-/* VisibleBounds in the same space XAML uses for the window content: origin 0,0. With the client area's screen position here, XAML
-   constrained every in-window popup (flyouts, context menus) to a rectangle offset by the window's screen position, so they were placed
-   outside the window and culled (visible only with the window at the screen's top-left corner). */
+/* VisibleBounds has its origin at 0,0, the space XAML uses for window content; with the client's screen position,
+   popups were placed outside the window. */
 static HRESULT WINAPI wa_w_visible_bounds(void *i, float *r)
 {
-    /* XAML 19041's window layer treats this rect as physical client pixels and
-     converts it to layout DIPs itself. Returning DIPs here applies the system
-     scale twice. Keep the origin relative to the client so popups stay in-window. */
+    /* XAML 19041 treats this rect as physical client pixels and converts it to DIPs itself: returning DIPs would
+       apply the scale twice. */
     float w, h;
     (void)i;
     view_size(&w, &h);
@@ -1915,7 +1919,8 @@ WA_REFUSE(31, "get_PrimaryDisplayRegion")
 WA_REFUSE(34, "Consolidate")
 WA_REFUSE(39, "TryShowAsync")
 static void wa_vt_init(void);
-/* SystemNavigationClientAdapter: WindowServer QIs the (unchecked) result, so it must be a real object. 14 slots, events at 8/10/12 (+1 remove). */
+/* SystemNavigationClientAdapter: WindowServer QIs the (unchecked) result, so it must be a real object. 14 slots,
+   events at 8/10/12 (+1 remove). */
 static const void *wa_sysnav_vt[14];
 static const void *wa_sysnav_obj = wa_sysnav_vt;
 static HRESULT WINAPI wa_sn_qi(void *i, REFIID iid, void **o)
@@ -1936,8 +1941,8 @@ static HRESULT WINAPI wa_get_sysnav(void *i, void **o)
     *o = &wa_sysnav_obj;
     return S_OK;
 }
-/* HoloViewClientAdapter: WindowServer QIs the result unchecked (a failure breaks twinapi's HolographicViewProperties, which DisplayInformation and so
-   Pivot need). A null object: QI answers itself; every method succeeds with a zero result (presentation mode 0 = not holographic). */
+/* HoloViewClientAdapter: WindowServer QIs the result unchecked (DisplayInformation and so Pivot need it). A null
+   object: every method succeeds with a zero result (presentation mode 0 = not holographic). */
 static HRESULT WINAPI wa_ho_any(void *i, void *out)
 {
     (void)i;
@@ -1955,10 +1960,9 @@ static HRESULT WINAPI wa_get_holo(void *i, void **o)
     *o = &wa_holo_obj;
     return S_OK;
 }
-/* DisplayClientAdapter (window adapter slot 6): WindowManagementAPI's WindowLayout reads orientation and scale from it; without one
-   CurrentOrientation is 0 and Pivot's GoToOrientationState dereferences a null state name. Slots as WindowLayout calls them:
-   3/4 Get/PutAutoRotationPreferences, 5 CurrentOrientation, 6 NativeOrientation, 7/8 scale (float*), 10/11 Add/RemoveOrientationChanged,
-   12/13 Add/RemoveScaleChanged. */
+/* DisplayClientAdapter (window adapter slot 6): WindowLayout reads orientation and scale from it (Pivot dereferences
+   a null state name without one). 3/4 Get/PutAutoRotationPreferences, 5 CurrentOrientation, 6 NativeOrientation, 7/8
+   scale (float*), 10/11 orientation events, 12/13 scale events. */
 static const void *wa_disp_vt[24];
 static const void *wa_disp_obj = wa_disp_vt;
 /* Landscape / Portrait */
@@ -2010,10 +2014,9 @@ static HRESULT WINAPI wa_get_display(void *i, void **o)
     *o = &wa_disp_obj;
     return S_OK;
 }
-/* TitleBarClientAdapter (window adapter slot 29): twinapi's CoreApplicationViewTitleBar asks it for Height (slot 25, double*), IsVisible
-   (34, boolean*) and the system overlay insets (37 left, 38 right, double*). Without it the title bar reported Height 0 / invisible and
-   NavigationView (Calculator's mode header row) laid its header out ~80 px too low. Height is 32 DIPs, the right
-   inset is the width of Win7's caption buttons (below), the left inset is 0. Other slots (colours, events) succeed and write nothing. */
+/* TitleBarClientAdapter (window adapter slot 29): CoreApplicationViewTitleBar asks it for Height (slot 25, double*),
+   IsVisible (34) and the overlay insets (37 left, 38 right). Height is 32 DIPs, the right inset is the width of
+   Win7's caption buttons, the left inset 0. Other slots succeed and write nothing. */
 static const void *wa_tb_vt[64];
 static const void *wa_tb_obj = wa_tb_vt;
 static BOOL g_sh_title_extended;
@@ -2041,19 +2044,13 @@ static HRESULT WINAPI wa_tb_put_extend(void *instance, unsigned char value)
     wxr_titlebar_set_extended(value != 0);
     return S_OK;
 }
-/* The extended title bar: Win10's 32 DIPs high, as the apps are designed for (CoreApplicationViewTitleBar Height), with the frame's
-   glass and drag strip the same height. Win7's caption buttons sit in its top right corner over the app's content: the content
-   window has a hole where they are drawn (sh_fit_caption_content), and SystemOverlayRightInset tells the app how much of the row
-   they cover, so it keeps its own title-bar content clear of them. */
-/* The caption buttons as drawn, window-relative. DWM's bounds span the whole caption (frame edge + SM_CYCAPTION: 29 px at 96 DPI),
-   but Win7's Aero buttons hang from its top and are SM_CYSIZE tall (21 px); a hole the size of the bounds showed glass under them.
-   Maximized, the size frame above the screen edge is part of the bounds and the buttons fill what is left of them (18 of the 21
-   visible px at 96 DPI): the hole is the bounds below the size frame, untrimmed, so no part of the buttons is under the content. */
-/* Without desktop composition (Windows 7 Basic and Classic) nothing draws the caption buttons of a frame whose client area is the
-   whole window: DWM is off and user32's caption is gone with the non-client area (it painted a button only while hovered, at its
-   own guess of where they are). The frame then draws them itself, top right of its client area, sized like user32's own (the
-   SM_CXSIZE/SM_CYSIZE caption metrics), with the visual style's caption button parts on Basic and DrawFrameControl on Classic.
-   It hit-tests, hovers, presses and sends the SC_ command itself; user32 is kept from painting a caption over the content. */
+/* The extended title bar is Win10's 32 DIPs high, with the frame's glass and drag strip the same height. Win7's
+   caption buttons sit in its top right corner: the content window has a hole there (sh_fit_caption_content), and
+   SystemOverlayRightInset keeps the app's own title-bar content clear of them. The hole is the buttons as drawn:
+   DWM's bounds span the whole caption, but the buttons hang from its top and are SM_CYSIZE tall; maximized, the hole
+   is the bounds below the size frame. Without desktop composition (Basic and Classic) nothing draws the caption
+   buttons of a frame whose client area is the whole window, so the frame draws, hit-tests and presses them itself
+   (visual style parts on Basic, DrawFrameControl on Classic). */
 static int sh_frame_top(HWND window);
 static BOOL sh_composited(void)
 {
@@ -2084,9 +2081,9 @@ static BOOL sh_themed(void)
     }
     return active && app && active() && app();
 }
-/* minimize, maximize/restore, close: frame client coordinates. FALSE when DWM draws the buttons. The sizes are user32's for a
-   caption of these metrics, as measured on Win7 windows: Basic SM_CXSIZE-4 x SM_CYSIZE-4 with 2 px between all three, Classic
-   SM_CXSIZE-2 x SM_CYSIZE-4 with minimize and maximize touching and 2 px before close. 2 px from the top right corner. */
+/* minimize, maximize/restore, close in frame client coordinates; FALSE when DWM draws the buttons. Sizes as user32
+   draws them on Win7: Basic SM_CXSIZE-4 x SM_CYSIZE-4 with 2 px between all three; Classic SM_CXSIZE-2 x SM_CYSIZE-4
+   with minimize and maximize touching and 2 px before close; 2 px from the top right corner. */
 static BOOL sh_own_buttons(HWND frame, RECT button[3])
 {
     RECT client;
@@ -2354,16 +2351,15 @@ static int sh_caption_height(HWND window)
 {
     return (int)(32 * wa_scale(window) + 0.5f);
 }
-/* Maximized, the frame keeps its client area up to the window's top edge, the size frame above the screen included: Win7's
-   DwmDefWindowProc hit-tests (and so animates) the caption buttons of a maximized window only when the client area starts at
-   the top of the window; with any top inset it declines and user32's own guess at the buttons answered (no hover, wrong edges).
-   The content window, the glass and the drag strip start this far down the client area instead. */
+/* Maximized, the frame's client area reaches the window's top edge (size frame above the screen included): Win7's
+   DwmDefWindowProc hit-tests the caption buttons of a maximized window only then. The content, glass and drag strip
+   start this far down instead. */
 static int sh_frame_top(HWND window)
 {
     return IsZoomed(window) ? GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER) : 0;
 }
-/* the width the buttons cover at the right of the client area, pixels: measured on the frame, else on the CoreWindow before it is
-   reparented (same style; the frame has no non-client area except, when maximized, the size frame: its WM_NCCALCSIZE) */
+/* the width the buttons cover at the right of the client area, in pixels: measured on the frame, else on the
+   CoreWindow before it is reparented */
 static int g_sh_caption_inset; /* last measurement */
 static double wxr_titlebar_right_inset_dip(void)
 {
@@ -2820,7 +2816,8 @@ WXR_INLINE HRESULT corewindow_statics_GetForCurrentThread(void *statics, void **
 {
     return WXR_SLOT(statics, 6, HRESULT(WINAPI *)(void *, void **))(statics, window);
 }
-/* diagnostics: does CoreWindow.GetForCurrentThread() answer on this thread yet? (twinapi's CallerIdentity::GetCoreWindowForCurrentThread needs it) */
+/* diagnostics: does CoreWindow.GetForCurrentThread() answer on this thread yet? (twinapi's
+   CallerIdentity::GetCoreWindowForCurrentThread needs it) */
 static void probe_get_for_current_thread(const char *where)
 {
     void *hs = hs_new(L"Windows.UI.Core.CoreWindow"), *st = NULL, *w = NULL;
@@ -2841,9 +2838,9 @@ static HRESULT WINAPI wfa_reuse(void *i, unsigned char *v)
     /* TRUE: activate the main view Run() already created instead of building a second view+thread */
     return S_OK;
 }
-/* Window size. Windows' shell picks the first-launch size of a PreferredLaunchWindowingMode=Auto app (Calculator) itself; this is ours, in
-   DIPs: a portrait window like the shell's default for Calculator (the app's own minimum is 320x500). PreferredLaunchViewSize, when an app
-   sets it, still wins (wa_apply_launch_size). The minimum the app asks for (SetPreferredMinSize) is enforced while resizing. */
+/* Window size. The first-launch size of a PreferredLaunchWindowingMode=Auto app is ours, in DIPs: a portrait window
+   like the shell's default for Calculator. PreferredLaunchViewSize still wins (wa_apply_launch_size); the app's
+   SetPreferredMinSize is enforced while resizing. */
 #define SH_LAUNCH_W 360
 #define SH_LAUNCH_H 600
 /* creation size; sh_place_* then size the window per app */
@@ -2852,9 +2849,10 @@ static void sh_launch_size(UINT *w, UINT *h)
     *w = SH_LAUNCH_W;
     *h = SH_LAUNCH_H;
 }
-/* ---- WXR: window placement as the Win10 shell keeps it - per app (AUMID), per user: <root>\Users\<user>\window.ini [<AUMID>]
-   Rect=l,t,r,b (normal position, pixels) Max=0|1. Saved on move/resize/close, restored at the next launch when it is still on a monitor. */
-/* the window got a remembered placement (or the user moved it): no automatic sizing any more */
+/* Window placement per app (AUMID) and user, as the Win10 shell keeps it: <root>\Users\<user>\window.ini [<AUMID>]
+   Rect=l,t,r,b (normal position, pixels), Max=0|1. Saved on move, resize and close; restored at the next launch when
+   still on a monitor. Once the window has a remembered placement (or the user moved it) there is no automatic
+   sizing. */
 static int g_sh_placed;
 static int sh_place_file(WCHAR *ini)
 {
@@ -2907,8 +2905,8 @@ static int sh_place_restore(HWND h)
     slog("[shell] window placement restored: %ls", v);
     return GetPrivateProfileIntW(g_aumid, L"Max", 0, ini) ? SW_SHOWMAXIMIZED : SW_SHOW;
 }
-/* first launch (nothing remembered): size from the app's minimum - narrow apps (Calculator, min 320x500) a compact portrait window,
-   wider ones (Store 500x500, Media Player 576x328) a desktop-sized one; centred, clamped to the work area */
+/* first launch: size from the app's minimum - narrow apps (Calculator, 320x500) a compact portrait window, wider
+   ones a desktop-sized one; centred, clamped to the work area */
 static void sh_place_default(HWND h, float minw, float minh)
 {
     float s = wa_scale(h), w, hh;
@@ -3042,8 +3040,8 @@ static LRESULT CALLBACK sh_caption_host_proc(HWND window, UINT message, WPARAM p
     if (message == WM_SETFOCUS && content) {
         SetFocus(content);
     }
-    /* closing goes to the CoreWindow, which ends the app its own way; the frame follows the CoreWindow (WM_APP + 0x276 from
-     sh_frame_subclass when it is destroyed). The frame does not end the thread's message loop itself. */
+    /* closing goes to the CoreWindow, which ends the app its own way; the frame follows when the CoreWindow is
+       destroyed (WM_APP + 0x276 from sh_frame_subclass) */
     if (message == WM_CLOSE && content && IsWindow(content)) {
         SendMessageW(content, WM_CLOSE, 0, 0);
         return 0;
@@ -3156,9 +3154,8 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
 {
     (void)id;
     (void)ref;
-    /* restoring from the taskbar activates the window while it is still minimized (HIWORD set): the CoreWindow takes that as not
-     active and no other WM_ACTIVATE follows, so the app (Mica, title bar) stayed inactive. On Win10 the shell's view activation
-     does not go through this. */
+    /* restoring from the taskbar activates the window while still minimized, which the CoreWindow takes as inactive,
+       and no other WM_ACTIVATE follows */
     if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && HIWORD(wp)) {
         wp = MAKEWPARAM(LOWORD(wp), 0);
     }
@@ -3214,9 +3211,8 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
         if (msg == WM_THEMECHANGED || msg == WM_DWMCOMPOSITIONCHANGED || msg == WM_ACTIVATE) {
             PostMessageW(h, WM_APP + 0x274, 0, 0);
         }
-        /* a theme change that turns DWM back on is still settling when these arrive: a maximized frame's glass did not take and its
-       caption buttons stayed black until the next refresh. Once more when it has settled, and again later: after a GPU comes back
-       (display mode change, DWM restarting) 1 s was not enough. */
+        /* a theme change that turns DWM back on is still settling when these arrive (a maximized frame's glass did
+           not take): once more when it has settled, and again later, as 1 s is not always enough */
         if (msg == WM_THEMECHANGED || msg == WM_DWMCOMPOSITIONCHANGED || msg == WM_DISPLAYCHANGE) {
             SetTimer(h, 0x5752, 1000, NULL);
             SetTimer(h, 0x5753, 3000, NULL);
@@ -3532,9 +3528,10 @@ static HRESULT make_window_factory(const GUID *iid, void **o)
     return hr;
 }
 
-/* ---------------- Windows.UI.UIContext (Windows keeps it in dcomp.dll; under WXR wxrsys serves it) ----------------
-   Shapes follow wine-uwp's dcomp/device.c. CoreWindow asks the private statics {97473389-..} slot 7 for a per-view identity token (IUIContext
-   {f21e14c1-..}); callers compare it, and walk UIContext -> get_WindowContext -> IWindowHostPartner {84acbbfe-..} -> slot 7 -> slot 7 to reach the HWND. */
+/* ---- Windows.UI.UIContext (Windows keeps it in dcomp.dll; here wxrsys serves it; shapes from wine-uwp's
+   dcomp/device.c) ---- CoreWindow asks the private statics {97473389-..} slot 7 for a per-view identity token
+   (IUIContext {f21e14c1-..}); callers compare it, and walk UIContext -> get_WindowContext -> IWindowHostPartner
+   {84acbbfe-..} -> slot 7 -> slot 7 to reach the HWND. */
 static const GUID SH_IID_IUIContextStatics = {
         0x97473389, 0x5B37, 0x5C96, {0x9C, 0x2B, 0x0F, 0xD2, 0x9D, 0x43, 0xA6, 0xC1}};
 static const GUID SH_IID_IUIContext = {0xF21E14C1, 0xE669, 0x52AF, {0x99, 0xCD, 0x17, 0x1E, 0xEE, 0x8E, 0x94, 0x0D}};
@@ -3940,9 +3937,8 @@ static HWND hwnd_from_view(void *view)
 {
     HWND h = NULL;
     void **interop = NULL;
-    /* ICoreWindowInterop is IUnknown-based: get_WindowHandle is slot 3. Slot 6 (as for an IInspectable) hit another entry of CoreWindow's
-     vtable at +0x10 and bumped WindowServer+0x170 (CoreInputBase's PointerPoint factory pointer) from 0 to 1: the first CoreWindow
-     pointer event then crashed in PopulatePointerEventArgs. */
+    /* ICoreWindowInterop is IUnknown-based: get_WindowHandle is slot 3 (slot 6 hit another CoreWindow entry and
+       corrupted WindowServer state) */
     if (view && SUCCEEDED(wxr_QueryInterface(view, &SH_IID_ICoreWindowInterop, (void **)&interop))) {
         if (FAILED(corewindow_interop_get_WindowHandle(interop, &h))) {
             h = NULL;

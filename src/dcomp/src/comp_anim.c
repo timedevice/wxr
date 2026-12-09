@@ -3,7 +3,8 @@
 #define CI_(i, m) CI_##i##_##m
 #define IID_(n)   IID_Windows_UI_Composition_##n
 
-/* bumped by every change of a property (comp_invalidate, property set writes): running expressions are only re-evaluated when it moved */
+/* bumped by every change of a property (comp_invalidate, property set writes): running expressions are only
+   re-evaluated when it moved */
 volatile LONG g_comp_gen = 1;
 char g_tick_stats[160]; /* WXR_PERFLOG: what the last tick did */
 LONGLONG comp_clock(void)
@@ -85,11 +86,10 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionObjectStatics,
                                                                   Windows_UI_Composition_IAnimationObject *t, HSTRING n,
                                                                   W(ICompositionAnimation) * a)
 {
-    /* XAML animates its facade properties (UIElement.Translation, Scale, Opacity ...; also app code: UIElement.StartAnimation) this way.
-       ApplyElevationEffect (every flyout's FlyoutPresenter, every tooltip) starts one on Translation; E_NOTIMPL failed the measure pass, so
-       every following XAML frame failed too. The element names the composition object behind the property (a property set XAML made
-       through us, holding the current value) when asked with PopulatePropertyInfo; the animation then runs on that object, and XAML's
-       own expressions carry the value to the element's visual. */
+    /* XAML animates its facade properties (UIElement.Translation, Scale, Opacity ...; also app code:
+       UIElement.StartAnimation) this way; every flyout and tooltip starts one on Translation. The element names the
+       composition object behind the property when asked with PopulatePropertyInfo; the animation runs on that
+       object, and XAML's own expressions carry the value to the element's visual. */
     const WCHAR *name = hs(n);
     WCHAR base[64];
     const WCHAR *dot = wcschr(name, L'.');
@@ -628,7 +628,8 @@ static const PropDef k_grad[] = {{L"StartPoint", offsetof(GradBrush, start), 2},
                                  {L"TransformMatrix", offsetof(GradBrush, tm), 6},
                                  {NULL, 0, 0}};
 static const PropDef k_stop[] = {{L"Offset", offsetof(Stop, offset), 1}, {NULL, 0, 0}};
-/* shapes and geometries (WinUI's animated icons animate these; RotationAngleInDegrees is handled by name like the visual's) */
+/* shapes and geometries (WinUI's animated icons animate these; RotationAngleInDegrees is handled by name like the
+   visual's) */
 static const PropDef k_shape[] = {
         {L"Offset", offsetof(Shape, offset), 2},      {L"Scale", offsetof(Shape, scale), 2},
         {L"CenterPoint", offsetof(Shape, center), 2}, {L"RotationAngle", offsetof(Shape, rotation), 1},
@@ -980,8 +981,9 @@ static int anim_dim_ok(Anim *a, int dim)
 {
     return a->dim == dim || (a->isColor && dim == 4);
 }
-/* a name the object does not animate itself is one of its Properties (composition resolves obj.StartAnimation("TStart") against
-   obj.Properties: LottieGen trim paths "TStart"/"TEnd" on geometries, XAML's "Translation" on element visuals) */
+/* a name the object does not animate itself is one of its Properties (composition resolves
+   obj.StartAnimation("TStart") against obj.Properties: LottieGen trim paths "TStart"/"TEnd" on geometries, XAML's
+   "Translation" on element visuals) */
 static CObj *anim_owner(CObj *t, const WCHAR *name)
 {
     int dim;
@@ -994,7 +996,8 @@ static CObj *anim_owner(CObj *t, const WCHAR *name)
     }
     return t;
 }
-/* each (class, property) pair once: the Store starts thousands of animations on properties not modelled here (shadows, lights) */
+/* each (class, property) pair once: the Store starts thousands of animations on properties not modelled here
+   (shadows, lights) */
 static void unknown_prop(const char *what, CObj *target, const WCHAR *name)
 {
     static DWORD seen[256];
@@ -1079,7 +1082,8 @@ HRESULT comp_start_animation(CObj *target, const WCHAR *name, CObj *anim)
         lstrcpynW(b->prop, name, 64);
         b->next = c->exprs;
         c->exprs = b;
-        /* an expression never ends: only InfiniteAnimation batches wait for it (XAML's facade animations rely on that) */
+        /* an expression never ends: only InfiniteAnimation batches wait for it (XAML's facade animations rely on
+           that) */
         comp_batch_attach_list(&c->o, b->batches, &b->nb, 4);
         er = comp_expr_eval(anim, ctx, name, ev, &edim);
         if (er == 1) {
@@ -1168,7 +1172,8 @@ HRESULT comp_stop_animation(CObj *target, const WCHAR *name)
     }
     return S_OK;
 }
-/* animations paused by a controller only change when their Progress is written (which invalidates): they do not keep frames coming */
+/* animations paused by a controller only change when their Progress is written (which invalidates): they do not keep
+   frames coming */
 int comp_has_active(CObj *comp)
 {
     Compositor *c = (Compositor *)comp;
@@ -1208,9 +1213,10 @@ void comp_aa_free(CObj *comp, ActiveAnim *x)
     HeapFree(GetProcessHeap(), 0, x);
 }
 
-/* ============================ AnimationController ============================
-   TryGetAnimationController(prop) hands out the controller of the animation running on that property (created on first request). WinUI's
-   animated icons (Lottie codegen StartProgressBoundAnimation) Pause it and bind its Progress to the icon's progress with an expression. */
+/* ============================ AnimationController ============================ TryGetAnimationController(prop)
+   hands out the controller of the animation running on that property (created on first request). WinUI's animated
+   icons (Lottie codegen StartProgressBoundAnimation) Pause it and bind its Progress to the icon's progress with an
+   expression. */
 #define CTL(T) ((AnimCtl *)OBJ_OF(T))
 static void ctl_init(CObj *o)
 {
@@ -1240,7 +1246,8 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionObject4, TryGetAnimationController)(W(
     if (x && x->ctl) {
         return comp_return_default(x->ctl, (void **)result);
     }
-    /* no running animation (e.g. one on a property not animated here): a detached controller, never NULL (callers use it unchecked) */
+    /* no running animation (e.g. one on a property not animated here): a detached controller, never NULL (callers
+       use it unchecked) */
     o = comp_new(CLS_AnimationController, &c->o);
     if (!o) {
         return E_OUTOFMEMORY;
@@ -1292,8 +1299,9 @@ HRESULT STDMETHODCALLTYPE CI_(IAnimationController, put_PlaybackRate)(W(IAnimati
     CTL(This)->rate = v;
     return S_OK;
 }
-/* value of key frame j: its constant, or its expression evaluated now with the animation's parameters (this.StartingValue = the value
-   the property had when the animation started); an expression that cannot be evaluated holds the start value */
+/* value of key frame j: its constant, or its expression evaluated now with the animation's parameters
+   (this.StartingValue = the value the property had when the animation started); an expression that cannot be
+   evaluated holds the start value */
 static const float *kf_val(Anim *a, ActiveAnim *aa, int j, float *tmp)
 {
     const KFrame *k = &a->kf[j];

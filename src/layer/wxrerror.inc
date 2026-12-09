@@ -1,6 +1,7 @@
-/* wxrerror.inc - RoOriginateError family, restricted error info, crash-report metadata. Included by wxrsys.c. */
-/* RoOriginateError family: pass-through to the system's (VxKex) implementation. With WXR_LOGERR=1 every originated failure is logged
-   with its message and the originating module+RVA, which names the WinRT call behind an exception the app swallows. */
+/* wxrerror.inc - RoOriginateError family, restricted error info, crash-report metadata. Included by wxrsys.c.
+   RoOriginateError family: pass-through to the system's (VxKex) implementation. With WXR_LOGERR=1 every originated
+   failure is logged with its message and the originating module+RVA, which names the WinRT call behind an exception
+   the app swallows. */
 static void err_log(const char *fn, HRESULT hr, const WCHAR *msg, UINT32 n, void *ret)
 {
     static int on = -1;
@@ -63,9 +64,9 @@ __declspec(dllexport) BOOL WINAPI RoOriginateError(HRESULT hr, void *msg)
     }
     return f ? f(hr, msg) : FALSE;
 }
-/* diagnostic (WXR_LOGERR): .NET (CsWinRT) asks for the restricted error info whenever a WinRT call it made failed - the only trace of
-   failures that stay inside managed code. Logs the error and the app-code stack. */
-/* IRestrictedErrorInfo (restrictederrorinfo.h): 3 GetErrorDetails(description, error, restrictedDescription,
+/* diagnostic (WXR_LOGERR): .NET (CsWinRT) asks for the restricted error info whenever a WinRT call it made failed -
+   the only trace of failures that stay inside managed code. Logs the error and the app-code stack.
+   IRestrictedErrorInfo (restrictederrorinfo.h): 3 GetErrorDetails(description, error, restrictedDescription,
    capabilitySid); the strings are BSTR * */
 WXR_INLINE HRESULT restricted_error_GetErrorDetails(void *ri, void *desc, HRESULT *error, void *rdesc, void *sid)
 {
@@ -124,8 +125,8 @@ __declspec(dllexport) BOOL WINAPI RoOriginateErrorW(HRESULT hr, UINT n, const WC
     }
     return f ? f(hr, n, msg) : FALSE;
 }
-/* kernel32 (Win10 1703+): custom crash-report metadata. Win7 WER has none; accepted and dropped. The Store P/Invokes it from a static
-   constructor - as a missing export it became a TypeInitializationException in a dispatcher callback. */
+/* kernel32 (Win10 1703+): custom crash-report metadata. Win7 WER has none: accepted and dropped (the Store calls it
+   from a static constructor). */
 __declspec(dllexport) HRESULT WINAPI WerRegisterCustomMetadata(const WCHAR *key, const WCHAR *value)
 {
     (void)value;
@@ -135,7 +136,8 @@ __declspec(dllexport) HRESULT WINAPI WerUnregisterCustomMetadata(const WCHAR *ke
 {
     return key ? S_OK : E_INVALIDARG;
 }
-/* ILanguageExceptionStackBackTrace {CBE53FB5-F967-4258-8D34-42F5E25833DE} (restrictederrorinfo.h): 3 GetStackBackTrace */
+/* ILanguageExceptionStackBackTrace {CBE53FB5-F967-4258-8D34-42F5E25833DE} (restrictederrorinfo.h): 3
+   GetStackBackTrace */
 WXR_INLINE HRESULT lang_bt_GetStackBackTrace(void *bt, ULONG max, ULONG_PTR *frames, ULONG *count)
 {
     return WXR_SLOT(bt, 3, HRESULT(STDMETHODCALLTYPE *)(void *, ULONG, ULONG_PTR *, ULONG *))(bt, max, frames, count);
@@ -159,8 +161,9 @@ __declspec(dllexport) BOOL WINAPI RoOriginateLanguageException(HRESULT hr, void 
                 slog("[err] app language exception 0x%08lX: %.*ls", (unsigned long)hr, (int)(n > 300 ? 300 : n),
                      s ? s : L"");
                 log_callers("language exception");
-                /* .NET Native's exception object gives the stack where it was THROWN (ILanguageExceptionStackBackTrace); the stack above is often
-           only the async continuation that reports it */
+                /* .NET Native's exception object gives the stack where it was THROWN
+                   (ILanguageExceptionStackBackTrace); the stack above is often only the async continuation that
+                   reports it */
                 static const GUID IID_ILangBT = {
                         0xCBE53FB5, 0xF967, 0x4258, {0x8D, 0x34, 0x42, 0xF5, 0xE2, 0x58, 0x33, 0xDE}};
                 IUnknown *bt = NULL;
@@ -221,10 +224,9 @@ __declspec(dllexport) BOOL WINAPI RoOriginateLanguageException(HRESULT hr, void 
     return f ? f(hr, msg, lang) : FALSE;
 }
 
-/* ---- crash stacks: the first access violations of a WXR process, unwound from the faulting context ----
-   An app that dies in a driver or a Win10 DLL leaves only "stopped working" behind (WER names the module, not the caller).
-   A vectored handler logs where each of the first 4 access violations happened and the call chain that led there (the app
-   may still handle them: these are first-chance). Notepad 11 crashed in the NVIDIA driver only when not run under wxrrun. */
+/* ---- crash stacks ---- An app that dies in a driver or a Win10 DLL leaves only "stopped working" behind. A
+   vectored handler logs where each of the first 4 access violations happened and the call chain that led there
+   (first-chance: the app may still handle them). */
 static void crash_stack(const CONTEXT *cx0, const char *what)
 {
     CONTEXT cx = *cx0;

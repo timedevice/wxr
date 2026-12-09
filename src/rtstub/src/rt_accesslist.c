@@ -184,7 +184,8 @@ static void load_locked(void)
     HeapFree(GetProcessHeap(), 0, buf);
     rt_log("access list: %d persisted entr%s loaded from %ls", n, n == 1 ? "y" : "ies", p);
 }
-/* path and kind of a storage item: IStorageItem slot 12 = get_Path, slot 13 = get_Attributes (FileAttributes.Directory = 0x10) */
+/* path and kind of a storage item: IStorageItem slot 12 = get_Path, slot 13 = get_Attributes
+   (FileAttributes.Directory = 0x10) */
 static void item_info(IUnknown *it, WCHAR **path, int *dir)
 {
     void *hs = NULL;
@@ -300,7 +301,8 @@ static HRESULT add_new(IUnknown *item, void **token_out)
     *token_out = rt_hstring(t);
     return *token_out ? S_OK : E_OUTOFMEMORY;
 }
-/* completed IAsyncOperation<T> with the stored item, as T's default interface; unknown token: the operation still completes, result NULL */
+/* completed IAsyncOperation<T> with the stored item, as T's default interface; unknown token: the operation still
+   completes, result NULL */
 static HRESULT get_async(void *token, const char *opname, const GUID *iid, void **out)
 {
     IUnknown *u = get(raw(token)), *v = NULL;
@@ -425,8 +427,8 @@ HRESULT STDMETHODCALLTYPE S_IStorageItemAccessList_Clear(void *This)
     ReleaseSRWLockExclusive(&g_lk);
     return S_OK;
 }
-/* Win10's file/folder pickers add the picked item to the app's MostRecentlyUsedList (empty metadata); Media Player reads it back
-   through Entries for "Recent media". Same path already listed: kept (one entry per item). */
+/* Win10's file/folder pickers add the picked item to the app's MostRecentlyUsedList (empty metadata); Media Player
+   reads it back through Entries for "Recent media". Same path already listed: kept (one entry per item). */
 void rt_mru_add_path(const WCHAR *path, int dir)
 {
     int i;
@@ -470,8 +472,9 @@ HRESULT STDMETHODCALLTYPE S_IStorageItemMostRecentlyUsedList2_AddOrReplace(void 
     return put(raw(token), (IUnknown *)item);
 }
 
-/* ---- Entries: AccessListEntryView = IVectorView<AccessListEntry> + IIterable<AccessListEntry> (AccessListEntry = { HSTRING Token, Metadata });
-   a snapshot of the tokens, most recent first. IIDs: the pinterface signatures' SHA-1 IIDs. ---- */
+/* ---- Entries: AccessListEntryView = IVectorView<AccessListEntry> + IIterable<AccessListEntry> (AccessListEntry = {
+   HSTRING Token, Metadata }); a snapshot of the tokens, most recent first. IIDs: the pinterface signatures' SHA-1
+   IIDs. ---- */
 static const GUID IID_VV_ALE = {0x42B49B8A, 0x3014, 0x5D27, {0x8F, 0x2C, 0x1E, 0xF5, 0xEE, 0x89, 0xEC, 0x00}};
 static const GUID IID_IT_ALE = {0x4995C2B0, 0x736B, 0x588D, {0xAE, 0x42, 0x6F, 0x69, 0xB0, 0x25, 0xB3, 0x88}};
 static const GUID IID_ITR_ALE = {0xD1A0A6C4, 0x889D, 0x519B, {0x85, 0x08, 0x26, 0x24, 0x1B, 0x32, 0x9B, 0x7E}};

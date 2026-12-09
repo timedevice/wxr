@@ -1,9 +1,8 @@
-/* wxrpump.inc - the UI thread pump: CoreDispatcher / CoreMessaging bridge. Included by wxrsys.c. */
-/* ================= UI thread pump: CoreDispatcher / CoreMessaging bridge =================
-   Windows.UI.dll drives its CoreDispatcher through combase's private pump family and CoreMessaging through private user32 calls
-   that tie the thread's message queue to an I/O completion port. Win7 has neither; this is a polling emulation:
-   CoMsgWaitInProcessEvents = wait on the handles (IoCompletion handles are polled by our WaitForMultipleObjectsEx) + GetQueueStatus(mask). */
-/* the thread that owns the CoreDispatcher / DXamlCore (first to install a message dispatcher) */
+/* wxrpump.inc - the UI thread pump: CoreDispatcher / CoreMessaging bridge. Windows.UI.dll drives its CoreDispatcher
+   through combase's private pump family, and CoreMessaging through private user32 calls that tie the thread's
+   message queue to an I/O completion port. Win7 has neither; this is a polling emulation: CoMsgWaitInProcessEvents =
+   wait on the handles (IoCompletion handles are polled by our WaitForMultipleObjectsEx) + GetQueueStatus(mask).
+   Below: the thread that owns the CoreDispatcher / DXamlCore (first to install a message dispatcher). */
 static volatile DWORD g_view_tid;
 __declspec(dllexport) HRESULT WINAPI CoSetMessageDispatcher(void *a, void *b)
 {
@@ -32,20 +31,19 @@ __declspec(dllexport) HRESULT WINAPI CoHandlePriorityEventsFromMessagePump(void)
     return S_OK;
 }
 static int cm_poll(void);
-/* Win7's GetQueueStatus resets the "new since last call" bits (HIWORD) of whatever it reports. Win10's *Readonly variants do not,
-   and CoMsgWait (without MWMO_INPUTAVAILABLE) wakes only on those bits: a read-only peek that consumed them made the pump sleep with
-   the message still queued until some other input arrived (lost wake-ups: startup stalls, a skeleton page whose "data ready" work
-   item never ran). Every GetQueueStatus done on the caller's behalf records the new bits here; the wait consumes them. */
+/* Win7's GetQueueStatus resets the "new since last call" bits of whatever it reports; Win10's *Readonly variants do
+   not, and CoMsgWait (without MWMO_INPUTAVAILABLE) wakes only on those bits, so a read-only peek made the pump sleep
+   with a message still queued. Every GetQueueStatus done on the caller's behalf records the new bits here; the wait
+   consumes them. */
 WXR_THREAD_VAR(HANDLE, t_cmiocp)
 WXR_THREAD_VAR(HWND, t_cmhwnd)
 WXR_THREAD_VAR(void *, t_cmpend)
 #define t_cmiocp (*t_cmiocp_ptr())
 #define t_cmhwnd (*t_cmhwnd_ptr())
 #define t_cmpend (*t_cmpend_ptr())
-/* CoreMessaging user integration, see cm_poll */
-/* A call for the view thread, made from its dispatcher wait (where Win10 delivers the activation call of an ASTA). An APC is not
-   a substitute: it runs inside ANY alertable wait, and .NET's waits are all alertable - Activate then re-entered the Store in the
-   middle of its App constructor (a blocking managed wait) and deadlocked in twinapi.appcore (startup stall). */
+/* CoreMessaging user integration, see cm_poll. A call for the view thread, made from its dispatcher wait (where
+   Win10 delivers the activation call of an ASTA). Not an APC: .NET's waits are all alertable, and Activate
+   re-entered the Store inside its App constructor and deadlocked. */
 typedef void (*ViewCall)(ULONG_PTR);
 static void *volatile g_view_call;
 static volatile ULONG_PTR g_view_call_arg;
@@ -58,8 +56,8 @@ static void view_call_poll(void)
         }
     }
 }
-/* the queue state for CoreMessaging: GetQueueStatus is what is in the queue now (HIWORD); a peek cannot make the wait in
-   CoMsgWaitInProcessEvents miss anything */
+/* the queue state for CoreMessaging: GetQueueStatus is what is in the queue now (HIWORD); a peek cannot make the
+   wait in CoMsgWaitInProcessEvents miss anything */
 static DWORD qs_peek(DWORD mask)
 {
     return GetQueueStatus(mask);
@@ -136,11 +134,12 @@ __declspec(dllexport) DWORD WINAPI GetQueueStatusReadonlyForCoreMessaging(DWORD 
 {
     return qs_peek(mask & QS_ALLINPUT);
 }
-/* CoreMessaging in user-integrated mode never waits on its port: it associates its timers' and waits' completion packets
-   with the port InitThreadCoreMessagingIocp returns and relies on win32k to wake the thread's message wait. Here: CoMsgWait polls the port; a real packet (KeyContext = CoreMessaging's wait record,
-   ApcContext bit 31 = the queue's own notification) is kept, 0x60/1 is posted to the adapter window (what
-   UserAdapter::AsyncPostMessage posts to run DoWork) and input is reported. Drain hands the records to CoreMessaging
-   on the list at TEB+0x9e8 -> +8 (next at +0). */
+/* CoreMessaging in user-integrated mode never waits on its port: it associates its timers' and waits' completions
+   with the port InitThreadCoreMessagingIocp returns and relies on win32k to wake the thread's message wait. Here
+   CoMsgWait polls the port; a real packet (KeyContext = CoreMessaging's wait record, ApcContext bit 31 = the queue's
+   own notification) is kept, 0x60/1 is posted to the adapter window (as UserAdapter::AsyncPostMessage does to run
+   DoWork) and input is reported. Drain hands the records to CoreMessaging on the list at TEB+0x9e8 -> +8 (next at
+   +0). */
 
 /* a completion cm_poll already took from this thread's port */
 static int cm_unlink_pending(HANDLE iocp, void *key)
@@ -250,15 +249,11 @@ __declspec(dllexport) DWORD WINAPI DrainThreadCoreMessagingCompletions(void)
     }
     return 1; /* 0 is CoreMessaging's E_FAIL fail-fast (DrainIoCompletionPort) */
 }
-/* NtUserScheduleDispatchNotification (user32 #2582): CoreMessaging (Win10 coremessaging.dll and WinAppSDK CoreMessagingXP alike,
-   UserAdapter::ScheduleInputPriorityUserDispatch) acts on the answer itself - 1: SendMessageCallbackW(hwnd, 0x60, 7) (a sent message:
-   input priority, async across threads), 2: SetTimer(hwnd, 1, 0) (DoWork once pending input has gone first), 0: failure. win32k
-   posts nothing. Same thread -> 2 (the request comes from YieldToUser: input first, then go on); another thread -> 1 (SetTimer on a
-   window of another thread fails - that left the Store's "data ready" items queued on its UI thread).
-   This used to answer 2 and also POST 0x60/0: CoreMessaging's yield check (Win32EventLoopBridge::QueryDeferYieldCheck) reads the
-   thread's queue bits before each work item and yields while a message is posted, so every DoWork yielded on our own post and asked
-   again - about 80 requests a second while idle, and work queued to the UI thread (WinUI 3 island content: Notepad 11's tab title,
-   "+", status bar) waited for some input. */
+/* NtUserScheduleDispatchNotification (user32 #2582): CoreMessaging acts on the answer itself - 1:
+   SendMessageCallbackW(hwnd, 0x60, 7) (input priority, async across threads), 2: SetTimer(hwnd, 1, 0) (DoWork after
+   pending input), 0: failure; win32k posts nothing. Same thread -> 2 (the request comes from YieldToUser); another
+   thread -> 1, since SetTimer on another thread's window fails. Nothing is posted: CoreMessaging yields while a
+   message is posted, so a post here made every DoWork yield and ask again. */
 __declspec(dllexport) DWORD WINAPI ScheduleDispatchNotification(void *a, DWORD b)
 {
     static volatile LONG nl;

@@ -1,17 +1,12 @@
-/* wxrgdk.inc - GDK (Gaming) stand-in objects. Included by wxrsys.c. */
-/* ---- GDK stub objects (Gaming) ------------------------------------------------------------------------------------
-   GamingServices COM classes are normally served out-of-proc by GamingServices.exe (absent on Win7/WXR). The game (via
-   xgameruntime InitializeApiImplEx2) and gamelaunchhelper CoCreateInstance them during GDK init; without them they get
-   0x80040154 (class not registered) and bail (the license path -> 0x87E00196, the runtime path -> WinMain exits). WXR
-   runs content the user has already installed, so these objects only need to exist so that init can proceed. Two classes seen so far:
-     {834366DA-..} iid {D8ADEEB3-..}  = the launch gate. slot 3 (this, BYTE *out) writes a status byte that lets the process
-       start. It does NOT grant a license: the game's own XStore license check still finds none, so the game runs as a trial.
-       A full license must come from a real entitlement check of the signed-in account, never from a stand-in here.
-     {42A916AC-..} iid {EF8615E3-..}  = the GDK RUNTIME service (created inside InitializeApiImplEx2, xgameruntime 0x1B010):
-       obj->slot3(&info) -> info->slot3(&HSTRING eventName) -> OpenEventW(SYNCHRONIZE) + threadpool wait (kind 2 below).
-   One shared stub object (kind 1 = license): QI returns self for its iid + IUnknown; slot 3 does the license byte on
-   the license object, else S_OK; all other slots log + return S_OK (permissive) so init can proceed. We learn from the
-   logs which slots the game actually uses and tighten later. */
+/* wxrgdk.inc - GDK (Gaming) stand-in objects. GamingServices COM classes are served out of process by
+   GamingServices.exe, which does not exist here; the game (xgameruntime InitializeApiImplEx2) and gamelaunchhelper
+   create them during init and give up on 0x80040154. They only need to exist for init to proceed. {834366DA-..} iid
+   {D8ADEEB3-..} is the launch gate: slot 3 (this, BYTE *out) writes a status byte that lets the process start. It
+   does not grant a license: the game's own XStore check still finds none, so it runs as a trial; a full license must
+   come from a real entitlement check, never from a stand-in. {42A916AC-..} iid {EF8615E3-..} is the GDK runtime
+   service: obj->slot3(&info) -> info->slot3(&HSTRING eventName) -> OpenEventW + threadpool wait (kind 2 below). One
+   permissive stub object: QI returns itself, slot 3 writes the license byte on the license object, every other slot
+   logs and returns S_OK. */
 static const GUID CLSID_GdkLicense_ = {0x834366DA, 0x2D43, 0x4FE3, {0x8D, 0xCD, 0x42, 0xFF, 0x22, 0x74, 0xBD, 0x0D}};
 static const GUID IID_GdkLicense_ = {0xD8ADEEB3, 0x9E06, 0x4568, {0xA6, 0x34, 0xD5, 0xE8, 0xDD, 0x18, 0x43, 0xEE}};
 static const GUID CLSID_GdkRuntime_ = {0x42A916AC, 0x911D, 0x47DB, {0x86, 0x76, 0x88, 0x62, 0xEC, 0x17, 0xCC, 0x54}};
@@ -35,13 +30,14 @@ static HRESULT STDMETHODCALLTYPE gdk_qi(void *t, REFIID iid, void **o)
         return E_POINTER;
     }
     *o = NULL;
-    /* not the COM infrastructure ones (IMarshal, IStdMarshalInfo, IExternalConnection, ... = {000000xx-0000-0000-C000-000000000046};
-     INoMarshal): answering those with this vtable would break RoGetAgileReference / marshaling. IAgileObject is fine (free-threaded). */
+    /* not the COM infrastructure IIDs ({000000xx-0000-0000-C000-000000000046}, INoMarshal): answering those with
+       this vtable would break marshaling. IAgileObject is fine. */
     if ((iid->Data1 && iid->Data1 < 0x200 && !iid->Data2 && !iid->Data3 && !memcmp(iid->Data4, iu.Data4, 8)) ||
         IsEqualGUID(iid, &nomarshal)) {
         return E_NOINTERFACE;
     }
-    /* wildcard: every GamingServices sub-interface the game asks for gets this permissive object (they are all stubs) */
+    /* wildcard: every GamingServices sub-interface the game asks for gets this permissive object (they are all
+       stubs) */
     if (!IsEqualGUID(iid, &g->iid) && !IsEqualGUID(iid, &iu)) {
         char gg[48];
         guid_str(iid, gg);
@@ -106,9 +102,10 @@ static HRESULT STDMETHODCALLTYPE gdk_m3(void *t, void *a, void *b, void *c, void
         return S_OK;
     }
     if (g->kind ==
-        5) { /* package-of-exe service {1CD4BEF6}/{E4CDEE6B} slot 3 = (const WCHAR *exePath, struct { HSTRING a; HSTRING
-                           packageFullName; BYTE flag; } *out) (xgameruntime 0x180126878): an empty packageFullName -> E_UNEXPECTED;
-                           'a' only feeds an is-empty flag. Answer with this process's package identity. */
+        /* package-of-exe service {1CD4BEF6}/{E4CDEE6B} slot 3 = (const WCHAR *exePath, struct { HSTRING a; HSTRING
+           packageFullName; BYTE flag; } *out): an empty packageFullName -> E_UNEXPECTED. Answered with this
+           process's package identity. */
+        5) {
         struct {
             void *a;
             void *full;
@@ -147,9 +144,9 @@ static HRESULT STDMETHODCALLTYPE gdk_m3(void *t, void *a, void *b, void *c, void
         return S_OK;
     }
     if (g->kind ==
-        2) { /* service-info sub-object: slot 3 = (HSTRING *out) the name of an event the service owns; xgameruntime
-                           OpenEventW(SYNCHRONIZE)s it and threadpool-waits on it as "service went away" (signalled = teardown). Our
-                           "service" lives as long as the process, so: a per-process named event that is never signalled. */
+        /* service-info sub-object: slot 3 = (HSTRING *out) an event xgameruntime waits on as "service went away".
+           Our service lives as long as the process: a per-process named event that is never signalled. */
+        2) {
         static HANDLE ev;
         WCHAR nm[64];
         HRESULT hr;
@@ -246,7 +243,8 @@ static HRESULT gdk_create(REFIID iid_want, const GUID *obj_iid, int kind, void *
     gdk_rl(o);
     return hr;
 }
-/* a permissive sub-object handed back by a stub method's [out] interface param (QI is wildcard, so any iid resolves). */
+/* a permissive sub-object handed back by a stub method's [out] interface param (QI is wildcard, so any iid
+   resolves). */
 static HRESULT gdk_new(int kind, void **out)
 {
     GdkObj *o;
@@ -273,12 +271,14 @@ __declspec(dllexport) HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *
             return re_create(iid, ppv);
         }
     }
-    { /* WinUI 3's Microsoft.ui.xaml.dll + Win7's TSF: CDocumentInputManager::AdviseSink gets a sink GUID Win7 does not know and its
-         GenericAdviseSink indexes with -1 (AV in msctf). As with UWP XAML (ext-ms-win-tsf-msctf absent), XAML then works without TSF;
-         keyboard input still arrives as window messages. */
+    /* WinUI 3's XAML with Win7's TSF: CDocumentInputManager::AdviseSink gets a sink GUID Win7 does not know and
+       indexes with -1. As with UWP XAML, XAML then works without TSF; keyboard input still arrives as window
+       messages. */
+    {
         /* CLSID_TF_ThreadMgr */
         static const GUID ctm = {0x529a9e6b, 0x6587, 0x4f23, {0xab, 0x9e, 0x9c, 0x7d, 0x68, 0x3e, 0x3c, 0x50}};
-        /* a WinUI 3 process = CoreMessagingXP.dll loaded (WinUI 2 in UWP apps has the same Microsoft.UI.Xaml.dll name, but not that) */
+        /* a WinUI 3 process = CoreMessagingXP.dll loaded (WinUI 2 in UWP apps has the same Microsoft.UI.Xaml.dll
+           name, but not that) */
         if (IsEqualGUID(clsid, &ctm) && GetModuleHandleA("CoreMessagingXP.dll")) {
             static volatile LONG nl;
             if (InterlockedIncrement(&nl) <= 2) {
@@ -376,9 +376,9 @@ __declspec(dllexport) HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *
         }
     }
     if (hr == REGDB_E_CLASSNOTREG && (ctx & CLSCTX_LOCAL_SERVER) && !outer) {
-        /* the rest of the GamingServices.exe classes xgameruntime activates (LOCAL_SERVER; list from its CoCreateInstance sites). Not
-       specialized yet: plain stubs (every method S_OK, no output) - only when no real server answered. Specialize when a trace
-       shows a method's output is needed (see the kinds in gdk_m3). */
+        /* the other GamingServices.exe classes xgameruntime activates: plain stubs (every method S_OK, no output),
+           only when no real server answered. Specialize when a trace shows a method's output is needed (see the
+           kinds in gdk_m3). */
         static const GUID gs[] = {{0x22372F89, 0xF1F5, 0x49B3, {0x9F, 0xA5, 0x42, 0xDF, 0xFC, 0x91, 0x4D, 0x1F}},
                                   {0x4FF525D5, 0xAC7F, 0x4D25, {0x8C, 0xEC, 0x23, 0x68, 0x6C, 0x02, 0xA7, 0xC9}},
                                   {0x51FAC510, 0xA336, 0x45D6, {0x85, 0x78, 0x63, 0x7A, 0x8D, 0x65, 0x26, 0xE9}},
@@ -401,8 +401,9 @@ __declspec(dllexport) HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *
 
     return hr;
 }
-/* CoCreateInstanceEx: same routing as CoCreateInstance (Win10 windows.storage creates shell classes this way too); the first
-   interface is created, the others are QueryInterface'd from it. Remote activation (server info) goes to ole32 untouched. */
+/* CoCreateInstanceEx: same routing as CoCreateInstance (Win10 windows.storage creates shell classes this way too);
+   the first interface is created, the others are QueryInterface'd from it. Remote activation (server info) goes to
+   ole32 untouched. */
 __declspec(dllexport) HRESULT WINAPI CoCreateInstanceEx(REFCLSID clsid, IUnknown *outer, DWORD ctx, COSERVERINFO *srv,
                                                         DWORD n, MULTI_QI *mq)
 {
@@ -467,9 +468,9 @@ __declspec(dllexport) HRESULT WINAPI CoGetClassObject(REFCLSID clsid, DWORD ctx,
     slog("[com] CoGetClassObject(%s, ctx=%lx, iid=%s) -> 0x%08lX", a, ctx, b, (unsigned long)hr);
     return hr;
 }
-/* The FTM handed to app code (non-aggregated CoCreateFreeThreadedMarshaler) sits behind a proxy that also answers IAgileObject:
-   Win7's FTM has no IAgileObject (Win8+), and CsWinRT then compared IMarshal::GetUnmarshalClass with the FTM class, which it learns
-   by creating an FTM and checking it the same way - endless recursion, a stack overflow at the Store's start. */
+/* The FTM handed to app code (non-aggregated CoCreateFreeThreadedMarshaler) sits behind a proxy that also answers
+   IAgileObject: Win7's FTM lacks it, and CsWinRT's check for it then recursed until the stack overflowed (the
+   Store's start). */
 typedef struct FtmP {
     const void *const *vt;
     LONG ref;

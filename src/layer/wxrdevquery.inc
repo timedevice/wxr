@@ -1,12 +1,10 @@
-/* wxrdevquery.inc - devquery (api-ms-win-devices-query): the backend of Windows.Devices.Enumeration. Included by wxrsys.c. */
-/* ---- devquery (api-ms-win-devices-query-l1-1-0/1, Win8+; Windows.Devices.Enumeration's backend) ----------------------------
-   Win7 has no devquery; the device data it reads lives in Win7's PnP store as well. Device interfaces (DevObjectTypeDeviceInterface 1,
-   DeviceInterfaceDisplay 8 - what DeviceInformation.FindAllAsync / CreateWatcher / CreateFromIdAsync ask for) are answered from it through
-   SetupAPI: every interface of the class the filter names (or of every class), filtered by the devquery filter expression, with the
-   requested properties read by SetupDiGetDeviceInterfacePropertyW / SetupDiGetDevicePropertyW. The object id is the interface path, which
-   Win10's Windows.Devices.Custom.CustomDevice opens with CreateFileW (Media Player's CD drive). Other object types (devices, containers,
-   association endpoints) complete with no objects; FromId queries for them fail with ERROR_NOT_FOUND. Watchers report the enumeration and
-   then stay quiet (no arrival/removal notifications). Results are delivered asynchronously, as Windows does. */
+/* wxrdevquery.inc - devquery (api-ms-win-devices-query, Win8+), the backend of Windows.Devices.Enumeration. Win7 has
+   no devquery, but the data lives in its PnP store. Device interfaces (object types 1 and 8: FindAllAsync,
+   CreateWatcher, CreateFromIdAsync) are answered through SetupAPI: the interfaces of the class the filter names (or
+   all), filtered by the devquery expression, with the requested properties. The object id is the interface path
+   (Windows.Devices.Custom opens it with CreateFileW). Other object types complete with no objects; FromId queries
+   for them fail with ERROR_NOT_FOUND. Watchers report the enumeration and then stay quiet. Results are delivered
+   asynchronously, as Windows does. */
 typedef struct {
     GUID fmtid;
     ULONG pid;
@@ -110,8 +108,9 @@ static int dq_is_ifc(int type)
     return type == 1 || type == 8;
 }
 
-/* one property of an interface: interface store, then its device's store; the class GUID, enabled state and display name are made from
-   the enumeration when the store has none. Returns the type (DQ_TYPE_EMPTY = none); *len = bytes (written up to cap) */
+/* one property of an interface: interface store, then its device's store; the class GUID, enabled state and display
+   name are made from the enumeration when the store has none. Returns the type (DQ_TYPE_EMPTY = none); *len = bytes
+   (written up to cap) */
 typedef struct {
     HANDLE set;
     DqIfData ifd;
@@ -185,8 +184,9 @@ static BYTE *dq_get_alloc(DqIfc *x, const DqKey *k, ULONG *type, DWORD *len)
     return b;
 }
 
-/* the filter expression (Windows' operator encoding): logical groups 0x100000 AND/0x300000 OR/0x500000 NOT (+0x100000 = close),
-   comparisons in the low 12 bits (1 exists, 2 equals, 9 begins-with, 10 ends-with, 11 contains), modifier 0x10000 NOT, 0x20000 ignore case */
+/* the filter expression (Windows' operator encoding): logical groups 0x100000 AND/0x300000 OR/0x500000 NOT
+   (+0x100000 = close), comparisons in the low 12 bits (1 exists, 2 equals, 9 begins-with, 10 ends-with, 11
+   contains), modifier 0x10000 NOT, 0x20000 ignore case */
 static int dq_cmp(DqIfc *x, const DqFilter *f)
 {
     int op = f->op & 0xFFF, neg = (f->op & 0x10000) != 0, icase = (f->op & 0x20000) != 0, r = 0;
@@ -229,7 +229,8 @@ static int dq_cmp(DqIfc *x, const DqFilter *f)
     }
     return neg ? !r : r;
 }
-/* evaluates f[*i ..] up to the close of the group it is in; kind 0x100000 AND, 0x300000 OR, 0x500000 NOT (an AND that is negated) */
+/* evaluates f[*i ..] up to the close of the group it is in; kind 0x100000 AND, 0x300000 OR, 0x500000 NOT (an AND
+   that is negated) */
 static int dq_group(DqIfc *x, const DqFilter *f, ULONG n, ULONG *i, int kind)
 {
     int r = kind == 0x300000 ? 0 : 1;
@@ -333,7 +334,8 @@ static DqObj *dq_make_obj(DqIfc *x, int type, ULONG np, const DqCompKey *keys)
     return o;
 }
 
-/* enumerates the matching interfaces; each one goes to emit(ctx, obj) (which takes ownership of obj). id != NULL: that interface only */
+/* enumerates the matching interfaces; each one goes to emit(ctx, obj) (which takes ownership of obj). id != NULL:
+   that interface only */
 typedef void (*DqEmit)(void *ctx, DqObj *o);
 static void devq_free_obj_cb(void *ctx, DqObj *o);
 static int dq_enum(int type, const WCHAR *id, ULONG np, const DqCompKey *keys, ULONG nf, const DqFilter *f, DqEmit emit,
@@ -523,8 +525,8 @@ static HRESULT devq_new(const char *what, int type, const WCHAR *id, ULONG np, c
     if (!cb) {
         return E_INVALIDARG;
     }
-    /* a FromId query for an object that is not there: not found (a query completing without the object becomes a DeviceInformation with
-     no data, which Windows.Devices.Enumeration dereferences) */
+    /* a FromId query for an object that is not there: not found (a query completing without the object becomes a
+       DeviceInformation with no data, which Windows.Devices.Enumeration dereferences) */
     if (id && (!dq_is_ifc(type) || !dq_enum(type, id, 0, NULL, 0, NULL, devq_free_obj_cb, NULL))) {
         static volatile LONG nl;
         if (InterlockedIncrement(&nl) <= 8) {
@@ -647,8 +649,8 @@ static void dq_collect(void *ctx, DqObj *o)
     }
     l->v[l->n++] = o;
 }
-/* DevGetObjects' result is an array of DEV_OBJECT; each element's properties stay in that object's block, which a hidden pointer array
-   right before the array remembers for DevFreeObjects */
+/* DevGetObjects' result is an array of DEV_OBJECT; each element's properties stay in that object's block, which a
+   hidden pointer array right before the array remembers for DevFreeObjects */
 static HRESULT dq_get_objects(int type, ULONG np, const DqCompKey *keys, ULONG nf, const DqFilter *f, ULONG *n,
                               const void **objs)
 {
@@ -807,8 +809,8 @@ __declspec(dllexport) NTSTATUS NTAPI RtlConvertDeviceFamilyInfoToString(PULONG f
 }
 /* RtlQueryPackageClaims and the GetCurrentPackage... / GetPackage... family live in wxrpackage.inc */
 static void log_callers(const char *tag);
-/* no logging here: CoreMessaging calls this holding its own lock, and a thread leaving the process waits for that lock inside the
-   loader, so anything that reaches the loader lock from here (logging does) hangs the app on close */
+/* no logging here: CoreMessaging calls this holding its own lock, and a thread leaving the process waits for that
+   lock inside the loader, so anything that reaches the loader lock from here (logging does) hangs the app on close */
 __declspec(dllexport) NTSTATUS NTAPI NtQueryWnfStateData(PVOID a, PVOID b, PVOID c, PVOID d, PVOID e, PVOID f)
 {
     (void)a;
@@ -840,11 +842,9 @@ __declspec(dllexport) NTSTATUS NTAPI NtSetInformationVirtualMemory(HANDLE p, int
     return STATUS_SUCCESS; /* a hint API (prefetch); ignoring is correct */
 }
 
-/* ---- CM_Register_Notification / CM_Unregister_Notification (cfgmgr32, Win8+) ----------------------------------------------
-   Win7's cfgmgr32 has neither. dxcore (DXCoreCreateAdapterFactory) registers for graphics-adapter arrival/removal and gave up
-   with CR_CALL_NOT_IMPLEMENTED; Windows App SDK's NPUDetect (Windows AI capability probe, in Notepad 11 and Paint 11) then read
-   through the failed factory and crashed the app. Registration succeeds; no notification is ever delivered (adapters do not
-   come and go here), and the handle is freed on unregistration. */
+/* ---- CM_Register_Notification / CM_Unregister_Notification (cfgmgr32, Win8+) ---- dxcore registers for adapter
+   arrival and removal and gave up without them, which crashed the Windows App SDK's NPU probe in Notepad and Paint.
+   Registration succeeds; nothing is ever delivered, and the handle is freed on unregistration. */
 __declspec(dllexport) DWORD WINAPI CM_Register_Notification(const void *filter, void *ctx, void *cb, void **out)
 {
     void *h;

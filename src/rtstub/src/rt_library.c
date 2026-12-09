@@ -68,7 +68,8 @@ static HRESULT STDMETHODCALLTYPE l_trust(void *t, int *l)
     return S_OK;
 }
 
-/* ---- completed operation: IAsyncOperation<T> (any IID that is not classic COM) + IAsyncInfo; result = object (may be NULL) or boolean ---- */
+/* ---- completed operation: IAsyncOperation<T> (any IID that is not classic COM) + IAsyncInfo; result = object (may
+   be NULL) or boolean ---- */
 typedef struct {
     const void *vt_op, *vt_info;
     LONG ref;

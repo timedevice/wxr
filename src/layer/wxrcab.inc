@@ -1,10 +1,11 @@
-/* wxrcab.inc - the Windows 8 Compression API (cabinet.dll #40 CreateDecompressor, #43 Decompress, #45 CloseDecompressor), MSZIP only.
-   Included by wxrsys.c. Win10's d2d1 keeps its built-in effect shaders compressed (CTrackedShader::DecompressShader, algorithm 2 = MSZIP);
-   Win7's cabinet.dll has no Compression API, the ordinals failed (ERROR_INVALID_ORDINAL) and NO Direct2D built-in effect could be created
-   (Flood, Composite, AlphaMask, blur ...). WinUI 3's compositor builds rounded fills, nine-grids, masks and acrylic from them.
-   Buffer format: header { DWORD magic 0x0A51E5C0; BYTE header size (0x18); BYTE 0; BYTE version; BYTE algorithm; UINT64 uncompressed size;
-   UINT64 chunk size }, then chunks { DWORD compressed size; "CK" + raw deflate } (MSZIP: deflate history continues across CK blocks).
-   Ordinals reach these functions through Layer\ordmap\cabinet.txt. */
+/* wxrcab.inc - the Windows 8 Compression API (cabinet.dll #40 CreateDecompressor, #43 Decompress, #45
+   CloseDecompressor), MSZIP only. Included by wxrsys.c. Win10's d2d1 keeps its built-in effect shaders compressed
+   (CTrackedShader::DecompressShader, algorithm 2 = MSZIP); Win7's cabinet.dll has no Compression API, the ordinals
+   failed (ERROR_INVALID_ORDINAL) and NO Direct2D built-in effect could be created (Flood, Composite, AlphaMask, blur
+   ...). WinUI 3's compositor builds rounded fills, nine-grids, masks and acrylic from them. Buffer format: header {
+   DWORD magic 0x0A51E5C0; BYTE header size (0x18); BYTE 0; BYTE version; BYTE algorithm; UINT64 uncompressed size;
+   UINT64 chunk size }, then chunks { DWORD compressed size; "CK" + raw deflate } (MSZIP: deflate history continues
+   across CK blocks). Ordinals reach these functions through Layer\ordmap\cabinet.txt. */
 
 typedef struct {
     const BYTE *in;

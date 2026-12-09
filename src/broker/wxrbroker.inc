@@ -1,9 +1,9 @@
-/* wxrbroker.inc - app activation in the WXR broker (wxrsvc --wxr). Included by wxrsvc.c after L().
-   Role: what Windows 10's activation service does for ApplicationActivationManager::ActivateApplication. wxr.exe (or any local client of
-   the same user) sends "activate\t<AUMID>\t<arguments>" over the pipe \\.\pipe\wxr.broker.<session>; the broker looks the AUMID up in the
-   root's registered packages and starts the app (wxrlaunch.inc). Reply: "ok <pid>" or "error <message>".
-   Only packages registered in the root can be started; remote clients are refused; the pipe keeps the default DACL (this user, SYSTEM,
-   administrators). Apps started here inherit VxKex from the broker. */
+/* wxrbroker.inc - app activation in the WXR broker (wxrsvc --wxr). Included by wxrsvc.c after L(). Role: what
+   Windows 10's activation service does for ApplicationActivationManager::ActivateApplication. wxr.exe (or any local
+   client of the same user) sends "activate\t<AUMID>\t<arguments>" over the pipe \\.\pipe\wxr.broker.<session>; the
+   broker looks the AUMID up in the root's registered packages and starts the app (wxrlaunch.inc). Reply: "ok <pid>"
+   or "error <message>". Only packages registered in the root can be started; remote clients are refused; the pipe
+   keeps the default DACL (this user, SYSTEM, administrators). Apps started here inherit VxKex from the broker. */
 #include <stddef.h>
 #define WXR_OUT(...) L(__VA_ARGS__)
 #include "../launcher/wxrlaunch.inc"
@@ -83,8 +83,9 @@ static DWORD WINAPI broker_thread(LPVOID x)
     }
     return 0;
 }
-/* idle exit: once no process from <root>\WindowsApps has run for 60 s (and the broker itself is older than that), the broker stops, wxr.exe
-   starts it again on the next activation. Counts every WXR app, also the ones wxrrun starts. WXR_BROKER_STAY=1 keeps it running. */
+/* idle exit: once no process from <root>\WindowsApps has run for 60 s (and the broker itself is older than that),
+   the broker stops, wxr.exe starts it again on the next activation. Counts every WXR app, also the ones wxrrun
+   starts. WXR_BROKER_STAY=1 keeps it running. */
 #include <tlhelp32.h>
 static int broker_apps_running(void)
 {

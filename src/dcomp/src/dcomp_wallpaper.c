@@ -21,7 +21,8 @@ BOOL dc_wallpaper_brush(CObj *b)
 {
     return b && b->cls == CLS_CompositionBackdropBrush && ((BdBrush *)b)->wallpaper;
 }
-/* 0 not a backdrop brush, 1 what the app drew behind (CreateBackdropBrush), 2 behind the window (CreateHostBackdropBrush), 3 Mica's wallpaper */
+/* 0 not a backdrop brush, 1 what the app drew behind (CreateBackdropBrush), 2 behind the window
+   (CreateHostBackdropBrush), 3 Mica's wallpaper */
 int dc_backdrop_kind(CObj *b)
 {
     return !b || b->cls != CLS_CompositionBackdropBrush ? 0
@@ -434,8 +435,8 @@ static ID2D1Bitmap1 *g_wp_bmp;
 static ID2D1Device *g_wp_bmpdev;
 static LONG g_wp_bmpver;
 static const GUID CLSID_D2D12DAffine_ = {0x6AA97485, 0x6354, 0x4CFC, {0x90, 0x8C, 0xE4, 0xA7, 0x4F, 0x62, 0xC9, 0x6C}};
-/* the blurred wallpaper under rt's current transform: rt draws into the client area of `target`, so the picture lands where the desktop
-   is behind the window. NULL when it cannot be made. Caller releases. */
+/* the blurred wallpaper under rt's current transform: rt draws into the client area of `target`, so the picture
+   lands where the desktop is behind the window. NULL when it cannot be made. Caller releases. */
 ID2D1Image *dc_wallpaper_image(ID2D1DeviceContext *rt, HWND target)
 {
     ID2D1Device *dev = NULL;
@@ -513,7 +514,8 @@ ID2D1Image *dc_wallpaper_image(ID2D1DeviceContext *rt, HWND target)
     UREL(bmp);
     return out;
 }
-/* `img` placed in rt's current drawing space, given its pixel -> target pixel matrix `s` (2D affine: s times the inverse of rt's transform) */
+/* `img` placed in rt's current drawing space, given its pixel -> target pixel matrix `s` (2D affine: s times the
+   inverse of rt's transform) */
 void *dc_place_image(ID2D1DeviceContext *rt, void *img, const D2D1_MATRIX_3X2_F *s)
 {
     IUnknown *fx = NULL;
@@ -554,7 +556,8 @@ void *dc_place_image(ID2D1DeviceContext *rt, void *img, const D2D1_MATRIX_3X2_F 
     return out;
 }
 
-/* ---- ICompositorWithBlurredWallpaperBackdropBrush {0D8FB190-F122-5B8D-9FDD-543B0D8EB7F3} (IInspectable + one method) ---- */
+/* ---- ICompositorWithBlurredWallpaperBackdropBrush {0D8FB190-F122-5B8D-9FDD-543B0D8EB7F3} (IInspectable + one
+   method) ---- */
 static volatile LONG g_wp_asked;
 static HRESULT STDMETHODCALLTYPE wp_try_create(void *This, void **result)
 {
@@ -604,9 +607,10 @@ HRESULT dc_wallpaper_compositor_qi(CObj *o, REFIID r, void **p)
     *p = &c->dcview[17];
     return S_OK;
 }
-/* ---- the system backdrop of a XAML window (ICompositionSupportsSystemBackdrop, asked through wxrsys' wrap of XAML's Window QI) ----
-   WinUI 2's MicaController keeps it as a weak reference (IWeakReferenceSource) and sets the Mica brush - or its fallback colour while
-   the window is inactive - with put_SystemBackdrop. The brush is drawn under the content of that window's targets (dcomp_render.c). */
+/* ---- the system backdrop of a XAML window (ICompositionSupportsSystemBackdrop, asked through wxrsys' wrap of
+   XAML's Window QI) ---- WinUI 2's MicaController keeps it as a weak reference (IWeakReferenceSource) and sets the
+   Mica brush - or its fallback colour while the window is inactive - with put_SystemBackdrop. The brush is drawn
+   under the content of that window's targets (dcomp_render.c). */
 typedef struct SbHost {
     CView sb, wrs, wr;
     LONG ref;
@@ -762,7 +766,8 @@ static const void *const VT_Sb[] = {(void *)sb_QI,
                                     (void *)sb_put};
 static const void *const VT_Wrs[] = {(void *)wrs_QI, (void *)sb_AddRef, (void *)sb_Release, (void *)wrs_Get};
 static const void *const VT_Wr[] = {(void *)wr_QI, (void *)sb_AddRef, (void *)sb_Release, (void *)wr_Resolve};
-/* wxrsys: XAML's Window `window` refused ICompositionSupportsSystemBackdrop; one host per window, made on its UI thread */
+/* wxrsys: XAML's Window `window` refused ICompositionSupportsSystemBackdrop; one host per window, made on its UI
+   thread */
 __declspec(dllexport) HRESULT WINAPI WxrDcomp_SystemBackdropHost(void *window, void **out)
 {
     SbHost *h = NULL;

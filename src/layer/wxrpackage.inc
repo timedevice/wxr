@@ -348,8 +348,9 @@ static void pkg_load(void)
             *sl = 0;
         }
         g_nent = 1;
-        /* the <Application> whose Executable is this exe (WinStore.App.exe and StoreDesktopExtension.exe are the same file under two app
-       ids); default: the first one. Full trust = EntryPoint Windows.FullTrustApplication (no AppContainer on Win10 either). */
+        /* the <Application> whose Executable is this exe (WinStore.App.exe and StoreDesktopExtension.exe are the
+           same file under two app ids); default: the first one. Full trust = EntryPoint Windows.FullTrustApplication
+           (no AppContainer on Win10 either). */
         {
             char *first = strstr(buf, "<Application "), *cur;
             const WCHAR *eb = wcsrchr(exe, L'\\');
@@ -483,7 +484,8 @@ __declspec(dllexport) LONG WINAPI GetCurrentPackagePath(UINT32 *len, PWSTR out)
 {
     PKG_OR_NONE(pkg_str(HEAD_->path, len, out));
 }
-/* GetCurrentPackagePath2(PackagePathType, len, path): installed / mutable / effective are all the one install folder here */
+/* GetCurrentPackagePath2(PackagePathType, len, path): installed / mutable / effective are all the one install folder
+   here */
 __declspec(dllexport) LONG WINAPI GetCurrentPackagePath2(int type, UINT32 *len, PWSTR out)
 {
     (void)type;
@@ -519,7 +521,8 @@ __declspec(dllexport) LONG WINAPI GetApplicationUserModelId(HANDLE p, UINT32 *le
     PKG_OR_NONE(pkg_str(g_aumid, len, out));
 }
 
-/* PACKAGE_ID: reserved, processorArchitecture, version (UINT64: revision|build<<16|minor<<32|major<<48), name, publisher, resourceId, publisherId */
+/* PACKAGE_ID: reserved, processorArchitecture, version (UINT64: revision|build<<16|minor<<32|major<<48), name,
+   publisher, resourceId, publisherId */
 typedef struct {
     UINT32 reserved, arch;
     union {
@@ -649,12 +652,12 @@ static LONG pkg_info(UINT32 flags, UINT32 *len, BYTE *buf, UINT32 *count)
         }
         return ERROR_NO_PACKAGE_ID;
     }
-    /* filters are OR-ed: HEAD alone = head package; HEAD|DIRECT|RESOURCE... = head + dependencies + resource packages */
+    /* filters are OR-ed: HEAD alone = head package; HEAD|DIRECT|RESOURCE... = head + dependencies + resource
+       packages */
     return pkg_info_of(g_ent, ((flags & 0xFF0) == 0x10) ? 1 : (UINT32)g_nent, len, buf, count);
 }
-/* package info by reference (OpenPackageInfoByFullName / GetPackageInfo / GetPackageInfo2 / ClosePackageInfo), and GetPackageFullNameFromToken.
-   windows.storage resolves ms-appx: URIs with them (GetPackageInfoFromPackageFullNameAndPathType): the generic "returns 0" thunks reported
-   success with no packages, the URI resolver failed (E_FAIL) and the WinUI 3 Gallery never got past loading its control list (no window). */
+/* Package info by reference (OpenPackageInfoByFullName, GetPackageInfo/2, ClosePackageInfo,
+   GetPackageFullNameFromToken): windows.storage resolves ms-appx: URIs with them. */
 typedef struct {
     UINT32 magic;
     PKGENT_ *e;
@@ -732,7 +735,8 @@ __declspec(dllexport) LONG WINAPI GetCurrentPackageInfo2(UINT32 flags, int pathT
     (void)pathType;
     return pkg_info(flags, len, buf, count);
 }
-/* GetCurrentPackageInfo3(flags, PackageInfoType, &len, buf, &count): types 0x10 / 0x11 = package-graph generation counter, a single UINT32 */
+/* GetCurrentPackageInfo3(flags, PackageInfoType, &len, buf, &count): types 0x10 / 0x11 = package-graph generation
+   counter, a single UINT32 */
 __declspec(dllexport) LONG WINAPI GetCurrentPackageInfo3(UINT32 flags, UINT32 type, UINT32 *len, BYTE *buf,
                                                          UINT32 *count)
 {
@@ -828,8 +832,8 @@ __declspec(dllexport) LONG WINAPI PackageFamilyNameFromFullName(PCWSTR full, UIN
     _snwprintf(fam, 160, L"%ls%ls", nm, last);
     return pkg_str(fam, len, out);
 }
-/* PackageNameAndPublisherIdFromFamilyName: "Name_PublisherId" -> packageName + packagePublisherId (two sized out buffers, chars incl. NUL).
-   The GDK runtime (xgameruntime) probes for and calls it; the publisher id is just the tail after the last '_'. */
+/* PackageNameAndPublisherIdFromFamilyName: "Name_PublisherId" -> name + publisher id (two sized buffers, chars incl.
+   NUL); the GDK runtime calls it */
 __declspec(dllexport) LONG WINAPI PackageNameAndPublisherIdFromFamilyName(PCWSTR family, UINT32 *nameLen, PWSTR name,
                                                                           UINT32 *pubLen, PWSTR pub)
 {
@@ -1010,8 +1014,8 @@ __declspec(dllexport) LONG WINAPI GetCurrentPackageGlobalizationContext(void *a,
     (void)b;
     return pkg_ctx("GetCurrentPackageGlobalizationContext", ctx);
 }
-/* ext-ms-win-mrmcorer-resmanager-l1-1-0 forwards this private API to MrmCoreR.  Keep a thin
-   wrapper around the real export so a manifest display-name failure is visible in the log. */
+/* ext-ms-win-mrmcorer-resmanager forwards this private API to MrmCoreR: a thin wrapper so a manifest display-name
+   failure shows in the log */
 typedef LONG(WINAPI *PKG_MRMFIELD_)(UINT32 mode, UINT32 field, void *p3, void *p4, void *p5);
 static PKG_MRMFIELD_ pkg_mrmfield(void)
 {
@@ -1028,8 +1032,9 @@ __declspec(dllexport) LONG WINAPI WxrGetStringValueForManifestField(UINT32 mode,
     PWSTR dst = (PWSTR)p4;
     SIZE_T *need = (SIZE_T *)p5;
     WCHAR value[520];
-    /* The parameter layout (p3 capacity in WCHARs, p4 buffer, p5 SIZE_T needed) is inferred, not documented: nothing is written unless
-     this answer comes from the manifest values read here; everything else goes to MrmCoreR untouched. */
+    /* The parameter layout (p3 capacity in WCHARs, p4 buffer, p5 SIZE_T needed) is inferred, not documented: nothing
+       is written unless this answer comes from the manifest values read here; everything else goes to MrmCoreR
+       untouched. */
     if (p->text[0]) {
         const WCHAR *src = p->text;
         if (field == 1 && !_wcsnicmp(src, L"ms-resource:", 12)) {
@@ -1153,7 +1158,8 @@ __declspec(dllexport) LONG WINAPI GetPackageResourcesProperty(void *ctx, ULONG i
     return ERROR_SUCCESS;
 }
 
-/* kernelbase: AppXGetOSMaxVersionTested(?, UINT64 *version): callers pre-set the result to 10.0.0.0 and compare it with the legacy 6.x values */
+/* kernelbase: AppXGetOSMaxVersionTested(?, UINT64 *version): callers pre-set the result to 10.0.0.0 and compare it
+   with the legacy 6.x values */
 __declspec(dllexport) HRESULT WINAPI AppXGetOSMaxVersionTested(void *id, UINT64 *ver)
 {
     (void)id;
@@ -1205,8 +1211,10 @@ __declspec(dllexport) NTSTATUS NTAPI RtlQueryPackageClaims(PVOID token, PWSTR fu
     return STATUS_SUCCESS;
 }
 
-/* appmodel-state: per-package state folders (LocalState / RoamingState / TempState) under %LOCALAPPDATA%\Packages\<family>. XAML's ApplicationDataProvider asks for them
-   when it builds the resource manager. OpenState() returns a non-null cookie, GetStateFolder(state, kind 1|2|3, buf, *cch) returns TRUE and creates the folder. */
+/* appmodel-state: per-package state folders (LocalState / RoamingState / TempState) under
+   %LOCALAPPDATA%\Packages\<family>. XAML's ApplicationDataProvider asks for them when it builds the resource
+   manager. OpenState() returns a non-null cookie, GetStateFolder(state, kind 1|2|3, buf, *cch) returns TRUE and
+   creates the folder. */
 __declspec(dllexport) HANDLE WINAPI OpenState(void)
 {
     pkg_load();
@@ -1221,8 +1229,8 @@ __declspec(dllexport) BOOL WINAPI CloseState(HANDLE h)
     (void)h;
     return TRUE;
 }
-/* OpenStateExplicit(name) / OpenStateExplicitForUserSidString(a, b) (one is the package family, one the user SID): we have one package and one user */
-/* the first argument is not always a string: Win10 windows.storage passes a token handle (0x95C) - logged as raw values, never dereferenced */
+/* OpenStateExplicit(name) / OpenStateExplicitForUserSidString(a, b): one package, one user here. The first argument
+   is not always a string (windows.storage passes a token handle): logged as raw values, never dereferenced. */
 __declspec(dllexport) HANDLE WINAPI OpenStateExplicit(const void *a, const void *b)
 {
     slog("[state] OpenStateExplicit(%p, %p)", a, b);
@@ -1237,7 +1245,8 @@ __declspec(dllexport) HANDLE WINAPI OpenStateExplicitForUserSidString(const void
 /* ---- appmodel state containers (ApplicationData.LocalSettings & co). Win10 keeps them in the package's settings.dat hive;
    here a key per locality under HKCU\Software\wxr\ApplicationData\<family>. Signatures from Windows.Storage.ApplicationData's call sites:
      HCONTAINER CreateStateContainer(HSTATE, ULONG locality 1..4, PCWSTR name (NULL = root), ULONG disposition) - roots always exist on Win10: opened or created
-     HCONTAINER CreateStateSubcontainer(HCONTAINER, PCWSTR name, ULONG disposition): 1 = open or create (ApplicationDataCreateDisposition.Always,`r`n       Clock's CreateContainer), 2 = open existing (.Existing; missing: ERROR_OBJECT_NOT_FOUND)
+     HCONTAINER CreateStateSubcontainer(HCONTAINER, PCWSTR name, ULONG disposition): 1 = open or create
+       (ApplicationDataCreateDisposition.Always), 2 = open existing (.Existing; missing: ERROR_OBJECT_NOT_FOUND)
      BOOL ReadStateContainerValue(HCONTAINER, PCWSTR, ULONG *type, void *buf, ULONG *cb)   missing: ERROR_OBJECT_NOT_FOUND, short: ERROR_INSUFFICIENT_BUFFER
      BOOL WriteStateContainerValue(HCONTAINER, PCWSTR, ULONG type, const void *data, ULONG cb, ...)
    Values keep ApplicationData's own type number and bytes, so they round-trip unchanged. */
@@ -1449,11 +1458,10 @@ __declspec(dllexport) BOOL WINAPI QueryStateContainerItemInfo(HANDLE h, const WC
     SetLastError(ERROR_OBJECT_NOT_FOUND);
     return FALSE;
 }
-/* EnumerateStateContainerItems(HCONTAINER, ULONG type, void *buf, ULONG *size) (Windows.Storage.ApplicationData StateABIHelpers::
-   EnumerateApiSetItems): fills buf with a linked list of entries { ULONG_PTR, PCWSTR name, entry *next } (strings in the same buffer);
-   a short buffer -> ERROR_INSUFFICIENT_BUFFER with *size = needed, nothing -> ERROR_NO_MORE_ITEMS (an "empty" TRUE left the caller
-   walking an uninitialised buffer: Clock's ApplicationDataContainer.Containers crashed). type 1 = subcontainers; type 2 = values, whose
-   entry layout is not known yet: reported as none (single values are still read and written by name). */
+/* EnumerateStateContainerItems(HCONTAINER, ULONG type, void *buf, ULONG *size): fills buf with a linked list of {
+   ULONG_PTR, PCWSTR name, entry *next } (strings in the same buffer); short buffer -> ERROR_INSUFFICIENT_BUFFER with
+   *size = needed, nothing -> ERROR_NO_MORE_ITEMS. type 1 = subcontainers; type 2 = values, whose entry layout is
+   unknown: reported as none (single values still work by name). */
 typedef struct StateItem {
     ULONG_PTR kind;
     const WCHAR *name;
@@ -1715,7 +1723,8 @@ __declspec(dllexport) BOOL WINAPI GetSerializedAtomBytes(HANDLE h, void *buf, UL
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    /* size query: TRUE only for an empty atom (size 0), otherwise ERROR_INSUFFICIENT_BUFFER (Serialize treats TRUE with a size as failure) */
+    /* size query: TRUE only for an empty atom (size 0), otherwise ERROR_INSUFFICIENT_BUFFER (Serialize treats TRUE
+       with a size as failure) */
     n = atom_size(a);
     if (!buf || *cb < n) {
         *cb = n;
@@ -1804,7 +1813,8 @@ __declspec(dllexport) BOOL WINAPI EnumerateStateAtomValues(HANDLE h, void *buf, 
     SetLastError(ERROR_NO_MORE_ITEMS);
     return FALSE;
 }
-/* roaming data never syncs here (ApplicationData.SetVersionAsync asks when roaming data last changed and re-stamps a time range) */
+/* roaming data never syncs here (ApplicationData.SetVersionAsync asks when roaming data last changed and re-stamps a
+   time range) */
 __declspec(dllexport) BOOL WINAPI GetRoamingLastObservedChangeTime(HANDLE state, FILETIME *t)
 {
     (void)state;
@@ -1852,8 +1862,8 @@ __declspec(dllexport) BOOL WINAPI DeleteStateContainer(HANDLE h, const WCHAR *na
     }
     return TRUE;
 }
-/* state locks (ApplicationData.SetVersionAsync: CreateStateLock(state) -> lock, AcquireStateLock(lock, 0, timeout ms), ReleaseStateLock,
-   CloseStateLock; BOOL results). Win10 serialises settings migrations across the package's processes; one process here, a mutex is enough */
+/* state locks (ApplicationData.SetVersionAsync): Win10 serialises settings migrations across the package's
+   processes; with one process a mutex is enough */
 __declspec(dllexport) HANDLE WINAPI CreateStateLock(HANDLE state)
 {
     HANDLE m;
@@ -1965,10 +1975,8 @@ __declspec(dllexport) BOOL WINAPI GetStateFolder(HANDLE h, int kind, WCHAR *buf,
     return TRUE;
 }
 
-/* GetPublisherCacheFolder(state, folderName, buf, &cch): ApplicationData.GetPublisherCacheFolder - a folder shared by all apps of one
-   publisher, %LOCALAPPDATA%\Publishers\<publisher id>\<folderName> (publisher id = the family name's suffix). As a logging thunk it
-   returned success with no path and the Store's launch hit a NullReferenceException. The manifest's publisherCacheFolders list is not
-   checked. */
+/* GetPublisherCacheFolder(state, folderName, buf, &cch): a folder shared by one publisher's apps,
+   %LOCALAPPDATA%\Publishers\<publisher id>\<folderName>. The manifest's publisherCacheFolders list is not checked. */
 __declspec(dllexport) BOOL WINAPI GetPublisherCacheFolder(HANDLE h, const WCHAR *name, WCHAR *buf, DWORD *cch)
 {
     WCHAR base[MAX_PATH], p[MAX_PATH];
@@ -2007,7 +2015,8 @@ __declspec(dllexport) BOOL WINAPI GetPublisherCacheFolder(HANDLE h, const WCHAR 
     return TRUE;
 }
 
-/* shcore #270: ( ISharedBuffer-like COM object whose slot 3 yields the data pointer, size, IStream **). MrmCoreR hands embedded resource data (App.xbf) to XAML this way. A copy in a memory stream is good enough. */
+/* shcore #270: ( ISharedBuffer-like COM object whose slot 3 yields the data pointer, size, IStream **). MrmCoreR
+   hands embedded resource data (App.xbf) to XAML this way. A copy in a memory stream is good enough. */
 typedef IStream *(WINAPI *PSHCMS)(const BYTE *, UINT);
 __declspec(dllexport) HRESULT WINAPI SHCreateMemoryStreamOnSharedBuffer(void *buf, DWORD size, IStream **out)
 {
@@ -2043,11 +2052,9 @@ static int pkg_dep_path(int i, WCHAR *out)
     return 1;
 }
 
-/* AppContainer as the app sees it. On Win10 a UWP app (an <Application> that is not Windows.FullTrustApplication) runs in an AppContainer;
-   apps test it (the Store: WinStore.App.exe and StoreDesktopExtension.exe are one file and the token decides UI app vs desktop extension;
-   with FALSE the UI process ran as its own extension and waited forever). Win7 has no AppContainers: the answer is TRUE only for a UWP
-   app and only to the app's own code (caller inside the package folder) - Win10's system DLLs keep FALSE, their brokered paths need
-   Win10 services. */
+/* AppContainer as the app sees it. A UWP app runs in an AppContainer on Win10, and apps test it (the Store's UI and
+   its desktop extension are one exe told apart by the token). Win7 has none: TRUE only for a UWP app and only to the
+   app's own code; Win10's system DLLs keep FALSE, as their brokered paths need Win10 services. */
 static int pkg_appcontainer_for(void *ret_addr)
 {
     HMODULE m = NULL;
@@ -2065,7 +2072,8 @@ static int pkg_appcontainer_for(void *ret_addr)
     n = wcslen(g_ent[0].path);
     return !_wcsnicmp(mp, g_ent[0].path, n) && (mp[n] == L'\\' || !mp[n]);
 }
-/* S-1-15-2-x1..x7 from the package family name (stable per package; Win10 derives it with SHA-256, this only needs to be unique) */
+/* S-1-15-2-x1..x7 from the package family name (stable per package; Win10 derives it with SHA-256, this only needs
+   to be unique) */
 static ULONG pkg_appcontainer_sid(BYTE *sid, ULONG cap)
 {
     ULONG need = 8 + 4 * 8, h = 2166136261u, k;

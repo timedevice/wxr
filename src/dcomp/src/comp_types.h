@@ -181,7 +181,8 @@ typedef struct ColorBrush {
     CObj o;
     Col color;
 } ColorBrush;
-/* comp_brush2.c: XAML 19041 draws glyph runs and button faces/borders as MaskBrush(Source, Mask = surface or NineGrid) */
+/* comp_brush2.c: XAML 19041 draws glyph runs and button faces/borders as MaskBrush(Source, Mask = surface or
+   NineGrid) */
 typedef struct MaskB {
     CObj o;
     CObj *src, *mask;
@@ -198,7 +199,8 @@ void comp_register_impls_effect(void);
 int comp_effect_brush_color(CObj *b, Col *out);
 /* layered effect brush: sources bottom to top + opacities */
 int comp_effect_layers(CObj *b, CObj **srcs, float *op, int max);
-/* an effect graph as D2D effects (snapshot taken by CreateEffectFactory): node inputs are node indices, or -(k+1) for source parameter k */
+/* an effect graph as D2D effects (snapshot taken by CreateEffectFactory): node inputs are node indices, or -(k+1)
+   for source parameter k */
 #define EFFG_MAXNODE 24
 #define EFFG_MAXPROP 12
 typedef struct EffProp {
@@ -247,8 +249,9 @@ typedef struct Clip {
     float rotation;
     M32 tm;
 } Clip;
-/* rect != 0: the clip was made by XAML 19041's private CreateRectangleClip ({D57563C7} slot 11) and is driven through Private::IRectangleClip:
-   an absolute rectangle L,T,R,B in the visual's space with corner radii rad[0..3] = top-left, top-right, bottom-right, bottom-left */
+/* rect != 0: the clip was made by XAML 19041's private CreateRectangleClip ({D57563C7} slot 11) and is driven
+   through Private::IRectangleClip: an absolute rectangle L,T,R,B in the visual's space with corner radii rad[0..3] =
+   top-left, top-right, bottom-right, bottom-left */
 typedef struct InsetClip {
     Clip c;
     float l, t, r, b;
@@ -358,7 +361,8 @@ typedef struct SBrush {
 } SBrush;
 int comp_is_foreign(void *iface);
 void comp_log_stack(const char *what, void *obj); /* diagnostics */
-/* CompositionVisualSurface: a live picture of SourceVisual's subtree (SourceOffset, SourceSize; size 0 = the brush's box), rendered offscreen at draw time */
+/* CompositionVisualSurface: a live picture of SourceVisual's subtree (SourceOffset, SourceSize; size 0 = the brush's
+   box), rendered offscreen at draw time */
 typedef struct VisSurf {
     CObj o;
     CObj *src;
@@ -367,8 +371,8 @@ typedef struct VisSurf {
     V2 realization;
     int frozen;
 } VisSurf;
-/* comp_effect.c: effect brushes whose graph is one Composite effect over named source parameters (WinUI animated icons' mattes/masks) */
-/* number of sources (0 = not such a brush) */
+/* comp_effect.c: effect brushes whose graph is one Composite effect over named source parameters (WinUI animated
+   icons' mattes/masks) number of sources (0 = not such a brush) */
 int comp_effect_composite(CObj *b, UINT32 *mode, CObj **srcs, int max);
 /* DrawBitmap into the sprite rect (0,0,w,h) */
 void comp_surface_draw(void *rt, SBrush *b, float w, float h, float opacity);
@@ -416,9 +420,9 @@ typedef struct KFrame {
     CObj *path;
 } KFrame;
 void comp_path_sample(PathGeo *target, CObj *from, CObj *to, float progress);
-/* Set*Parameter: obj = a composition object of ours; ext = a foreign IAnimationObject (a XAML UIElement), whose members are resolved to
-   the composition object backing them with IAnimationObject::PopulatePropertyInfo (xc = the answers so far, obj NULL = "has no such
-   property"); otherwise n floats */
+/* Set*Parameter: obj = a composition object of ours; ext = a foreign IAnimationObject (a XAML UIElement), whose
+   members are resolved to the composition object backing them with IAnimationObject::PopulatePropertyInfo (xc = the
+   answers so far, obj NULL = "has no such property"); otherwise n floats */
 typedef struct AnimPar {
     WCHAR name[64];
     CObj *obj;
@@ -447,8 +451,9 @@ typedef struct Anim {
     int npar, cappar;
 } Anim;
 void comp_anim_par_clear(AnimPar *p); /* drops what a parameter slot references */
-/* a running ExpressionAnimation: re-evaluated every tick (comp_expr.c), the target written only when the value changes.
-   bad: the text cannot be parsed (never retried). batches: scoped batches of type InfiniteAnimation it keeps open until it is stopped. */
+/* a running ExpressionAnimation: re-evaluated every tick (comp_expr.c), the target written only when the value
+   changes. bad: the text cannot be parsed (never retried). batches: scoped batches of type InfiniteAnimation it
+   keeps open until it is stopped. */
 typedef struct ExprBind {
     struct ExprBind *next;
     CObj *target;
@@ -460,7 +465,8 @@ typedef struct ExprBind {
     CObj *batches[4];
     int nb;
 } ExprBind;
-/* 1 = *out holds *dim floats; 0 = not evaluable now (a referenced property does not exist yet); -1 = the text is not supported */
+/* 1 = *out holds *dim floats; 0 = not evaluable now (a referenced property does not exist yet); -1 = the text is not
+   supported */
 int comp_expr_eval(CObj *anim, CObj *target, const WCHAR *prop, float *out, int *dim);
 int comp_expr_eval_text(const WCHAR *text, CObj *anim, CObj *target, const WCHAR *prop, const float *start, int nstart,
                         float *out, int *dim);

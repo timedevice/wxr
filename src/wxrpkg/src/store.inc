@@ -159,7 +159,8 @@ done:
     return ok;
 }
 
-/* ---- small text helpers (the answers are searched as text: JSON for one value, XML whose inner XML arrives entity-encoded) ---- */
+/* ---- small text helpers (the answers are searched as text: JSON for one value, XML whose inner XML arrives
+   entity-encoded) ---- */
 static void st_unescape(char *s)
 { /* &lt; &gt; &quot; &apos; &amp; in place */
     char *d = s;
@@ -323,13 +324,10 @@ static char *st_envelope(const char *action, const char *to_suffix, const char *
     return r;
 }
 
-/* ---- authenticated lookup: the account's own user ticket (optional) --------------------------------------------
- * When the signed-in account's USER ticket (service www.microsoft.com / policy MBI_SSL) is present, send it in the
- * WindowsUpdateTicketsToken so the delivery service returns packages the account is ENTITLED to - owned apps and
- * games that are not anonymously downloadable. The ticket is minted and cached by the layer (rt_msa.c) in the
- * user.ini seam; the installer only READS it here (DPAPI, current user) and never speaks the login protocol.
- * Absent or expired -> stays anonymous (<User />). The ticket is never logged (only its length) and only ever
- * leaves for the Microsoft delivery endpoint it authenticates to, exactly as the Windows Store client sends it. */
+/* ---- authenticated lookup (optional) ---- With the signed-in account's user ticket (www.microsoft.com / MBI_SSL)
+   in the WindowsUpdateTicketsToken, the delivery service also returns packages the account is entitled to. The layer
+   mints and caches it (rt_msa.c, user.ini); the installer only reads it here and never speaks the login protocol.
+   Absent or expired -> anonymous (<User />). The ticket is never logged and is sent only to the delivery endpoint. */
 static void *st_unprotect_hex(const WCHAR *hex, DWORD *n)
 {
     DATA_BLOB in, out;
@@ -495,8 +493,8 @@ static int st_list(const WCHAR *what, StList *L, WCHAR *why)
     tpl = st_subst(tpl, "{0}", cookie);
     tpl = st_subst(tpl, "{1}", wu);
     tpl = st_subst(tpl, "{2}", g_st_ticket);
-    /* the captured request says Windows 10.0.16184: the service then offers only packages that old build can run (Media Player
-       stopped at 10.22031). Say what this environment provides instead. */
+    /* the captured request says Windows 10.0.16184, and the service then offers only packages that build can run:
+       say what this environment provides instead */
     {
         char osv[40];
         WideCharToMultiByte(CP_UTF8, 0, g_osver, -1, osv, sizeof osv, NULL, NULL);
@@ -536,7 +534,8 @@ static int st_list(const WCHAR *what, StList *L, WCHAR *why)
                     e->rank = atol(rk);
                 }
             }
-            /* its file: <Update><ID>id</ID> ... <File FileName= Digest= Size= > (the Abm_*.cab beside it is the block map) */
+            /* its file: <Update><ID>id</ID> ... <File FileName= Digest= Size= > (the Abm_*.cab beside it is the
+               block map) */
             sprintf(tag, "<Update><ID>%s</ID>", id);
             if ((u = strstr(sync, tag))) {
                 char *ue = strstr(u, "</Update>"), *f = u, fn[128], sz[24];
@@ -643,9 +642,9 @@ static int st_fetch(const StEnt *e, const WCHAR *dir, WCHAR *out, WCHAR *why)
     }
     return ok;
 }
-/* newest unencrypted entry called `name` that x64 can use (bundles are "neutral"); minver 0 = any.
-   Newest = highest PackageRank, then highest version: bundle version numbers are NOT comparable across a product's history
-   (Media Player: 2019.22031.x is the old Groove Music, 11.2609.x the current app; rank 30153 against 3xxxx+). */
+/* newest unencrypted entry called `name` that x64 can use (bundles are "neutral"); minver 0 = any. Newest = highest
+   PackageRank, then highest version: version numbers are not comparable across a product's history (Media Player's
+   old Groove Music is 2019.22031.x). */
 static const StEnt *st_pick(const StList *L, const WCHAR *name, ULONGLONG minver)
 {
     const StEnt *best = NULL;
@@ -663,7 +662,8 @@ static const StEnt *st_pick(const StList *L, const WCHAR *name, ULONGLONG minver
 }
 
 static int cmd_add(WCHAR **paths, int npaths, WCHAR **dpaths, int ndpaths, int force_update, int any_os);
-/* is this exact Store package what the user already has? (bundles: the record's Bundle field; plain packages: the record itself) */
+/* is this exact Store package what the user already has? (bundles: the record's Bundle field; plain packages: the
+   record itself) */
 static int st_have(const StEnt *m)
 {
     WCHAR *l = user_list(g_user), *s;

@@ -1,7 +1,6 @@
-/* wxrbuiltin.inc - built-in WinRT classes for Win10 DLLs the image does not have. Included by wxrsys.c. */
-/* ================= built-in WinRT classes that live in Win10 DLLs we do not have (rmclient.dll, ...) =================
-   Windows.System.MemoryManager and Windows.Foundation.Diagnostics.AsyncCausalityTracer: statics-only classes. The app (and XAML) activate
-   them unconditionally; tiny in-process implementations are enough (no memory limits, tracing disabled). */
+/* wxrbuiltin.inc - built-in WinRT classes for Win10 DLLs the image does not have (rmclient.dll, ...).
+   Windows.System.MemoryManager and Windows.Foundation.Diagnostics.AsyncCausalityTracer are statics-only classes
+   activated unconditionally: tiny in-process implementations (no memory limits, tracing disabled). */
 typedef struct {
     const GUID *iid;
     const void *const *vt;
@@ -84,10 +83,9 @@ static HRESULT WINAPI bi_gettrust(void *t, int *lvl)
     return S_OK;
 }
 __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID *iid, void **out);
-/* KnownFolders.MusicLibrary/PicturesLibrary/VideosLibrary/DocumentsLibrary: Win10's library code (shell libraries through Win10's namespace)
-   fails on Win7 (MusicLibrary 0x80070002, VideosLibrary E_NOINTERFACE -> unhandled InvalidCastException in Media Player's "Open folder").
-   When Win10's getter fails, the user's plain folder (FOLDERID_Music ...) is returned as a StorageFolder - what a Win7 library saves to.
-   IKnownFoldersStatics vtable slots 6..9; patched once. */
+/* KnownFolders.MusicLibrary/PicturesLibrary/VideosLibrary/DocumentsLibrary: Win10's library code fails on Win7. When
+   Win10's getter fails, the user's plain folder (FOLDERID_Music ...) is returned as a StorageFolder, where a Win7
+   library saves. IKnownFoldersStatics slots 6..9; patched once. */
 static void *g_kf_orig[4], *g_kf_rem;
 static HRESULT kf_fallback(int k, void **out)
 {
@@ -273,9 +271,9 @@ static HRESULT WINAPI ui_animations_enabled(void *instance, BYTE *enabled)
     *enabled = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && animate;
     return S_OK;
 }
-/* UISettings.AdvancedEffectsEnabled (IUISettings4 slot 6): Win10's Windows.UI asks the shell's app theme service, which Win7 lacks - its
-   placeholder says FALSE, and WinUI then never shows Mica (MicaController keeps its fallback colour). Win7's own switch for the same thing:
-   Aero composition on and "Enable transparency" in Window Color (DwmGetColorizationColor: not an opaque blend). */
+/* UISettings.AdvancedEffectsEnabled (IUISettings4 slot 6): Win10 asks the shell's app theme service, which Win7
+   lacks, and WinUI shows Mica only when it is TRUE. Win7's own switch: Aero composition on and "Enable transparency"
+   in Window Color (DwmGetColorizationColor: not an opaque blend). */
 static HRESULT WINAPI ui_effects_enabled(void *instance, BYTE *enabled)
 {
     typedef HRESULT(WINAPI * PComp)(BOOL *);
@@ -359,9 +357,9 @@ static HRESULT WINAPI bi_qi(void *t, REFIID iid, void **o);
 static const void *const vt_factory[] = {BI_BASE, bi_activate};
 static const void *const vt_mm1[] = {BI_BASE, bi_ok_u64, bi_limit_u64, bi_ok_i32, bi_add,
                                      bi_noop, bi_add,    bi_noop,      bi_add,    bi_noop};
-/* MemoryManager.GetAppMemoryReport / GetProcessMemoryReport (IMemoryManagerStatics2): .NET Native's runtime polls them (~20 s after start);
-   E_NOTIMPL there became an unhandled exception and killed the app. Reports are filled from the process's own counters; every property is a UInt64
-   getter (app: PrivateCommit, PeakPrivateCommit, TotalCommit, TotalCommitLimit; process: PrivateWorkingSet, TotalWorkingSet). */
+/* MemoryManager.GetAppMemoryReport / GetProcessMemoryReport: .NET Native polls them and dies on E_NOTIMPL. Filled
+   from the process's own counters; every property is a UInt64 getter (app: PrivateCommit, PeakPrivateCommit,
+   TotalCommit, TotalCommitLimit; process: PrivateWorkingSet, TotalWorkingSet). */
 typedef struct {
     const void *vt;
     unsigned long long v[4];
@@ -374,7 +372,8 @@ static HRESULT WINAPI mr_qi(void *t, REFIID iid, void **o)
         return E_POINTER;
     }
     *o = NULL;
-    /* classic COM IIDs other than IUnknown (IMarshal, INoMarshal, ...) are refused; the WinRT report interfaces (whose IIDs the callers own) are accepted */
+    /* classic COM IIDs other than IUnknown (IMarshal, INoMarshal, ...) are refused; the WinRT report interfaces
+       (whose IIDs the callers own) are accepted */
     if (!memcmp(iid->Data4, com_tail, 8) && iid->Data2 == 0 && iid->Data3 == 0 && iid->Data1 != 0) {
         return E_NOINTERFACE;
     }
@@ -506,11 +505,10 @@ static const GUID bi_iid_act = {0x00000035, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}
                   bi_iid_mm4 = {0xC5A94828, 0xE84E, 0x4886, {0x8A, 0x0D, 0x44, 0xB3, 0x19, 0x0E, 0x3B, 0x72}},
                   bi_iid_act1 = {0x50850B26, 0x267E, 0x451B, {0xA8, 0x90, 0xAB, 0x6A, 0x37, 0x02, 0x45, 0xEE}};
 static const void *const *bi_cur_pool[8];
-/* each class instance = array of vtable pointers; the pointer handed out is the address of one slot */
-/* Windows.Networking.Connectivity.NetworkInformation (statics only): Win10's implementation sits on newer network services. Calculator's
-   NetworkManager (every converter page builds one) subscribes NetworkStatusChanged and asks GetInternetConnectionProfile; NULL = no
-   Internet profile, so it takes its offline path (currency: cached rates). VxKex's generic fallback factory had no statics interface, the
-   E_NOINTERFACE threw, and no converter page opened. INetworkInformationStatics {5074F851} 6-13, ...Statics2 {459CED14} 6. */
+/* each class instance = array of vtable pointers; the pointer handed out is the address of one slot.
+   Windows.Networking.Connectivity.NetworkInformation (statics only): Calculator's converters subscribe
+   NetworkStatusChanged and ask GetInternetConnectionProfile; NULL = no Internet profile, so they take their offline
+   path. INetworkInformationStatics {5074F851} 6-13, ...Statics2 {459CED14} 6. */
 static HRESULT WINAPI bi_net_noprofile(void *t, void **o)
 {
     (void)t;
@@ -674,7 +672,8 @@ static HRESULT get_factory(void *hs, void **f)
             }
         }
     }
-    /* Windows.UI.Composition.* classes the catalog does not list (e.g. CompositionEffectSourceParameter): dcomp serves that namespace */
+    /* Windows.UI.Composition.* classes the catalog does not list (e.g. CompositionEffectSourceParameter): dcomp
+       serves that namespace */
     if (!wcsncmp(cls, L"Windows.UI.Composition.", 23)) {
         for (i = 0; i < g_ndll; i++) {
             if (!lstrcmpiW(g_dllname[i], L"dcomp.dll")) {
@@ -689,15 +688,13 @@ static HRESULT get_factory(void *hs, void **f)
     }
     return hr;
 }
-/* RoGetActivationFactory on a thread outside COM, with no MTA in the process, is CO_E_NOTINITIALIZED in Win10's combase (KxCom answers
-   S_OK). C++/WinRT relies on that answer: it calls CoIncrementMTAUsage and retries, so the thread joins the implicit MTA. Notepad 11 reads
-   ApplicationData.Current from a static initializer, before main initializes COM: with KxCom's S_OK no MTA was ever created, and
-   CoreApplication (twinapi.appcore CreateInternal, which needs an apartment) failed -> ERROR_ENVVAR_NOT_FOUND -> the app quit. */
-/* Windows 11 XAML's Window also answers ICompositionSupportsSystemBackdrop {397DAFE4-B6C2-5BB9-951D-F5707DE8B7BC}: WinUI 2's Mica
-   (BackdropMaterial -> MicaController::SetTarget(Window.Current)) keeps a weak reference to it and puts the Mica brush there. 19041's
-   Window has no such interface, so Mica never showed. As in PR #6: IWindowStatics::get_Current of the Windows.UI.Xaml.Window factory is
-   wrapped, and the QueryInterface of the Window it returns; when XAML refuses that IID, dcomp's host (WxrDcomp_SystemBackdropHost)
-   answers and draws the brush under the window's content. Nothing changes for apps that never ask. */
+/* RoGetActivationFactory on a thread outside COM, with no MTA in the process, is CO_E_NOTINITIALIZED in Win10's
+   combase (KxCom answers S_OK). C++/WinRT relies on it: it calls CoIncrementMTAUsage and retries, so the thread
+   joins the implicit MTA (Notepad 11 quit without it). Windows 11 XAML's Window also answers
+   ICompositionSupportsSystemBackdrop {397DAFE4-...}, where WinUI 2's MicaController puts the Mica brush; 19041's
+   Window does not. As in PR #6, IWindowStatics::get_Current and the returned Window's QueryInterface are wrapped:
+   when XAML refuses that IID, dcomp's host (WxrDcomp_SystemBackdropHost) answers and draws the brush under the
+   content. */
 typedef HRESULT(WINAPI *PWinQI_)(void *, REFIID, void **);
 typedef HRESULT(WINAPI *PWinCur_)(void *, void **);
 static PWinQI_ g_winqi_real;
@@ -851,9 +848,8 @@ __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID
     }
     return REGDB_E_CLASSNOTREG;
 }
-/* CoIncrementMTAUsage: KxCom's starts a thread that enters the MTA and returns before that thread has done so; Windows' returns with the
-   MTA in place. C++/WinRT retries its activation right after the call, so with KxCom's the retry raced the thread and still got
-   CO_E_NOTINITIALIZED (Notepad 11 quit at startup). KxCom's call, then a wait until this thread sees the implicit MTA; the cookie stays
+/* CoIncrementMTAUsage: KxCom's returns before its thread has entered the MTA, so C++/WinRT's retry raced it and
+   still got CO_E_NOTINITIALIZED. KxCom's call, then a wait until this thread sees the implicit MTA; the cookie stays
    KxCom's, so its CoDecrementMTAUsage still matches. */
 __declspec(dllexport) HRESULT WINAPI CoIncrementMTAUsage(void **cookie)
 {
@@ -913,8 +909,8 @@ __declspec(dllexport) HRESULT WINAPI RoActivateInstance(void *hs, void **inst)
         }
         return hr;
     }
-    /* the host (KxCom) as for RoGetActivationFactory: it says S_OK for classes it does not have, with no instance - App Installer's
-     XmlDocument came back NULL and was dereferenced (AV). Success without an instance = class not registered; logged. */
+    /* the host (KxCom) says S_OK for classes it does not have, with no instance (App Installer's XmlDocument came
+       back NULL): success without an instance = class not registered; logged. */
     {
         static PRoAct h;
         if (!h) {

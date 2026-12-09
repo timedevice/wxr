@@ -12,7 +12,8 @@ typedef struct {
     const GUID *iid;
     const void *const *vt;
 } RtIface;
-/* listed: named in classes.txt (only those get a factory; others are pulled in as return types and must not hide the real class) */
+/* listed: named in classes.txt (only those get a factory; others are pulled in as return types and must not hide the
+   real class) */
 typedef struct {
     const WCHAR *name;
     const RtIface *ifs;
@@ -78,7 +79,8 @@ void *rt_hstring(const WCHAR *s);      /* new HSTRING (NULL on failure) */
 int rt_class_index(const WCHAR *name); /* g_rtclass index, -1 if absent */
 /* src/rt_extra.c: interop interfaces of factories */
 HRESULT rt_extra_factory_qi(const WCHAR *cls, REFIID iid, void **out);
-/* generated: g_rtcoll_names / g_rtasync_names, by type name e.g. "Windows.Foundation.Collections.IVectorView`1<Windows.Storage.StorageFile>" */
+/* generated: g_rtcoll_names / g_rtasync_names, by type name e.g.
+   "Windows.Foundation.Collections.IVectorView`1<Windows.Storage.StorageFile>" */
 typedef struct {
     const char *name;
     const void *desc;

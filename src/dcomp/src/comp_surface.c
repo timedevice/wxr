@@ -505,7 +505,8 @@ static HRESULT STDMETHODCALLTYPE ci_Dev(void *This, IUnknown *renderingDevice, W
     if (!r) {
         return E_POINTER;
     }
-    /* the rendering device is not used: all surfaces live in system memory and are drawn by our Direct2D 1.0 renderer */
+    /* the rendering device is not used: all surfaces live in system memory and are drawn by our Direct2D 1.0
+       renderer */
     *r = NULL;
     o = comp_new(CLS_CompositionGraphicsDevice, OBJ_OF(This));
     if (!o) {
@@ -743,7 +744,8 @@ void *comp_surface_make_brush(void *rtp, SBrush *b, float x, float y, float w, f
     if (FAILED(rt->lpVtbl->CreateBitmapBrush(rt, bmp, &pp, &bp, &bb))) {
         return NULL;
     }
-    /* edge pixels extend outside the image box for Stretch None / Uniform when used as a shape fill (sprites use comp_surface_draw, which does not) */
+    /* edge pixels extend outside the image box for Stretch None / Uniform when used as a shape fill (sprites use
+       comp_surface_draw, which does not) */
     return bb;
 }
 

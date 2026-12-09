@@ -1,5 +1,4 @@
-/* wxrntdll.inc - ntdll: wait completion packets (user-mode, after wine-uwp) and small Win8+ functions. Included by wxrsys.c. */
-/* ---------------- ntdll: wait completion packets [impl] (user-mode, after wine-uwp's sync.c) ---------------- */
+/* wxrntdll.inc - ntdll: wait completion packets (user-mode, after wine-uwp's sync.c) and small Win8+ functions. */
 typedef struct WCP {
     HANDLE ev, wait, iocp, timer;
     void *key, *apc;
@@ -10,12 +9,11 @@ typedef struct WCP {
 } WCP;
 static int cm_unlink_pending(HANDLE iocp, void *key);
 
-/* Ports that InitThreadCoreMessagingIocp tied to a thread's message queue, with CoreMessaging's adapter window. On Win10 win32k
-   wakes that thread's message wait whenever the port receives a packet. Polling the port from CoMsgWaitInProcessEvents alone is
-   not that: the view thread also waits and pumps elsewhere, and a completed timer/event wait then sat in the port until some
-   unrelated message made the pump come round (0.7 s .. 6 s measured) - CoreMessaging's timers and cross-thread wakes stalled,
-   the Store's front page stayed on its skeleton. So a completion posted to such a port also posts 0x60/1 to the adapter window
-   (= UserAdapter::AsyncPostMessage, runs DoWork, which drains the port). */
+/* Ports that InitThreadCoreMessagingIocp tied to a thread's message queue, with CoreMessaging's adapter window. On
+   Win10 win32k wakes that thread's message wait whenever the port receives a packet; polling from
+   CoMsgWaitInProcessEvents alone is not enough, as the view thread also waits and pumps elsewhere. So a completion
+   posted to such a port also posts 0x60/1 to the adapter window (= UserAdapter::AsyncPostMessage, runs DoWork, which
+   drains the port). */
 static struct {
     HANDLE iocp;
     HWND hwnd;
@@ -83,8 +81,9 @@ static VOID CALLBACK wcp_cb(PVOID ctx, BOOLEAN to)
         cm_port_wake(p->iocp);
     }
 }
-/* Takes this packet's completion back out of its port (NtCancelWaitCompletionPacket with RemoveSignaledPacket): from the UI
-   thread's not-yet-drained list, else by emptying the port and re-posting everything else. 0 = a consumer already has it. */
+/* Takes this packet's completion back out of its port (NtCancelWaitCompletionPacket with RemoveSignaledPacket): from
+   the UI thread's not-yet-drained list, else by emptying the port and re-posting everything else. 0 = a consumer
+   already has it. */
 static int wcp_revoke(WCP *p)
 {
     typedef NTSTATUS(NTAPI * PFN_RemIo)(HANDLE, PVOID *, PVOID *, void *, LARGE_INTEGER *);
@@ -245,14 +244,12 @@ __declspec(dllexport) NTSTATUS NTAPI NtAssociateWaitCompletionPacket(HANDLE h, H
 }
 __declspec(dllexport) NTSTATUS NTAPI NtCancelWaitCompletionPacket(HANDLE h, BOOLEAN remove)
 {
-    /* The kernel's contract, which CoreMessaging's WaitCompletionPacket::TryCancel relies on:
-       STATUS_SUCCESS    the wait was cancelled before the target was signalled (the target keeps its state), or - with
-                         RemoveSignaledPacket - the already queued completion was taken back out of the port
-       STATUS_PENDING    the wait was satisfied and its completion is queued (TryCancel then calls again with remove = TRUE and
-                         handles the signal itself)
-       STATUS_CANCELLED  nothing is associated
-     The wait thread is stopped before `pending` is read: a signal that arrives during a cancel must not be consumed (auto-reset
-     event) without a completion - that lost a wake-up of the UI thread's dispatcher (the Store's front page stuck on its skeleton). */
+    /* The kernel's contract, which CoreMessaging's WaitCompletionPacket::TryCancel relies on: STATUS_SUCCESS = the
+       wait was cancelled before the target was signalled (the target keeps its state), or with RemoveSignaledPacket
+       the queued completion was taken back out of the port; STATUS_PENDING = the wait was satisfied and its
+       completion is queued (TryCancel then calls again with remove = TRUE); STATUS_CANCELLED = nothing is
+       associated. The wait thread is stopped before `pending` is read, so a signal arriving during a cancel is never
+       consumed without a completion. */
     WCP *p;
     HANDLE w;
     static volatile LONG nc[4];
@@ -326,8 +323,8 @@ __declspec(dllexport) NTSTATUS NTAPI RtlQueryUnbiasedInterruptTime(PULONGLONG t)
     *t = (ULONGLONG)GetTickCount64() * 10000;
     return STATUS_SUCCESS;
 }
-/* QueryInterruptTimePrecise (kernelbase, Win8.1+): a monotonic 100 ns interrupt-time counter. The GDK runtime (xgameruntime) probes
-   for it; Win7 has no exact equivalent, so the unbiased interrupt time (else the tick count) is a close monotonic stand-in. */
+/* QueryInterruptTimePrecise (kernelbase, Win8.1+): a monotonic 100 ns interrupt-time counter, probed by the GDK
+   runtime. The unbiased interrupt time (else the tick count) is a close stand-in. */
 __declspec(dllexport) void WINAPI QueryInterruptTimePrecise(PULONGLONG t)
 {
     typedef BOOL(WINAPI * F)(PULONGLONG);

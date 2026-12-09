@@ -106,7 +106,8 @@ static void tr_touch(Tracker *t)
     t->dirty = 1;
     INVALIDATE(&t->o);
 }
-/* properties by name (expressions, animations). set: writes `v` (already merged with the current value by the caller) */
+/* properties by name (expressions, animations). set: writes `v` (already merged with the current value by the
+   caller) */
 int comp_tracker_prop(CObj *o, const WCHAR *name, int set, int *dim, float *v)
 {
     Tracker *t = (Tracker *)o;
@@ -501,7 +502,8 @@ HRESULT STDMETHODCALLTYPE CI_(IInteractionTracker,
                               get_InteractionSources)(WI(IInteractionTracker) * This,
                                                       WI(ICompositionInteractionSourceCollection) * *r)
 {
-    /* callers Add() a VisualInteractionSource right away - one inert collection per tracker, never NULL (the Store's ResponsiveItemsRepeaterList) */
+    /* callers Add() a VisualInteractionSource right away - one inert collection per tracker, never NULL (the Store's
+       ResponsiveItemsRepeaterList) */
     Tracker *t = TR(This);
     if (!r) {
         return E_POINTER;
@@ -612,7 +614,8 @@ HRESULT STDMETHODCALLTYPE CI_(IInteractionTracker,
 HRESULT STDMETHODCALLTYPE CI_(IInteractionTracker,
                               TryUpdatePositionWithAdditionalVelocity)(WI(IInteractionTracker) * This, V3 v, INT32 *r)
 {
-    /* no physics: the content coasts about a quarter second's worth of the velocity and eases out there (the natural resting position) */
+    /* no physics: the content coasts about a quarter second's worth of the velocity and eases out there (the natural
+       resting position) */
     Tracker *t = TR(This);
     int i;
     float old[3];

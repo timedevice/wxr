@@ -282,7 +282,8 @@ static int sign_in(void)
             free_secret(resp);
             return 1;
         }
-        /* signed in: keep the refresh token (DPAPI) and the account id; tickets of an account signed in before are dropped */
+        /* signed in: keep the refresh token (DPAPI) and the account id; tickets of an account signed in before are
+           dropped */
         {
             char *rt = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 8192), id[160];
             WCHAR wid[160], *hex;

@@ -1,7 +1,6 @@
-/* wxrwait.inc - WaitForMultipleObjectsEx on I/O completion ports. Included by wxrsys.c.
-   Win10 lets a thread wait on an I/O completion port handle (signaled while packets are queued; CoreMessaging waits on its port);
-   Win7's IoCompletion object is not waitable and WaitFor* returns WAIT_OBJECT_0 at once. Emulated: the other handles are waited on in
-   1 ms slices and the port's depth is polled. */
+/* wxrwait.inc - WaitForMultipleObjectsEx on I/O completion ports. Win10 can wait on a port handle (signaled while
+   packets are queued; CoreMessaging does); on Win7 WaitFor* returns at once. Emulated: the other handles are waited
+   on in 1 ms slices while the port's depth is polled. */
 typedef NTSTATUS(NTAPI *PFN_QObj)(HANDLE, ULONG, PVOID, ULONG, PULONG);
 static void obj_type_name(HANDLE h, char *out, size_t n)
 {

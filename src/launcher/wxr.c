@@ -1,8 +1,8 @@
-/* wxr.exe - starts a WXR app the way Windows 10's shell does: by AUMID, through the broker.
-     wxr activate <PackageFamilyName!AppId> [arguments]
-   Starts the broker (wxrsvc.exe --wxr <root>, next to this exe) when it is not running yet, sends the request and exits.
-   Root: WXR_ROOT, else the parent of this exe's folder when that holds environment.ini (<root>\Layer\wxr.exe), else C:\WXR.
-   Errors are shown in a message box (no console). Exit code 0 = started. */
+/* wxr.exe - starts a WXR app the way Windows 10's shell does: by AUMID, through the broker. wxr activate
+   <PackageFamilyName!AppId> [arguments] Starts the broker (wxrsvc.exe --wxr <root>, next to this exe) when it is not
+   running yet, sends the request and exits. Root: WXR_ROOT, else the parent of this exe's folder when that holds
+   environment.ini (<root>\Layer\wxr.exe), else C:\WXR. Errors are shown in a message box (no console). Exit code 0 =
+   started. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -87,7 +87,8 @@ static void footprint(const WCHAR *root, const char *type, const WCHAR *data)
     WriteFile(f, line, (DWORD)strlen(line), &w, NULL);
     CloseHandle(f);
 }
-/* the best PNG of a logo for a pixel size: <base>.targetsize-N_altform-unplated.png, then <base>.targetsize-N.png, in the given folders */
+/* the best PNG of a logo for a pixel size: <base>.targetsize-N_altform-unplated.png, then <base>.targetsize-N.png,
+   in the given folders */
 static int logo_png(const WCHAR dirs[][MAX_PATH], int nd, const WCHAR *base, int size, WCHAR *out)
 {
     static const WCHAR *const fmt[] = {L"%ls\\%ls.targetsize-%d_altform-unplated.png", L"%ls\\%ls.targetsize-%d.png"};
@@ -202,8 +203,8 @@ static int make_lnk(const WCHAR *lnk, const WCHAR *target, const WCHAR *args, co
     sl->lpVtbl->Release(sl);
     return SUCCEEDED(hr);
 }
-/* a scale-qualified asset ("Assets\X.png" -> Assets\X.scale-NNN.png, plain variant) for this screen's DPI: the smallest scale >= the
-   screen's, else the largest one there is; out = full path, *scale = its scale (100 = 96 DPI) */
+/* a scale-qualified asset ("Assets\X.png" -> Assets\X.scale-NNN.png, plain variant) for this screen's DPI: the
+   smallest scale >= the screen's, else the largest one there is; out = full path, *scale = its scale (100 = 96 DPI) */
 static int scaled_asset(const WCHAR dirs[][MAX_PATH], int nd, const char *rel8, WCHAR *out, int *scale)
 {
     static const int sc[] = {100, 125, 150, 200, 400};
@@ -382,7 +383,8 @@ static int do_sync(const char *root8, const char *self8)
                 _snwprintf(ico, MAX_PATH, L"%ls\\%ls.ico", shelld, fn);
                 _snwprintf(ini, MAX_PATH, L"%ls\\%ls.ini", shelld, fn);
             }
-            /* "Assets\CalculatorAppList" -> folder part goes onto every package folder, file part is the logo's base name */
+            /* "Assets\CalculatorAppList" -> folder part goes onto every package folder, file part is the logo's base
+               name */
             {
                 WCHAR bd[8][MAX_PATH], sub[MAX_PATH] = L"", leaf[MAX_PATH], *sl = wcsrchr(base, L'\\');
                 int d;
@@ -626,7 +628,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int show)
         if (tries) {
             break;
         }
-        /* no broker yet: start it and wait until its endpoint answers (it first brings up the CoreMessaging registrar) */
+        /* no broker yet: start it and wait until its endpoint answers (it first brings up the CoreMessaging
+           registrar) */
         {
             char cmd[MAX_PATH * 2 + 40];
             STARTUPINFOA si;

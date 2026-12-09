@@ -1,7 +1,6 @@
-/* wxrmisc.inc - windowing model, the Media Foundation audio renderer, SDDL, locale and calendar info, error helpers. Included by wxrsys.c. */
-/* AppPolicyGetWindowingModel: 1 Universal for a UWP app of the process's package, 2 ClassicDesktop otherwise (full trust, unpackaged) - as
-   Win10 answers. VxKex's says ClassicDesktop, and the Store (WinStore.App.exe = StoreDesktopExtension.exe, one file) then ran as its own
-   desktop extension and never showed a window. */
+/* wxrmisc.inc - windowing model, the Media Foundation audio renderer, SDDL, locale and calendar info, error helpers.
+   AppPolicyGetWindowingModel: 1 Universal for a UWP app of the process's package, 2 ClassicDesktop otherwise, as
+   Win10 answers (VxKex always says ClassicDesktop, and the Store then ran as its own desktop extension). */
 static int pkg_is_uwp_app(void); /* wxrpackage.inc */
 __declspec(dllexport) LONG WINAPI AppPolicyGetWindowingModel(HANDLE token, int *policy)
 {
@@ -29,8 +28,8 @@ __declspec(dllexport) LONG WINAPI AppPolicyGetLifecycleManagement(HANDLE token, 
     }
     return ERROR_SUCCESS;
 }
-/* MFCreateAudioRenderer / MFCreateAudioRendererActivate: Win10 mfcore's streaming audio renderer, from the image (the plain name would
-   bind to Win7's mf.dll, whose renderer the Win10 pipeline cannot drive) */
+/* MFCreateAudioRenderer / MFCreateAudioRendererActivate: Win10 mfcore's streaming audio renderer, from the image
+   (the plain name would bind to Win7's mf.dll, whose renderer the Win10 pipeline cannot drive) */
 static FARPROC mfcore_fn(const char *name)
 {
     int d;
@@ -76,9 +75,9 @@ __declspec(dllexport) void WINAPI TpSetPoolWorkerThreadIdleTimeout(void *pool, v
     (void)pool;
     (void)timeout;
 }
-/* ConvertStringSecurityDescriptorToSecurityDescriptorW: Win7's SDDL parser rejects the Win8 "AC" alias (ALL APPLICATION PACKAGES,
-   ERROR_INVALID_SID) but takes its numeric form S-1-15-2-1. Win10's TextInputFramework builds its shared message port with
-   "D:(A;;0x01;;;WD)(A;;0x01;;;AC)..." and fail-fasts when that fails (every TextBox, e.g. the CalendarDatePicker, killed the app). */
+/* ConvertStringSecurityDescriptorToSecurityDescriptorW: Win7's SDDL parser rejects the Win8 "AC" alias (ALL
+   APPLICATION PACKAGES) but takes its numeric form S-1-15-2-1. Win10's TextInputFramework builds its message port
+   with "...(A;;0x01;;;AC)..." and fail-fasts when that fails. */
 __declspec(dllexport) BOOL WINAPI ConvertStringSecurityDescriptorToSecurityDescriptorW(LPCWSTR s, DWORD rev,
                                                                                        PSECURITY_DESCRIPTOR *sd,
                                                                                        PULONG len)
@@ -128,9 +127,9 @@ __declspec(dllexport) BOOL WINAPI ConvertStringSecurityDescriptorToSecurityDescr
     HeapFree(GetProcessHeap(), 0, t);
     SetLastError(r ? 0 : e);
     return r;
-} /* EnumDynamicTimeZoneInformation / GetDynamicTimeZoneInformationEffectiveYears (Win8+): from the registry, whose Time Zones layout Win7
-   shares. Windows.Globalization's LegacyWindowsTimeZone::FindDynamicTimeZoneInformation enumerates every zone looking for a key name and
-   throws when none matches (the Date calculator's Calendar.ChangeTimeZone("UTC") then failed with E_UNEXPECTED). */
+    /* EnumDynamicTimeZoneInformation / GetDynamicTimeZoneInformationEffectiveYears (Win8+): from the registry, whose
+   Time Zones layout Win7 shares. Windows.Globalization enumerates every zone looking for a key name. */
+}
 #define TZ_ROOT L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones"
 typedef struct {
     LONG Bias, StandardBias, DaylightBias;
@@ -206,8 +205,8 @@ __declspec(dllexport) DWORD WINAPI GetDynamicTimeZoneInformationEffectiveYears(c
     RegCloseKey(k);
     return r ? ERROR_FILE_NOT_FOUND : ERROR_SUCCESS;
 }
-/* GetLocaleInfoEx: LCTYPEs added after Win7 fail there with ERROR_INVALID_FLAGS (Windows.Globalization's DecimalFormatter asks
-   LOCALE_ICONSTRUCTEDLOCALE 0x7D). 0x7D -> 0 (a real locale); 0x7C relative long date -> LOCALE_SLONGDATE; 0x7E/0x7F shortest AM/PM -> AM/PM. */
+/* GetLocaleInfoEx: LCTYPEs added after Win7 fail with ERROR_INVALID_FLAGS. 0x7D (LOCALE_ICONSTRUCTEDLOCALE) -> 0 (a
+   real locale); 0x7C relative long date -> LOCALE_SLONGDATE; 0x7E/0x7F shortest AM/PM -> AM/PM. */
 static void strip_year(const WCHAR *in, WCHAR *out, int cap);
 __declspec(dllexport) int WINAPI GetLocaleInfoEx(LPCWSTR loc, LCTYPE t, LPWSTR buf, int cch)
 {
@@ -278,9 +277,8 @@ __declspec(dllexport) int WINAPI GetLocaleInfoEx(LPCWSTR loc, LCTYPE t, LPWSTR b
     SetLastError(ERROR_INVALID_FLAGS);
     return 0;
 }
-/* calendar info: types added after Win7 fail there with ERROR_INVALID_FLAGS. CAL_SRELATIVELONGDATE (0x3A, 8.1+: the long date without the
-   year, used by Windows.Globalization's DateTimeFormatter, e.g. for the Date calculator) is derived from CAL_SLONGDATE with the year removed;
-   anything else is logged. */
+/* calendar info types added after Win7 fail with ERROR_INVALID_FLAGS. CAL_SRELATIVELONGDATE (0x3A, 8.1+: the long
+   date without the year) is derived from CAL_SLONGDATE with the year removed; anything else is logged. */
 #define CAL_SRELATIVELONGDATE_ 0x3A
 static void strip_year(const WCHAR *in, WCHAR *out, int cap)
 {
@@ -429,8 +427,8 @@ __declspec(dllexport) BOOL WINAPI EnumTimeFormatsEx(TIMEFMT_ENUMPROCEX proc, LPC
     }
     return r;
 }
-/* RoGetMatchingRestrictedErrorInfo(hr, out): Win10 always produces an error info for hr; VxKex fails when none was recorded (Windows.UI then
-   fail-fasts instead of reporting). Fallback: a minimal IRestrictedErrorInfo carrying hr. */
+/* RoGetMatchingRestrictedErrorInfo(hr, out): Win10 always produces an error info for hr; VxKex fails when none was
+   recorded (Windows.UI then fail-fasts instead of reporting). Fallback: a minimal IRestrictedErrorInfo carrying hr. */
 typedef struct MinRei {
     const void *const *vt;
     LONG ref;
@@ -524,9 +522,9 @@ __declspec(dllexport) HRESULT WINAPI RoGetMatchingRestrictedErrorInfo(HRESULT hr
     *out = m;
     return S_OK;
 }
-/* RoReportUnhandledError(IRestrictedErrorInfo*): Windows.UI reports errors escaping CoreDispatcher.RunAsync callbacks here; VxKex's fails, which
-   becomes RoFailFastWithErrorContext without saying what went wrong. Log the error's details; treat it as reported (S_OK) so the run continues. */
-/* IErrorInfo (oaidl.h): 5 GetDescription (a BSTR *) */
+/* RoReportUnhandledError(IRestrictedErrorInfo*): Windows.UI reports errors escaping CoreDispatcher.RunAsync
+   callbacks here; VxKex's fails, which becomes a fail-fast that says nothing. The error is logged and treated as
+   reported (S_OK). */
 WXR_INLINE HRESULT errorinfo_GetDescription(void *ei, void *desc)
 {
     return WXR_SLOT(ei, 5, HRESULT(WINAPI *)(void *, void *))(ei, desc);

@@ -1,5 +1,6 @@
-/* wxrpri.inc - standalone resources.pri string lookup for the shell side (wxr.exe): display names of apps ("ms-resource:AppName").
-   The name schema follows the published PRI layout (PriTools); resource map, decisions and data items. */
+/* wxrpri.inc - standalone resources.pri string lookup for the shell side (wxr.exe): display names of apps
+   ("ms-resource:AppName"). The name schema follows the published PRI layout (PriTools); resource map, decisions and
+   data items. */
 static int g_pri_hnn, g_pri_hni; /* diagnostics: node / item counts from the schema header */
 typedef struct {
     DWORD off, len;
@@ -461,8 +462,8 @@ static int pri_open(PriFile *f, const WCHAR *path)
     g_pri_stage = 4;
     return 1;
 }
-/* "ms-resource:AppName" / "ms-resource:///Resources/AppName" / "ms-resource://<pkg>/Resources/AppName" -> text from <dir>\resources.pri.
-   A value without "ms-resource:" is returned as is. Returns 1 when out holds the text. */
+/* "ms-resource:AppName" / "ms-resource:///Resources/AppName" / "ms-resource://<pkg>/Resources/AppName" -> text from
+   <dir>\resources.pri. A value without "ms-resource:" is returned as is. Returns 1 when out holds the text. */
 static int wxr_pri_text(const WCHAR *dir, const char *value, WCHAR *out, int cap)
 {
     char path[600];
@@ -476,8 +477,8 @@ static int wxr_pri_text(const WCHAR *dir, const char *value, WCHAR *out, int cap
         return out[0] != 0;
     }
     r = value + 12;
-    /* ms-resource://<authority>/path and ms-resource:///path are absolute; anything else is relative to the Resources map
-       ("AppName" and "AppName/Text" -> Resources/AppName[/Text]) */
+    /* ms-resource://<authority>/path and ms-resource:///path are absolute; anything else is relative to the
+       Resources map ("AppName" and "AppName/Text" -> Resources/AppName[/Text]) */
     if (!strncmp(r, "//", 2)) {
         r += 2;
         r = strchr(r, '/');

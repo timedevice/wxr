@@ -1,18 +1,8 @@
-/* rt_user.c - Windows.Security.Authentication.Web.Core (WAM): the user sign-in the Store's "Get" needs.
- *
- * Win10: clicking Get on a product makes the Store ask the Web Account Manager (WebAuthenticationCoreManager) for a USER token
- * (a WLID1.0 RPS ticket) for the order service, scope "service::purchase.mp.microsoft.com::MBI_SSL". wlidsvc / TokenBroker answer
- * it from the signed-in Microsoft account. On WXR there is no such service, so the Store gets no user ticket, sends the order with
- * only the device ticket (rt_msa.c / rt_onlineid.c), and purchase.mp.microsoft.com answers 401. This file is that missing piece.
- *
- * STAGE A (now): the WAM classes exist and every token request is LOGGED (client id, scope, provider) exactly the way rt_onlineid.c
- * logged the device service/policy to discover them - so we learn precisely what the Store asks for before wiring the real login.
- * GetTokenSilentlyAsync / RequestTokenAsync return WebTokenRequestStatus=UserInteractionRequired for now (a machine with no account).
- * STAGE B (next): RequestTokenAsync drives a browser sign-in on Microsoft's real login page (the user's password never enters WXR),
- * turns the result into the compact WLID1.0 ticket for the request's scope (reusing the device identity), and returns it as
- * WebTokenResponse.Value so the Store puts it on the order.
- *
- * Objects the app creates come through our factories, so a request's fields are kept in its hand-written state (rt_user). */
+/* rt_user.c - Windows.Security.Authentication.Web.Core (WAM): the user sign-in the Store's "Get" needs. On Win10 the
+   Store asks WebAuthenticationCoreManager for a user token (a WLID1.0 RPS ticket) for the order service, which
+   wlidsvc / TokenBroker answer from the signed-in account. Here the ticket comes from rt_msa.c, and every request is
+   logged (client id, scope, provider). Without an account a request answers UserInteractionRequired. Objects the app
+   creates come through our factories, so a request's fields are kept in its own state (rt_user). */
 #include "rt_core.h"
 #include <stdio.h>
 
@@ -397,10 +387,9 @@ static HRESULT token_result_async(void *request, void **out)
     if (!a) {
         return E_NOTIMPL;
     }
-    /* Only answer the WLID/RPS scopes we can actually mint ("service::<svc>::<policy>"). Other scopes - e.g. the AAD-style
-     * Microsoft Graph profile scope "https://graph.microsoft.com/User.Read" - we cannot produce a valid token for; handing
-     * back our RPS ticket for those gives the Store a token that the target service rejects, which it reads as a broken
-     * sign-in. Decline them (UserInteractionRequired) so the Store degrades gracefully (e.g. no profile picture) instead. */
+    /* Only answer the WLID/RPS scopes we can mint ("service::<svc>::<policy>"). For other scopes (e.g. Microsoft
+       Graph's User.Read) our ticket would be rejected by the target service, which the Store reads as a broken
+       sign-in: decline them (UserInteractionRequired) so it degrades gracefully. */
     if (rq && !wcsncmp(rq->scope, L"service::", 9)) {
         scope_split(rq->scope, service, 400, policy, 160);
         if (service[0] && msa_user_ticket(service, policy, ticket, 8192, id, 96)) {
@@ -523,9 +512,9 @@ HRESULT STDMETHODCALLTYPE S_IWebAuthenticationCoreManagerStatics2_FindAccountPro
     return provider_async(raw(id), raw(authority), out);
 }
 
-/* FindAccountAsync: resolve a stored web account id back into a WebAccount. The Store calls this after GetStoreWebAccountId
- * reports a signed-in id; the default stand-in completes with null, leaving the Store an id with no account - which it then
- * treats as a broken/offline state. Return a connected WebAccount with that id + provider so the signed-in state is coherent. */
+/* FindAccountAsync: resolve a stored web account id into a WebAccount. The Store calls it after GetStoreWebAccountId
+   reports a signed-in id, and treats a null answer as a broken state: return a connected WebAccount with that id and
+   provider. */
 HRESULT STDMETHODCALLTYPE S_IWebAuthenticationCoreManagerStatics_FindAccountAsync(void *This, void *provider,
                                                                                   void *webAccountId, void *out)
 {
@@ -549,12 +538,10 @@ HRESULT STDMETHODCALLTYPE S_IWebAuthenticationCoreManagerStatics_FindAccountAsyn
     return *(void **)out ? S_OK : E_OUTOFMEMORY;
 }
 
-/* ====================================================================================================================
- * AccountsSettingsPane - the account manager UI. The Store's "Sign in" calls Show / ShowManageAccountsAsync on it. We fire the
- * app's AccountCommandsRequested handler, let it append its WebAccountProviderCommand(s) to the vector we hand it (rt_core's
- * IVector now keeps appended items), then invoke each command's Invoked delegate - which is what makes the Store go on to call
- * WebAuthenticationCoreManager.RequestTokenAsync with its own client id and scope.
- * ==================================================================================================================== */
+/* ---- AccountsSettingsPane: the account manager UI behind the Store's "Sign in" (Show / ShowManageAccountsAsync)
+   ---- The app's AccountCommandsRequested handler appends its WebAccountProviderCommands to the vector we hand it,
+   then each command's Invoked delegate runs, and the Store goes on to call RequestTokenAsync with its own client id
+   and scope. */
 #define ANS L"Windows.UI.ApplicationSettings."
 static IUnknown *g_cmd_handler; /* TypedEventHandler<AccountsSettingsPane, ...CommandsRequestedEventArgs> */
 static void *g_pane;            /* the single pane object (GetForCurrentView) */

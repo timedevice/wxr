@@ -63,7 +63,8 @@ static int item_path(void *obj, WCHAR *buf, int cap)
     rt_log("launcher: item %p QI 0x%08lX get_Path 0x%08lX -> %ls", obj, (unsigned long)hq, (unsigned long)hp, buf);
     return ok;
 }
-/* first ItemsToSelect entry of a FolderLauncherOptions (IFolderLauncherOptions slot 6: get_ItemsToSelect -> IVector<IStorageItem>) */
+/* first ItemsToSelect entry of a FolderLauncherOptions (IFolderLauncherOptions slot 6: get_ItemsToSelect ->
+   IVector<IStorageItem>) */
 static int select_path(void *opts, WCHAR *buf, int cap)
 {
     void *fo = NULL, *vec = NULL, *item = NULL;

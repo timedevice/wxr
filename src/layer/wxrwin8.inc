@@ -85,9 +85,8 @@ __declspec(dllexport) BOOL WINAPI GetDpiForMonitorInternal(HMONITOR monitor, UIN
     }
     return TRUE;
 }
-/* user32's private process/context DPI contract. A Win7 process can only be system-DPI-aware,
-   but its callers (notably shcore!GetProcessDpiAwareness) still need a successful answer.
-   Zero thunks make XAML treat the already-aware window as unaware and apply the scale twice. */
+/* user32's private process/context DPI contract. A Win7 process can only be system-DPI-aware, but callers
+   (shcore!GetProcessDpiAwareness) need a successful answer, or XAML applies the scale twice. */
 __declspec(dllexport) BOOL WINAPI GetProcessDpiAwarenessInternal(HANDLE process, int *awareness)
 {
     DWORD current = GetCurrentProcessId(), target;
@@ -212,8 +211,8 @@ __declspec(dllexport) HRESULT WINAPI WxrCreateUri(const WCHAR *uri, DWORD flags,
         *out = NULL;
     }
     hr = f(uri, flags, res, out);
-    /* XAML imports CreateUri itself (CWinUriImpl::Create) and stores the result unchecked: an S_OK with no IUri (seen for ms-appx URIs on
-     Win7) was dereferenced while WinUI theme resources loaded. That success becomes a failure the caller handles. */
+    /* XAML stores CreateUri's result unchecked: an S_OK with no IUri (ms-appx URIs on Win7) becomes a failure the
+       caller handles */
     if (SUCCEEDED(hr) && (!out || !*out)) {
         static volatile LONG nn;
         if (InterlockedIncrement(&nn) <= 5) {
@@ -253,10 +252,10 @@ __declspec(dllexport) LONG WINAPI TpSetWaitEx(void *wait, HANDLE h, void *timeou
     f(wait, h, timeout);
     return 0;
 }
-/* An exception escaping an app event handler reaches XAML's DirectUI::ErrorHelper::ReportUnhandledError, which fail-fasts when the app does
-   not handle Application.UnhandledException. Some come from features Win7 cannot back yet (WinUI SwipeControl's VisualInteractionSource in
-   every History entry): those are logged and survived, as wine-uwp does with hosted fail-fasts. Recognised by the return address
-   (ReportUnhandledError+0x191 = Windows.UI.Xaml 19041 RVA 0x723b21). Every other fail-fast is fatal. */
+/* Exceptions escaping app event handlers reach XAML's ReportUnhandledError, which fail-fasts unless the app handles
+   Application.UnhandledException. Some come from features Win7 cannot back yet (WinUI SwipeControl's
+   VisualInteractionSource): those are logged and survived, as wine-uwp does. Recognised by the return address
+   (ReportUnhandledError+0x191); every other fail-fast is fatal. */
 static int mod_export_name_is(HMODULE hm, const char *name);
 /* wxrcrash.log has this fail-fast already (RaiseFailFastException follows) */
 static volatile LONG g_failfast_noted;
@@ -295,7 +294,8 @@ __declspec(dllexport) void WINAPI RoFailFastWithErrorContextInternal2(HRESULT hr
         b[k < 1399 ? k : 1399] = 0;
         slog("[failfast] stack:%s", b);
     }
-    /* ReportUnhandledError+0x191: 0x723b21 in 19041.6456, 0x721771 in 19041.3803 (the image; function at 0x7215e0, same code) */
+    /* ReportUnhandledError+0x191: 0x723b21 in 19041.6456, 0x721771 in 19041.3803 (the image; function at 0x7215e0,
+       same code) */
     if (hm && ((ULONG_PTR)ret - (ULONG_PTR)hm == 0x723b21 || (ULONG_PTR)ret - (ULONG_PTR)hm == 0x721771) &&
         mod_export_name_is(hm, "Windows.UI.Xaml.dll")) {
         slog("[failfast] SURVIVED: unhandled app-event error 0x%08lX reported by XAML's "
@@ -356,9 +356,8 @@ __declspec(dllexport) BOOL WINAPI ImmDisableLegacyIME(void)
 {
     return TRUE;
 }
-/* uxtheme #106 (ext-ms-win-uxtheme-themes, named in ordmap): is High Contrast on. XAML asks it at every theme change to pick its
-   high-contrast or normal resources; the unimplemented thunk said "no" while SPI said "yes", and leaving High Contrast never switched
-   the app back. Win10's reads SPI_GETHIGHCONTRAST and caches it (mode 1 refreshes); this one reads it every time. */
+/* uxtheme #106: is High Contrast on. XAML asks at every theme change; this reads SPI_GETHIGHCONTRAST every time
+   (Win10's caches it). */
 __declspec(dllexport) BOOL WINAPI GetIsImmersiveColorUsingHighContrast(int mode)
 {
     HIGHCONTRASTW contrast = {sizeof contrast};
@@ -366,8 +365,9 @@ __declspec(dllexport) BOOL WINAPI GetIsImmersiveColorUsingHighContrast(int mode)
     return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
            (contrast.dwFlags & HCF_HIGHCONTRASTON);
 }
-/* RtlGetAppContainerNamedObjectPath(token, sid, relative, UNICODE_STRING *out): AppContainer object namespace does not exist on Win7;
-   named objects the app creates go to the session's BaseNamedObjects instead (same visibility inside the process family). */
+/* RtlGetAppContainerNamedObjectPath(token, sid, relative, UNICODE_STRING *out): AppContainer object namespace does
+   not exist on Win7; named objects the app creates go to the session's BaseNamedObjects instead (same visibility
+   inside the process family). */
 __declspec(dllexport) LONG WINAPI RtlGetAppContainerNamedObjectPath(
         HANDLE tok, void *sid, BOOLEAN rel, struct {
             USHORT Length, Max;
@@ -403,7 +403,8 @@ __declspec(dllexport) LONG WINAPI RtlGetAppContainerNamedObjectPath(
     slog("[impl] RtlGetAppContainerNamedObjectPath -> %ls", p);
     return 0;
 }
-/* Win8+ process mitigation policies: nothing is restricted here (ProcessDynamicCodePolicy = 0 -> mrt100's thunk heap uses plain VirtualAlloc RWX) */
+/* Win8+ process mitigation policies: nothing is restricted here (ProcessDynamicCodePolicy = 0 -> mrt100's thunk heap
+   uses plain VirtualAlloc RWX) */
 __declspec(dllexport) BOOL WINAPI GetProcessMitigationPolicy(HANDLE h, int policy, void *buf, SIZE_T len)
 {
     (void)h;
@@ -478,8 +479,8 @@ __declspec(dllexport) HRESULT WINAPI RoGetAgileReference(int options, REFIID iid
         return E_INVALIDARG;
     }
     *out = NULL;
-    /* our in-process table (as Win10 objects get through CoCreateInstance): ole32's GIT would have to marshal Win10 objects for real -
-     no Win7 proxy for e.g. IThreadAffineStorageQueryServer -> Resolve E_NOINTERFACE (folder queries failed) */
+    /* our in-process table: ole32's GIT would have to marshal Win10 objects for real, and Win7 has no proxies for
+       their interfaces */
     git = (IGlobalInterfaceTable *)(void *)&g_git_obj;
     a = (AgRef *)calloc(1, sizeof *a);
     if (!a) {
@@ -498,8 +499,9 @@ __declspec(dllexport) HRESULT WINAPI RoGetAgileReference(int options, REFIID iid
     *out = a;
     return S_OK;
 }
-/* Win10 api-set presence queries: claim every contract is present (the shims behind them either forward or log) */
-/* the XAML platform abstraction layer (phone shell hooks) is absent on desktop SKUs, so XAML must see it as not implemented */
+/* Win10 api-set presence queries: claim every contract is present (the shims behind them either forward or log) the
+   XAML platform abstraction layer (phone shell hooks) is absent on desktop SKUs, so XAML must see it as not
+   implemented */
 static int apiset_present(void *name)
 {
     struct {
@@ -509,8 +511,8 @@ static int apiset_present(void *name)
     if (u && u->B && u->L >= 38 && !_wcsnicmp(u->B, L"ext-ms-win-xaml-pal", 19)) {
         return 0;
     }
-    /* Win10-only msctf additions (TextInputClientWrapperCreate...): Win7's msctf has none, and the stub's S_OK with no object crashed every
-     TextBox; reported absent, TextInputFramework uses its own client instead */
+    /* Win10-only msctf additions (TextInputClientWrapperCreate...): reported absent, so TextInputFramework uses its
+       own client (an S_OK with no object crashed every TextBox) */
     if (u && u->B && u->L >= 42 && !_wcsnicmp(u->B, L"ext-ms-win-tsf-msctf", 20)) {
         return 0;
     }
@@ -533,10 +535,9 @@ __declspec(dllexport) LONG WINAPI ApiSetQueryApiSetPresenceEx(void *name, unsign
     }
     return 0;
 }
-/* user32 private ordinal #2587 (api-ms-win-rtcore-ntuser-private-l1-1-4; real name unknown, mapped in ordmap): DirectManipulation's
-   InitializeInput registers its PreDispatchHook(MSG *, LRESULT *, void **) / PostDispatchHook with win32k, which calls them around
-   message dispatch. Failing (the stub's 0) made IDirectManipulationManager::Activate fail with a stale last error and XAML stopped
-   rendering. Kept here for the input layer; win32k-side dispatch is not emulated yet. */
+/* user32 private ordinal #2587 (name unknown): DirectManipulation registers its Pre/PostDispatchHook with win32k,
+   which calls them around message dispatch. Failing made IDirectManipulationManager::Activate fail and XAML stop
+   rendering. Kept for the input layer; win32k-side dispatch is not emulated. */
 void *g_dmanip_prehook, *g_dmanip_posthook;
 __declspec(dllexport) BOOL WINAPI WxrDManipRegisterDispatchHooks(DWORD flags, void *pre, void *post)
 {
@@ -545,11 +546,10 @@ __declspec(dllexport) BOOL WINAPI WxrDManipRegisterDispatchHooks(DWORD flags, vo
     g_dmanip_posthook = post;
     return TRUE;
 }
-/* #2503 / #2504 (api-ms-win-rtcore-ntuser-private-l1-1-1, names unknown): CManagerImpl::Activate registers the window it manipulates
-   (id, s_DelegateInputCallback(MSG *, void *), context, hwnd, flags 0x1000, 0); _ClearWindow(hwnd, 2) drops it. Recorded for the
-   input layer, which will hand the window's input to the callback. Every WinUI 3 island and popup registers one and destroyed windows
-   are not always dropped: a slot whose window is gone is reused, and a full table still succeeds (a fixed 8 with ERROR_NOT_ENOUGH_MEMORY
-   made InputSinkInfrastructure fail fast once enough menus had opened - Notepad 11 closed on its View menu). */
+/* #2503 / #2504 (names unknown): CManagerImpl::Activate registers the window it manipulates (id,
+   s_DelegateInputCallback(MSG *, void *), context, hwnd, flags, 0); _ClearWindow(hwnd, 2) drops it. Every WinUI 3
+   island and popup registers one and destroyed windows are not always dropped, so a slot whose window is gone is
+   reused and a full table still succeeds. */
 typedef struct {
     DWORD id;
     void *cb, *ctx;
@@ -596,7 +596,8 @@ __declspec(dllexport) BOOL WINAPI WxrDManipUnregisterWindow(HWND hwnd, DWORD how
     }
     return TRUE;
 }
-/* RtlGetDeviceFamilyInfoEnum(ULONGLONG *version, ULONG *family, ULONG *form): DEVICEFAMILYINFOENUM_DESKTOP = 3; XAML takes its "phone/PAL" paths for other families */
+/* RtlGetDeviceFamilyInfoEnum(ULONGLONG *version, ULONG *family, ULONG *form): DEVICEFAMILYINFOENUM_DESKTOP = 3; XAML
+   takes its "phone/PAL" paths for other families */
 __declspec(dllexport) void WINAPI RtlGetDeviceFamilyInfoEnum(unsigned long long *ver, DWORD *family, DWORD *form)
 {
     if (ver) {
@@ -625,8 +626,9 @@ __declspec(dllexport) HRESULT WINAPI CoCreateInstanceFromApp(REFCLSID clsid, IUn
     return hr;
 }
 
-/* log the module+offset of the first frames of the current stack (diagnostics for "who asked for that interface") */
-/* module names come from each image's export directory, not the loader: callers can hold locks a thread inside the loader waits on */
+/* log the module+offset of the first frames of the current stack (diagnostics for "who asked for that interface")
+   module names come from each image's export directory, not the loader: callers can hold locks a thread inside the
+   loader waits on */
 static void log_callers(const char *tag)
 {
     void *fr[12];
@@ -651,7 +653,8 @@ static void log_callers(const char *tag)
     line[p < 599 ? p : 599] = 0;
     slog("[stack] %s:%s", tag, line);
 }
-/* more user32 private entry points reached by CoreWindow / XAML (all "succeed": no touch hit-testing, no DWM resize synchronization here) */
+/* more user32 private entry points reached by CoreWindow / XAML (all "succeed": no touch hit-testing, no DWM resize
+   synchronization here) */
 __declspec(dllexport) BOOL WINAPI RegisterTouchHitTestingWindow(HWND h, void *a)
 {
     (void)h;
@@ -671,7 +674,8 @@ __declspec(dllexport) BOOL WINAPI NtUserEnableResizeLayoutSynchronization(HWND h
     (void)on;
     return TRUE;
 }
-/* GetPackageGlobalizationProperty(context, type 1|2, *size, *buf): Win10 kernelbase returns one flag bit of the context (type 1: bit 0, type 2: bit 1) as a DWORD; neither is set for a normal package */
+/* GetPackageGlobalizationProperty(context, type 1|2, *size, *buf): Win10 kernelbase returns one flag bit of the
+   context (type 1: bit 0, type 2: bit 1) as a DWORD; neither is set for a normal package */
 __declspec(dllexport) LONG WINAPI GetPackageGlobalizationProperty(void *ctx, int type, DWORD *size, DWORD *buf)
 {
     if (!ctx || !size || (*size && !buf)) {
@@ -730,8 +734,8 @@ __declspec(dllexport) NTSTATUS NTAPI RtlUnsubscribeWnfStateChangeNotification(vo
     (void)cb;
     return 0;
 }
-/* RtlQueryWnfStateData(stamp*, name, callback, ctx, type): the callback sees the state as never published (stamp 0, no data). Windows.Graphics'
-   DisplayInformation reads its orientation/DPI states this way (add_OrientationChanged failed, so Pivot did) */
+/* RtlQueryWnfStateData(stamp*, name, callback, ctx, type): the state is never published (stamp 0, no data).
+   DisplayInformation reads its orientation and DPI states this way. */
 typedef NTSTATUS(NTAPI *WNF_CB)(ULONGLONG name, ULONG stamp, void *type, void *ctx, const void *buf, ULONG len);
 __declspec(dllexport) NTSTATUS NTAPI RtlQueryWnfStateData(ULONG *stamp, ULONGLONG name, WNF_CB cb, void *ctx,
                                                           void *type)
@@ -752,7 +756,8 @@ __declspec(dllexport) NTSTATUS NTAPI RtlUnsubscribeWnfNotificationWithCompletion
     (void)cb;
     return 0;
 }
-/* out-of-process activation servers do not exist here: a plain app has no server classes (the in-proc ones come from the manifest via the pseudo-registry) */
+/* out-of-process activation servers do not exist here: a plain app has no server classes (the in-proc ones come from
+   the manifest via the pseudo-registry) */
 __declspec(dllexport) NTSTATUS NTAPI NtUpdateWnfStateData(void *name, void *data, ULONG len, void *type, void *scope,
                                                           ULONG stamp, ULONG check)
 {
@@ -959,7 +964,8 @@ GENSTUB(DestroyDCompositionHwndTarget)
 GENSTUB(GetSecurityInfo)
 GENSTUB(GetStagedPackagePath_unused)
 
-/* CoreMessaging asks for the default SD of a transient kernel object (type 8 = its ALPC registrar port). Everyone full access. */
+/* CoreMessaging asks for the default SD of a transient kernel object (type 8 = its ALPC registrar port). Everyone
+   full access. */
 __declspec(dllexport) DWORD WINAPI g_QueryTransientObjectSecurityDescriptor(DWORD type, const WCHAR *name,
                                                                             PSECURITY_DESCRIPTOR *sd)
 {

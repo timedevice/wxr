@@ -87,14 +87,16 @@ static FARPROC wxr_gpa_self(HMODULE self, LPCSTR name)
     FARPROC r = wxr_gpa_find(self, name, &st);
     return r || !st ? r : GetProcAddress(self, name);
 }
-/* exported as "GetProcAddress" through wxrsys.def (a function of that name would clash with the kernel32 declaration) */
+/* exported as "GetProcAddress" through wxrsys.def (a function of that name would clash with the kernel32
+   declaration) */
 FARPROC WINAPI WxrGetProcAddress(HMODULE m, LPCSTR name)
 {
     FARPROC r;
     static HMODULE self;
     static LONG nmiss;
-    /* C++/WinRT (WinUI) resolves RoGetActivationFactory from combase.dll at run time: hand out ours so the pseudo registry sees the request */
-    /* XAML also loads d3d11.dll itself: D3D11CreateDevice must be ours (IDXGIDevice3 tear-off for Win10 d2d1) */
+    /* C++/WinRT (WinUI) resolves RoGetActivationFactory from combase.dll at run time: hand out ours so the pseudo
+       registry sees the request XAML also loads d3d11.dll itself: D3D11CreateDevice must be ours (IDXGIDevice3
+       tear-off for Win10 d2d1) */
     if (name && (ULONG_PTR)name >= 0x10000 &&
         (!strcmp(name, "RoGetActivationFactory") || !strcmp(name, "RoActivateInstance") ||
          !strcmp(name, "D3D11CreateDevice"))) {
@@ -106,8 +108,8 @@ FARPROC WINAPI WxrGetProcAddress(HMODULE m, LPCSTR name)
             return r;
         }
     }
-    /* WXR: a forced name asked for at run time gets ours as a static import would (CoreMessaging's RaiseFailFastException lookup - the old
-     file patch of its api-ms-win-core-errorhandling string) */
+    /* WXR: a forced name asked for at run time gets ours as a static import would (CoreMessaging's
+       RaiseFailFastException lookup - the old file patch of its api-ms-win-core-errorhandling string) */
     if (g_wxr_on && name && (ULONG_PTR)name >= 0x10000 && wxr_forced(name)) {
         if (!self) {
             GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -122,8 +124,9 @@ FARPROC WINAPI WxrGetProcAddress(HMODULE m, LPCSTR name)
                 : GetProcAddress(m, name);
     r = gi_wrap(m, name, r);
 
-    /* run-time lookup BY ORDINAL of a Win10 private export Win7's DLL lacks (WinUI 3's InputStateManager: user32 #2561
-     EnableMouseInPointerForThread, fail-fast when NULL): translate through <root>\Layer\ordmap like the static binder does */
+    /* run-time lookup BY ORDINAL of a Win10 private export Win7's DLL lacks (WinUI 3's InputStateManager: user32
+       #2561 EnableMouseInPointerForThread, fail-fast when NULL): translate through <root>\Layer\ordmap like the
+       static binder does */
 
     if (!r && g_wxr_on && m && (ULONG_PTR)name < 0x10000) {
         char mp[MAX_PATH] = "?", nm[200];
@@ -265,7 +268,8 @@ __declspec(dllexport) HRESULT WINAPI RoUnregisterForApartmentShutdown(void *cook
     (void)cookie;
     return S_OK;
 }
-/* RoParseTypeName lives in Win10's WinTypes.dll (the image's): XAML parses boxed types' names with it (markup extension ProvideValue results) */
+/* RoParseTypeName lives in Win10's WinTypes.dll (the image's): XAML parses boxed types' names with it (markup
+   extension ProvideValue results) */
 __declspec(dllexport) HRESULT WINAPI RoParseTypeName(void *name, DWORD *n, void **parts)
 {
     typedef HRESULT(WINAPI * F)(void *, DWORD *, void **);

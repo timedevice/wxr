@@ -1,4 +1,5 @@
-/* dcomp_visual.c - the IDCompositionDevice* / IDCompositionVisual* / transform / clip / animation adapters over the scene graph */
+/* dcomp_visual.c - the IDCompositionDevice* / IDCompositionVisual* / transform / clip / animation adapters over the
+   scene graph */
 #include "dcomp_priv.h"
 #define CI_(i, m) CI_##i##_##m
 #define IID_(n)   IID_Windows_UI_Composition_##n
@@ -360,11 +361,9 @@ HRESULT STDMETHODCALLTYPE dcD_CreateRectangleClip(void *This, void **out)
     return hobj_return(&c->h, &DCIID_RectangleClip, out);
 }
 
-/* ============================ animation object (final value only) ============================
-   Not evaluated over time: the value it ends at is applied when a visual binds it (SetOpacity/SetOffsetX/SetOffsetY with an animation).
-   That is the common "set through an animation" idiom - WinUI 3's Windowing (title bar) sets opacities this way; ignoring them left
-   the title-bar background and title text opaque inside the caption-buttons window (black box with a ghost title). The final value:
-   End's value if given, else the last AddCubic segment's constant. */
+/* ---- animation object (final value only) ---- Not evaluated over time: the value it ends at (End's, else the last
+   AddCubic segment's constant) is applied when a visual binds it (SetOpacity/SetOffsetX/SetOffsetY). WinUI 3's title
+   bar sets opacities this way. */
 typedef struct HAnim {
     HObj h;
     float val;
@@ -376,7 +375,8 @@ static HAnim *an_of(void *T)
     return (o && o->name && !strcmp(o->name, "DCompositionAnimation")) ? (HAnim *)o : NULL;
 }
 static const void *VT_Anim[9], *VT_AnimExt[16];
-/* only OUR animation views: dwmcorei (WinUI 3's lifted compositor) calls these slots with other arguments (crashed on a small pointer) */
+/* only OUR animation views: dwmcorei (WinUI 3's lifted compositor) calls these slots with other arguments (crashed
+   on a small pointer) */
 int dc_anim_value(void *animView, float *v)
 {
     HAnim *a;
@@ -442,9 +442,9 @@ static HRESULT STDMETHODCALLTYPE an_End(void *T, double end, float val)
     return S_OK;
 }
 static const void *VT_Anim[9] = {hv_QI, hv_AddRef, hv_Release, an_Reset, an_Abs, an_Cubic, an_Sin, an_Rep, an_End};
-/* {0BCA27EF-7885-4A7A-95B0-CC4079B194AD}: an unnamed extension of IDCompositionAnimation that 19041 XAML's storyboard conversion needs
-   (DCompAnimationConversionContextDC::AddFreezeSegment QIs for it, then calls slot 13 with a float; E_NOINTERFACE there = fail-fast).
-   Same slots 0-8, then inert S_OK slots 9-15 (logged once each with their number). */
+/* {0BCA27EF}: an unnamed extension of IDCompositionAnimation that XAML 19041's storyboard conversion requires
+   (AddFreezeSegment calls slot 13 with a float; E_NOINTERFACE = fail-fast). Slots 0-8 as the animation, then inert
+   S_OK slots 9-15 (logged once each). */
 static const GUID DCIID_AnimationExt = {0x0BCA27EF, 0x7885, 0x4A7A, {0x95, 0xB0, 0xCC, 0x40, 0x79, 0xB1, 0x94, 0xAD}};
 #define AN_X(n)                                                                          \
     static HRESULT STDMETHODCALLTYPE an_x##n(void *T)                                    \
@@ -525,8 +525,9 @@ HRESULT STDMETHODCALLTYPE dcF_CreateVirtualSurface(void *This, UINT w, UINT h, D
     return hr;
 }
 static const void *VT_Fact[] = {hv_QI, hv_AddRef, hv_Release, dcF_CreateSurface, dcF_CreateVirtualSurface};
-/* {380A04F1-...} private surface factory: XAML 19041 DCompSurface::InitializeSurface calls slot 7 (w, h, fmt, flags, bool, out) for every
-   texture (text glyph runs first) and wraps the result with ICompositorPrivate5::CreateCompositionSurfaceForDCompositionSurface */
+/* {380A04F1-...} private surface factory: XAML 19041 DCompSurface::InitializeSurface calls slot 7 (w, h, fmt, flags,
+   bool, out) for every texture (text glyph runs first) and wraps the result with
+   ICompositorPrivate5::CreateCompositionSurfaceForDCompositionSurface */
 static HRESULT STDMETHODCALLTYPE dcF380_stub3(void *This)
 {
     (void)This;
@@ -559,10 +560,9 @@ static HRESULT STDMETHODCALLTYPE dcF380_CreateSurface(void *This, UINT w, UINT h
 static const void *VT_Fact380[] = {hv_QI,        hv_AddRef,    hv_Release,   dcF380_stub3,
                                    dcF380_stub4, dcF380_stub5, dcF380_stub6, dcF380_CreateSurface};
 
-/* ============================ the device (methods live on the Compositor object) ============================ */
-/* Batch ids (interop device slots 45/46, Win10 CDevice::GetCurrentBatchID / GetLastConfirmedBatchId(UINT *)): WinUI 3's lifted compositor
-   (dwmcorei) paces its frames on them. The stubs left *out unwritten and its render thread stopped after its first commit. Here every
-   commit is composed in this process at once: the open batch is g_dc_batch, Commit closes it, and everything committed is confirmed. */
+/* ---- the device (methods live on the Compositor object) ---- Batch ids (interop device slots 45/46): WinUI 3's
+   dwmcorei paces its frames on them. Every commit is composed in this process at once: the open batch is g_dc_batch,
+   Commit closes it, and everything committed is confirmed. */
 static volatile LONG g_dc_batch = 1;
 HRESULT STDMETHODCALLTYPE dcD_Commit(void *This)
 {
@@ -621,7 +621,8 @@ HRESULT STDMETHODCALLTYPE dcD_GetFrameStatistics(void *This, DCFrameStats *st)
     st->nextEstimatedFrameTime.QuadPart = n.QuadPart + f.QuadPart / 60;
     return S_OK;
 }
-/* valid through a D3D device loss, as in DComp (the device is the compositor connection): the D3D loss reaches XAML through ID3D11Device4's removal event */
+/* valid through a D3D device loss, as in DComp (the device is the compositor connection): the D3D loss reaches XAML
+   through ID3D11Device4's removal event */
 HRESULT STDMETHODCALLTYPE dcD_CheckDeviceState(void *This, BOOL *valid)
 {
     (void)This;
@@ -694,8 +695,9 @@ HRESULT STDMETHODCALLTYPE dcD_CreateSurfaceFactory(void *This, IUnknown *renderi
                      (unsigned long)hr);
         }
     }
-    /* XAML 19041 (DCompTreeHost::EnsureResources) also QIs the factory for three private interfaces and uses them unchecked:
-       {6C530579} slot 3 = CreateSurface(w, h, fmt, alpha, out) like IDCompositionSurfaceFactory; {380A04F1}, {9C87DE30}: logging probes until a run shows them used */
+    /* XAML 19041 (DCompTreeHost::EnsureResources) also QIs the factory for three private interfaces and uses them
+       unchecked: {6C530579} slot 3 = CreateSurface(w, h, fmt, alpha, out) like IDCompositionSurfaceFactory;
+       {380A04F1}, {9C87DE30}: logging probes until a run shows them used */
     static const GUID iid_6c53 = {0x6C530579, 0xF7B7, 0x4884, {0xAA, 0xAE, 0xB1, 0xD4, 0x16, 0x68, 0x52, 0x5D}};
     static const GUID iid_380a = {0x380A04F1, 0xBB59, 0x4C8D, {0xAE, 0x04, 0xAF, 0xDB, 0x72, 0x7A, 0x42, 0xE7}};
     static const GUID iid_9c87 = {0x9C87DE30, 0x0EC3, 0x4DB5, {0x89, 0x74, 0x83, 0x6D, 0x33, 0x2E, 0x53, 0x79}};
@@ -784,10 +786,10 @@ HRESULT STDMETHODCALLTYPE dcP_RealClose(void *This)
     (void)This;
     return S_OK;
 }
-/* IDCompositionDeviceInternal {6b556968-...}, 19041 layout (gen_dcomp_tables.py). XAML hints sizes and sets a telemetry id;
-   DirectManipulation's compositor hands it a commit-completion event (commits complete synchronously here, so it is signalled at once).
-   Slots 10/11 look like GetCurrentBatchId / GetFrameIdFromBatchId; answering them sent XAML's storyboards into batch tracking that
-   crashed (CTimeline dirty propagation on a dead object), so they fail as they did when the table was shorter. */
+/* IDCompositionDeviceInternal {6b556968-...}, 19041 layout (gen_dcomp_tables.py). XAML hints sizes and sets a
+   telemetry id; DirectManipulation passes a commit-completion event, signalled at once since commits complete
+   synchronously. Slots 10/11 (batch and frame ids) fail: answering them sent XAML's storyboards into batch tracking
+   that crashed. */
 HRESULT STDMETHODCALLTYPE dcI_HintSize(void *This)
 {
     (void)This;
@@ -898,9 +900,9 @@ HRESULT STDMETHODCALLTYPE dcV_SetWidth(void *This, float v)
     INVALIDATE(OBJ_OF(This));
     return S_OK;
 }
-/* IDCompositionVisual3 slots 31/32 (MSVC orders overloads in reverse): SetTransform(IDCompositionTransform3D *) and SetTransform(const
-   D2D_MATRIX_4X4_F &). A 2D transform object is a Transform3D too, and WinUI 3 (FrameworkUdk) positions popup content with one this way;
-   a NULL clears it. Kept on the same 2D transform as SetTransformObject; a 3D-only object (not ours) is logged and ignored. */
+/* IDCompositionVisual3 slots 31/32 (MSVC orders overloads in reverse): SetTransform(IDCompositionTransform3D *) and
+   SetTransform(const D2D_MATRIX_4X4_F &). WinUI 3 positions popup content with a 2D transform object this way; NULL
+   clears it. A 3D-only object (not ours) is logged and ignored. */
 HRESULT STDMETHODCALLTYPE dcV_SetTransformObject(void *This, void *tf);
 HRESULT STDMETHODCALLTYPE dcV_SetTransformMatrix(void *This, const D2D_MATRIX_3X2_F *m);
 HRESULT STDMETHODCALLTYPE dcV_SetTransform3D(void *This, void *tf)
@@ -1006,7 +1008,8 @@ HRESULT STDMETHODCALLTYPE dcV_SetTransformObject(void *This, void *tf)
     INVALIDATE(&v->o);
     return S_OK;
 }
-/* transform parent: the renderer positions the visual relative to it (dcomp_render.c draw_visual / world_of); held with a reference */
+/* transform parent: the renderer positions the visual relative to it (dcomp_render.c draw_visual / world_of); held
+   with a reference */
 static HRESULT set_transform_parent(void *This, void *parent)
 {
     Visual *v = VIS(This);
@@ -1203,8 +1206,9 @@ HRESULT STDMETHODCALLTYPE dcV_GetVisualCollection(void *This, void **out)
 }
 
 /* IDCompositionVisualRestricted {F2011FDF-...}: slots 3..43 as the interop visual, then (19041 numbering, one below
-   wine-uwp's 26100 reading) 44/45 get_VisualRelativePixelsToScreen...(float*), 46 EnablePixelSnapping(BOOL), 47 ProtectContents(BOOL),
-   48 RedirectMouseToHwnd, 49/50 SetTransformParent2. XAML's HWCompTreeNodeWinRT::UpdatePrependPixelSnapping calls 46. */
+   wine-uwp's 26100 reading) 44/45 get_VisualRelativePixelsToScreen...(float*), 46 EnablePixelSnapping(BOOL), 47
+   ProtectContents(BOOL), 48 RedirectMouseToHwnd, 49/50 SetTransformParent2. XAML's
+   HWCompTreeNodeWinRT::UpdatePrependPixelSnapping calls 46. */
 static HRESULT STDMETHODCALLTYPE dcR_get_float(void *This, float *f)
 {
     (void)This;
@@ -1241,9 +1245,9 @@ static const void *const *visr_vt(void)
     return DCVT_VisR;
 }
 
-/* {83112A11-...} composition object partner (wine-uwp: CTimeManager::StartWUCAnimation, ImplicitAnimationDisabler; asked of any object,
-   fail-fast or NULL use on E_NOINTERFACE). Slot 3 StartAnimation(const WCHAR *name, animation, out controller) goes to the object's own
-   ICompositionObject.StartAnimation; the controller is an inert sink; every other slot succeeds without doing anything. Heap tear-off. */
+/* {83112A11-...} composition object partner, asked of any object (fail-fast or NULL use on E_NOINTERFACE). Slot 3
+   StartAnimation(name, animation, out controller) goes to the object's own StartAnimation with an inert controller;
+   every other slot succeeds without doing anything. Heap tear-off. */
 static const GUID IID_ObjPartner_ = {0x83112A11, 0x8E47, 0x4B0C, {0xA5, 0x61, 0x9E, 0x33, 0x4D, 0x8F, 0x88, 0xE3}};
 static const GUID IID_CompObject_ = {0xBCB4AD45, 0x7609, 0x4550, {0x93, 0x4F, 0x16, 0x00, 0x2A, 0x68, 0xFD, 0xED}};
 static const GUID IID_CompAnimation_ = {0x464C4C2C, 0x1CAA, 0x4061, {0x9B, 0x40, 0xE1, 0x3F, 0xDE, 0x15, 0x03, 0xCA}};
@@ -1364,8 +1368,9 @@ static HRESULT pt_new(CObj *o, const GUID *iid, const void *const *vt, void **p)
     *p = t;
     return S_OK;
 }
-/* Private::IRectangleClip on the clip from {D57563C7} slot 11 (public IRectangleClip layout, IInspectable-based): 6/7 Bottom, 8/9 BottomLeftRadius,
-   10/11 BottomRightRadius, 12/13 Left, 14/15 Right, 16/17 Top, 18/19 TopLeftRadius, 20/21 TopRightRadius. Stored on the InsetClip (rect mode). */
+/* Private::IRectangleClip on the clip from {D57563C7} slot 11 (public IRectangleClip layout, IInspectable-based):
+   6/7 Bottom, 8/9 BottomLeftRadius, 10/11 BottomRightRadius, 12/13 Left, 14/15 Right, 16/17 Top, 18/19
+   TopLeftRadius, 20/21 TopRightRadius. Stored on the InsetClip (rect mode). */
 #define RC(t) ((InsetClip *)((PartnerT *)(t))->o)
 #define RCF(name, f)                                                  \
     static HRESULT STDMETHODCALLTYPE rc_get_##name(void *t, float *v) \
@@ -1432,15 +1437,15 @@ static const void *const *rclip_vt(void)
 }
 HRESULT dc_partner_qi_extra(CObj *o, REFIID r, void **p)
 {
-    /* Private::IRectangleClip {23238431-...} (19041; public IRectangleClip layout: 6/7 Bottom, 8-11 bottom radii, 12/13 Left, 14/15 Right, 16/17 Top,
-       18-21 top radii). XAML's UpdateRoundedCornerClipVisual sets it on the clip from {D57563C7} slot 11 (an InsetClip here, zero insets = the
-       visual's bounds). Rounded corners are not clipped yet: setters accepted and ignored */
+    /* Private::IRectangleClip {23238431-...} on the InsetClip that {D57563C7} slot 11 made (XAML's
+       UpdateRoundedCornerClipVisual) */
     if (IsEqualGUID(r, &IID_PrivRectClip_) && o->cls == CLS_InsetClip) {
         pt_tables();
         return pt_new(o, &IID_PrivRectClip_, rclip_vt(), p);
     }
-    /* {10906888-...}: private projected-shadow interface. ProjectedShadowManager::ConfigureScenePair QIs both shadows of a popup's scene pair
-       unchecked and calls slot 9 (a float setter). Projected shadows are not drawn: accepted and ignored */
+    /* {10906888-...}: private projected-shadow interface. ProjectedShadowManager::ConfigureScenePair QIs both
+       shadows of a popup's scene pair unchecked and calls slot 9 (a float setter). Projected shadows are not drawn:
+       accepted and ignored */
     {
         static const GUID iid_1090 = {0x10906888, 0xFB73, 0x5EB4, {0xA2, 0x25, 0x56, 0xB9, 0x26, 0x8F, 0xAE, 0x46}};
         if (IsEqualGUID(r, &iid_1090) && o->cls == CLS_CompositionProjectedShadow) {
@@ -1448,9 +1453,8 @@ HRESULT dc_partner_qi_extra(CObj *o, REFIID r, void **p)
             return pt_new(o, &iid_1090, g_noop_vt, p);
         }
     }
-    /* {FA92376B-...}: private listener registration (Windows' dcomp lists it among Visual's interfaces; XAML asks the facade property set).
-       PropertySetListener::OnAnimationStarted QIs unchecked and calls slot 3 (property id, listener): change notifications for animated
-       facade properties are not sent here, so registration is accepted and ignored */
+    /* {FA92376B-...}: private listener registration; XAML's PropertySetListener calls slot 3 unchecked. Animated
+       facade property changes are not sent here: accepted and ignored */
     {
         static const GUID iid_fa92 = {0xFA92376B, 0x164B, 0x432A, {0xBF, 0x53, 0xC7, 0xFE, 0x2D, 0x51, 0xCA, 0xBC}};
         if (IsEqualGUID(r, &iid_fa92)) {
@@ -1458,7 +1462,8 @@ HRESULT dc_partner_qi_extra(CObj *o, REFIID r, void **p)
             return pt_new(o, &iid_fa92, g_noop_vt, p);
         }
     }
-    /* {378518B8-...}: the caster's private interface, QI'd by ThemeShadowScene::UpdateCasters (fail-fast on E_NOINTERFACE): accepted and ignored */
+    /* {378518B8-...}: the caster's private interface, QI'd by ThemeShadowScene::UpdateCasters (fail-fast on
+       E_NOINTERFACE): accepted and ignored */
     {
         static const GUID iid_3785 = {0x378518B8, 0xFB66, 0x5BD4, {0xB9, 0x9A, 0x4F, 0xBD, 0x01, 0x03, 0xED, 0xE5}};
         if (IsEqualGUID(r, &iid_3785) && o->cls == CLS_CompositionProjectedShadowCaster) {
@@ -1494,8 +1499,8 @@ HRESULT dc_visual_qi_extra(CObj *o, REFIID r, void **p)
             pt_tables();
             return pt_new(o, &iid_c12a, g_noop_vt, p);
         }
-        /* {FED2B808-...} IDCompositionDesktopDevicePartner4: DCompTreeHost::UpdateDebugSettings asks it of a visual it holds and calls the
-           debug on/off pairs 22/23, 24/25 (no outputs); a failure propagates out of the frame. Debug overlays: accepted and ignored */
+        /* {FED2B808-...} IDCompositionDesktopDevicePartner4: XAML's UpdateDebugSettings calls the debug on/off pairs
+           22/23 and 24/25, and a failure propagates out of the frame: accepted and ignored */
         {
             static const GUID iid_fed2 = {0xFED2B808, 0x5EB4, 0x43A0, {0xAE, 0xA3, 0x35, 0xF6, 0x52, 0x80, 0xF9, 0x1B}};
             if (IsEqualGUID(r, &iid_fed2)) {
@@ -1503,8 +1508,8 @@ HRESULT dc_visual_qi_extra(CObj *o, REFIID r, void **p)
                 return pt_new(o, &iid_fed2, g_noop_vt, p);
             }
         }
-        /* {BBED8DA5-...}: CPopup::ApplyHostBackdropTreatment (hamburger pane, flyouts) sets the host-backdrop brush through slot 6 and uses the
-           QI result unchecked. */
+        /* {BBED8DA5-...}: CPopup::ApplyHostBackdropTreatment (hamburger pane, flyouts) sets the host-backdrop brush
+           through slot 6 and uses the QI result unchecked. */
         {
             static const GUID iid_bbed = {0xBBED8DA5, 0x977F, 0x42CB, {0x9B, 0x28, 0xF0, 0xCE, 0xEB, 0xCE, 0xD3, 0xA7}};
             if (IsEqualGUID(r, &iid_bbed)) {
@@ -1542,7 +1547,8 @@ HRESULT dc_visual_qi_extra(CObj *o, REFIID r, void **p)
            title bar's input sink) and {92179CC0-...} a visual partner interface (slot 10 also gets the sink). Logging probe for the partner. */
         static const GUID iid_2c4e = {0x2C4EEF28, 0x1BC0, 0x4736, {0xB7, 0xDD, 0xB6, 0x26, 0x92, 0xF9, 0xBD, 0x67}};
         static const GUID iid_9217 = {0x92179CC0, 0xAE1F, 0x48BC, {0xA3, 0x54, 0x8F, 0x7A, 0x88, 0x00, 0xF2, 0xFB}};
-        /* {3B3E3DCF-...}: VisualContentRenderer::EnsureSpriteVisual uses it as the interop visual (slot 11, bitmap interpolation); wine-uwp maps it the same way */
+        /* {3B3E3DCF-...}: VisualContentRenderer::EnsureSpriteVisual uses it as the interop visual (slot 11, bitmap
+           interpolation); wine-uwp maps it the same way */
         static const GUID iid_3b3e = {0x3B3E3DCF, 0xF20F, 0x4A83, {0x9B, 0xF2, 0x76, 0x84, 0xCD, 0xE0, 0x78, 0x61}};
         if (IsEqualGUID(r, &iid_2c4e) || IsEqualGUID(r, &iid_3b3e)) {
             v->dcv.vt = DCVT_Vis;
@@ -1561,8 +1567,9 @@ HRESULT dc_visual_qi_extra(CObj *o, REFIID r, void **p)
     }
     return E_NOINTERFACE;
 }
-/* {DDAABD43-226D-40DC-AA1B-E754922C37D4} on key-frame animations: XAML's DCompAnimationConversionContextWUC::SetRepeat calls slot 5 (float repeat
-   count) and fail-fasts on E_NOINTERFACE. Logging probe answering S_OK (repeat counts are not applied yet). */
+/* {DDAABD43-226D-40DC-AA1B-E754922C37D4} on key-frame animations: XAML's
+   DCompAnimationConversionContextWUC::SetRepeat calls slot 5 (float repeat count) and fail-fasts on E_NOINTERFACE.
+   Logging probe answering S_OK (repeat counts are not applied yet). */
 HRESULT dc_kfanim_qi_extra(CObj *o, REFIID r, void **p)
 {
     static const GUID iid_ddaa = {0xDDAABD43, 0x226D, 0x40DC, {0xAA, 0x1B, 0xE7, 0x54, 0x92, 0x2C, 0x37, 0xD4}};
@@ -1603,9 +1610,9 @@ static HRESULT give(Compositor *c, int slot, const void *vt, CObj *o, void **p)
     *p = &c->dcview[slot];
     return S_OK;
 }
-/* ICompositorRestricted {36AF3EB2-...} (private, IUnknown-based): XAML's PointerSourceWrapper::Initialize (Reveal lights, Programmer mode)
-   calls slot 3 (visual, out object) to get the visual's pointer source and QIs the result for ICompositionObject. Pointer-driven
-   composition input is not available here: an empty CompositionPropertySet stands in (expressions reading it fail quietly, no glow). */
+/* ICompositorRestricted {36AF3EB2-...}: XAML's PointerSourceWrapper (Reveal lights) calls slot 3 (visual, out
+   object) for the visual's pointer source. No pointer-driven composition input here: an empty CompositionPropertySet
+   stands in (no glow). */
 static HRESULT STDMETHODCALLTYPE cr_pointer_source(PartnerT *t, void *visual, void **out)
 {
     CObj *ps;
@@ -1661,9 +1668,9 @@ HRESULT dc_compositor_qi_extra(CObj *o, REFIID r, void **p)
     if (IsEqualGUID(r, &DCIID_InteropDev)) {
         return give(c, 4, DCVT_Interop, o, p);
     }
-    /* {e7894c70} is not a second interop device but InteropCompositor's own part (dcomp.pdb Api@InteropCompositor: 3 MarkDirty,
-       4 ClearCallback, 5 CreateManipulationTransform, 6 RealClose). With the device table, XAML's CreateManipulationTransform for a
-       DirectManipulation shared transform landed on GetFrameStatistics and overwrote the transform (wine-uwp found the same). */
+    /* {e7894c70} is InteropCompositor's own part, not a second interop device (3 MarkDirty, 4 ClearCallback, 5
+       CreateManipulationTransform, 6 RealClose); with the device table, XAML's CreateManipulationTransform landed on
+       GetFrameStatistics. */
     if (IsEqualGUID(r, &DCIID_InteropDev2)) {
         return give(c, 5, DCVT_Partner, o, p);
     }
@@ -1704,15 +1711,17 @@ HRESULT dc_compositor_qi_extra(CObj *o, REFIID r, void **p)
     if (IsEqualGUID(r, &DCIID_Priv6)) {
         return give(c, 15, DCVT_Priv, o, p);
     }
-    { /* {6083F66A-...}: Windows.UI.Xaml 19041 EnsureDCompDevice QIs it (fail-fast if refused); IUnknown-based, slot 3 = CreateAnimationInstance-like
-           (DCompAnimationConversionContextDC). Not in wine's 26100 list. Probe vtable until a run needs the methods. */
+    /* {6083F66A-...}: XAML 19041's EnsureDCompDevice QIs it (fail-fast if refused); IUnknown-based, slot 3 looks
+       like CreateAnimationInstance. Probe vtable until a run needs the methods. */
+    {
         static const GUID iid_6083 = {0x6083F66A, 0x8533, 0x4F7E, {0xA3, 0x7E, 0x6C, 0x22, 0x21, 0x34, 0x28, 0x0B}};
         if (IsEqualGUID(r, &iid_6083)) {
             return give(c, 16, DCVT_Priv, o, p);
         }
     }
-    { /* {D57563C7-...}: HWCompTreeNodeWinRT::UpdateRoundedCornerClipVisual calls slot 11 (one out param) and uses the result as IInsetClip ->
-           ICompositionClip (fail-fast on failure, NULL use on S_OK + NULL). Slot 11 makes an InsetClip; the other slots stay probe Q2 */
+    /* {D57563C7-...}: XAML's UpdateRoundedCornerClipVisual calls slot 11 (one out param) and uses the result as
+       IInsetClip; slot 11 makes an InsetClip, the other slots stay probe Q2 */
+    {
         static const GUID iid_d575 = {0xd57563c7, 0x32c5, 0x428a, {0x8e, 0xd9, 0xf4, 0xf9, 0x72, 0x26, 0xe4, 0x0d}};
         if (IsEqualGUID(r, &iid_d575)) {
             static const void *vt[40];
@@ -1727,7 +1736,8 @@ HRESULT dc_compositor_qi_extra(CObj *o, REFIID r, void **p)
             return give(c, 22, vt, o, p);
         }
     }
-    /* ICompositorPartner {4BA72EC1-...} (probe Q1): slot 8 OpenSharedTargetFromHandle (WinUI 3 system backdrop, dcomp_manip.c) */
+    /* ICompositorPartner {4BA72EC1-...} (probe Q1): slot 8 OpenSharedTargetFromHandle (WinUI 3 system backdrop,
+       dcomp_manip.c) */
     {
         static const GUID iid_cp = {0x4ba72ec1, 0x8968, 0x4103, {0x91, 0x11, 0x0d, 0x70, 0x57, 0x5a, 0xdd, 0x0f}};
         extern HRESULT STDMETHODCALLTYPE dcQ1_open_shared_target(void *This, HANDLE h, void **out);
@@ -1744,7 +1754,8 @@ HRESULT dc_compositor_qi_extra(CObj *o, REFIID r, void **p)
             return give(c, 21, vt, o, p);
         }
     }
-    /* the rest of Win10 19045's Compositor::s_InterfaceParts that the engine does not answer: named probe tables Q0..Q19 (log shows which slot XAML calls) */
+    /* the rest of Win10 19045's Compositor::s_InterfaceParts that the engine does not answer: named probe tables
+       Q0..Q19 (log shows which slot XAML calls) */
     {
         static const GUID probe[DC_NPROBE] = {
                 {0xc9dd8ef0, 0x6eb1, 0x4e3c, {0xa6, 0x58, 0x67, 0x5d, 0x9c, 0x64, 0xd4, 0xab}},

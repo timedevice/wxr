@@ -1,9 +1,7 @@
-/* wxrdx.inc - D3D 11.2/11.3 and DXGI 1.3 on Win7 (D3D 11.1 + platform update), included by wxrsys.c.
-   Win10 d2d1 (XAML's text and brush rendering) QIs the device for ID3D11Device3 and calls GetImmediateContext3 (it fails CreateDevice
-   with E_NOINTERFACE otherwise). Tear-offs: every slot Win7 already has jumps straight into the real 11.1 object (asm thunks swap
-   `this` and leave every other argument - float and stack ones included - untouched); only the 11.2/11.3 additions are emulated.
-   The QueryInterface of the real DXGI device, D3D11 device and immediate context (vtables shared by all instances) is hooked once,
-   so asking any of them for a newer interface hands out a tear-off. Slot numbers from mingw's d3d11_3.h. */
+/* wxrdx.inc - D3D 11.2/11.3 and DXGI 1.3 on Win7 (D3D 11.1 + Platform Update). Win10 d2d1 needs ID3D11Device3 and
+   GetImmediateContext3. Tear-offs forward every slot Win7 has to the real object through asm thunks and emulate only
+   the newer slots. The QueryInterface of the real DXGI device, D3D11 device and context is hooked, so asking any of
+   them for a newer interface returns a tear-off. Slot numbers from mingw's d3d11_3.h. */
 static const GUID IID_D3D11Device1_ = {0xa04bfb29, 0x08ef, 0x43d6, {0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86}};
 static const GUID IID_D3D11Device2_ = {0x9d06dffa, 0xd1e5, 0x4d07, {0x83, 0xa8, 0x1b, 0xb1, 0x23, 0xf2, 0xf8, 0x41}};
 static const GUID IID_D3D11Device3_ = {0xa05c8c37, 0xd2c6, 0x4732, {0xb3, 0xa0, 0x9c, 0xe0, 0xb0, 0xdc, 0x9a, 0xe6}};
@@ -38,8 +36,8 @@ typedef HRESULT(WINAPI *PQI_)(void *, REFIID, void **);
 static PQI_ g_qi_dxgi, g_qi_dev, g_qi_ctx; /* the original QueryInterface of each shared vtable */
 static const void *g_devt_vt[69], *g_ctxt_vt[149], *g_dxgt_vt[18];
 
-/* The D3D11 / DXGI / DWrite methods this file calls, by slot (wxr_com.h). The layer cannot include d3d11.h: it exports
-   D3D11CreateDevice and CreateDXGIFactory1/2 with its own prototypes. Slots and names from mingw's headers. */
+/* D3D11 / DXGI / DWrite methods called by slot (see wxr_com.h). The layer cannot include d3d11.h: it exports
+   D3D11CreateDevice and CreateDXGIFactory1/2 with its own prototypes. */
 
 /* ID3D11Device (d3d11.h), ID3D11Device1 (d3d11_1.h) */
 WXR_INLINE HRESULT d3d_dev_CreateBuffer(void *dev, const void *desc, const void *init, void **buf)
@@ -237,8 +235,8 @@ static void dx_log(const char *what)
         slog("[dx] %s", what);
     }
 }
-/* one tear-off per real object: d2d1 compares device pointers (CreateBitmapFromDxgiSurface asks the surface for its ID3D11Device1 and
-   expects the device it was created with), so every upgrade of the same object must hand out the same pointer */
+/* One tear-off per real object: d2d1 compares device pointers, so every upgrade of the same object must return the
+   same pointer. */
 static struct {
     void *real;
     DxT *t;
@@ -335,7 +333,7 @@ static ULONG WINAPI dxt_rl(DxT *t)
 static const GUID IID_D3D11Device4_ = {0x8992ab71, 0x02e6, 0x4b8d, {0xba, 0x48, 0xb0, 0x56, 0xdc, 0xda, 0x42, 0xc4}};
 static const GUID IID_D3D11Device5_ = {0x8ffde202, 0xa0e7, 0x45df, {0x9e, 0x01, 0xe8, 0x37, 0x80, 0x1b, 0x5e, 0xa0}};
 static const GUID IID_D3D11Ctx4_ = {0x917600da, 0xf58c, 0x4c33, {0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24}};
-/* Device5 / Context4 (fences, slots 67/68 and 147/148): WinUI 3's dwmcorei CD3DDevice::Init requires both interfaces */
+/* Device5 / Context4 (fences): WinUI 3's dwmcorei requires both */
 static int dx_is_dev123(REFIID r)
 {
     return IsEqualGUID(r, &IID_D3D11Device1_) || IsEqualGUID(r, &IID_D3D11Device2_) ||
@@ -347,7 +345,7 @@ static int dx_is_ctx123(REFIID r)
     return IsEqualGUID(r, &IID_D3D11Ctx1_) || IsEqualGUID(r, &IID_D3D11Ctx2_) || IsEqualGUID(r, &IID_D3D11Ctx3_) ||
            IsEqualGUID(r, &IID_D3D11Ctx4_);
 }
-/* failed QIs on the D3D/DXGI objects, with the caller (who is missing what) - first 40 */
+/* logs failed QIs with their caller (first 40) */
 static void dx_qimiss(const char *what, REFIID r, HRESULT hr, void *caller)
 {
     static volatile LONG n;
@@ -468,7 +466,7 @@ static HRESULT WINAPI devt_msaa1(DxT *t, UINT fmt, UINT count, UINT flags, UINT 
     (void)flags;
     return d3d_dev_CheckMultisampleQualityLevels(t->real, fmt, count, levels);
 }
-/* the *1 descriptions extend the 11.0 ones at the end (TextureLayout, ConservativeRaster, PlaneSlice, ContextType): the prefix is the old description */
+/* The *1 descriptions extend the 11.0 ones at the end, so their prefix is the old description */
 static HRESULT WINAPI devt_tex2d1(DxT *t, const void *d, const void *init, void **o)
 {
     dx_log("CreateTexture2D1 -> CreateTexture2D");
@@ -501,15 +499,14 @@ static HRESULT WINAPI devt_query1(DxT *t, const void *d, void **o)
 }
 static void dx_hook_clearview_state(void *dev, void *state);
 static void dx_hook_clearview_ctx(void *ctx);
-/* slot 47 CreateDeviceContextState(flags, levels, n, sdk, REFIID emulated, *chosen, **state): d2d1 asks to emulate ID3D11Device3, Win7 knows up to Device1 */
+/* slot 47 CreateDeviceContextState: d2d1 asks to emulate ID3D11Device3; Win7 knows up to Device1 */
 static HRESULT WINAPI devt_ctxstate(DxT *t, UINT flags, const void *levels, UINT n, UINT sdk, REFIID iid, void *chosen,
                                     void **state)
 {
     const GUID *use =
             (IsEqualGUID(iid, &IID_D3D11Device2_) || IsEqualGUID(iid, &IID_D3D11Device3_)) ? &IID_D3D11Device1_ : iid;
-    /* flag 1 (SINGLETHREADED) is only valid on a single-threaded device: WinUI 3's dwmcorei (CSurfaceShaderComposer::Create) asks for it, and
-     on XAML's device - which it shares (see D3D11CreateDevice) - D3D returned E_INVALIDARG */
-    /* ID3D11Device::GetCreationFlags */
+    /* SINGLETHREADED (1) is only valid on a single-threaded device; WinUI 3's dwmcorei asks for it on XAML's shared
+       device */
     if ((flags & 1) && !(d3d_dev_GetCreationFlags(t->real) & 1)) {
         flags &= ~1u;
     }
@@ -521,12 +518,11 @@ static HRESULT WINAPI devt_ctxstate(DxT *t, UINT flags, const void *levels, UINT
         return hr;
     }
 }
-/* slot 33 CheckFeatureSupport: Win7's runtime rejects the newer D3D11_FEATURE values (d2d1 asks 14 = D3D11_OPTIONS2): answer "nothing optional" */
 static HRESULT WINAPI devt_feature(DxT *t, UINT feat, void *data, UINT size)
 {
     HRESULT hr;
-    /* features 10+ (D3D11_OPTIONS1 and later) are Windows 8+: answered "nothing supported" without asking Win7, whose d3d11 called through a
-     bad driver pointer for them on D2D's own (single-threaded) device instead of failing */
+    /* Features 10+ (Win8+) are answered "nothing supported": Win7's d3d11 crashed in the driver on them instead of
+       failing */
     if (feat >= 10 && data && size <= 256) {
         static LONG n;
         memset(data, 0, size);
@@ -538,9 +534,8 @@ static HRESULT WINAPI devt_feature(DxT *t, UINT feat, void *data, UINT size)
         return S_OK;
     }
     hr = d3d_dev_CheckFeatureSupport(t->real, feat, data, size);
-    /* feature 5 = D3D11_OPTIONS (14 BOOLs, Win8 additions): Win7's runtime answers for a WDDM 1.1 driver. The constant-buffer and
-     no-overwrite items are cleared: Win10 D2D chose its effect constant path from them and its effects (flood, alpha mask - WinUI 3's
-     rounded fills, nine-grids, acrylic) rendered transparent */
+    /* D3D11_OPTIONS: clear the constant-buffer and no-overwrite items Win7 reports for WDDM 1.1; with them set,
+       Win10 D2D's effects rendered transparent */
     if (feat == 5 && SUCCEEDED(hr) && data && size >= 14 * 4) {
         BOOL *o = (BOOL *)data;
         static LONG nl;
@@ -571,7 +566,7 @@ static void WINAPI devt_rsub(DxT *t)
     (void)t;
     dx_log("ReadFromSubresource ignored");
 }
-/* failure logging on the hot creation / map paths (d2d1 text renders nothing: find the D3D call it gives up on) */
+/* log failures on the creation and map paths */
 static volatile LONG g_dxfail;
 #define DXFAIL(fmt, ...)                           \
     do {                                           \
@@ -593,8 +588,8 @@ static HRESULT WINAPI devt_buffer(DxT *t, const BufDesc_ *d, const void *init, v
     }
     return hr;
 }
-/* D3D11_RESOURCE_MISC_SHARED_NTHANDLE (0x800) is Win8+: Win7 fails the whole texture. WinUI 3's lifted compositor (marshal.dll
-   CSurfaceManager::CreateCompositionBuffer, misc 0x802) shares its buffers inside this process only: legacy sharing (SHARED) is kept. */
+/* SHARED_NTHANDLE (0x800) is Win8+ and fails the whole texture on Win7. WinUI 3 shares these buffers only inside the
+   process, so legacy SHARED is used instead. */
 static const TexDesc_ *dx_tex_fix(const TexDesc_ *d, TexDesc_ *tmp)
 {
     if (!d || !(d->misc & 0x800)) {
@@ -658,13 +653,11 @@ static HRESULT WINAPI ctxt_map(DxT *t, void *res, UINT sub, UINT type, UINT flag
     }
     return hr;
 }
-/* ID3D11Device4 (slots 65/66): XAML's CD3D11Device::RegisterDeviceRemovedEvent - how XAML learns of a device loss and rebuilds its devices
-   (an idle app draws nothing, so no failing call tells it). Win7 has no removal notification: a timer asks each registered device
-   GetDeviceRemovedReason (slot 39, free-threaded) twice a second and signals its event once - but only when a hardware device can be made
-   again. While the adapter is disabled Win7's DXGI lists no adapter at all (Win10 still has its Basic Render Driver): XAML's recovery then
-   failed in EnsureDXGIAdapters (DXGI_ERROR_NOT_FOUND) and it never rendered again. dcomp waits the same way (WxrDx_GpuReady). */
+/* ID3D11Device4 RegisterDeviceRemovedEvent is how XAML learns of a device loss. Win7 has no such notification: a
+   timer polls GetDeviceRemovedReason twice a second and signals the event once a hardware device can be made again
+   (while the adapter is disabled Win7 lists none and XAML's recovery would fail). */
 static BOOL dx_gpu_ready(void)
-{ /* the real d3d11 (no hook, no record); re-checked at most every 500 ms */
+{ /* real d3d11, re-checked at most every 500 ms */
     typedef HRESULT(WINAPI * F)(void *, int, HMODULE, UINT, const void *, UINT, UINT, void **, void *, void **);
     static F f;
     static volatile LONG ready, at;
@@ -787,7 +780,7 @@ static void WINAPI devt_unreg_removed(DxT *t, DWORD cookie)
     }
     ReleaseSRWLockExclusive(&g_rmw_lock);
 }
-/* ID3D11Device5 (67 OpenSharedFence, 68 CreateFence) and ID3D11DeviceContext4 (147 Signal, 148 Wait): Win7 has no fences */
+/* ID3D11Device5 / ID3D11DeviceContext4 fences: Win7 has none */
 static HRESULT WINAPI devt_open_fence(DxT *t, HANDLE h, REFIID r, void **o)
 {
     (void)t;
@@ -854,10 +847,8 @@ static void WINAPI ctxt_set_hwprot(DxT *t, BOOL on)
     (void)t;
     (void)on;
 }
-/* ID3D11DeviceContext1::ClearView (slot 132) with rectangles: on Win7 (WDDM 1.1) the rectangles are not honoured and the whole view is
-   cleared. WinUI 3's XAML clears one atlas slot before drawing each rounded-corner mask (meshes into A8 atlases): every mask but the last
-   was wiped - cards, panels and other rounded fills never showed. Emulated for render target views: a scratch texture of the view's format
-   is cleared to the colour and copied into each rectangle. */
+/* ClearView (slot 132) with rectangles: Win7 clears the whole view, which wiped WinUI 3's atlas masks. Emulated for
+   render target views: a scratch texture cleared to the colour is copied into each rectangle. */
 static const GUID IID_D3D11RTV_ = {0xdfdba067, 0x0b8d, 0x4865, {0x87, 0x5b, 0xd7, 0xb4, 0x51, 0x6c, 0xc1, 0x64}};
 static const GUID IID_D3D11Tex2D_ = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}};
 static void WINAPI ctxt_clearview(DxT *t, void *view, const float *col, const RECT *rc, UINT n)
@@ -872,7 +863,6 @@ static void WINAPI ctxt_clearview(DxT *t, void *view, const float *col, const RE
         return;
     }
     d3d_view_GetResource(rtv, &res);
-    /* ID3D11RenderTargetView::GetDesc: Format, ViewDimension, MipSlice */
     d3d_rtv_GetDesc(rtv, rd);
     if (res && SUCCEEDED(wxr_QueryInterface(res, &IID_D3D11Tex2D_, &tex)) && tex && rd[1] == 4 /* TEXTURE2D */) {
         d3d_tex2d_GetDesc(tex, &td);
@@ -894,9 +884,7 @@ static void WINAPI ctxt_clearview(DxT *t, void *view, const float *col, const RE
             sd.bind = 0x20 /* RENDER_TARGET */;
             if (SUCCEEDED(d3d_dev_CreateTexture2D(dev, &sd, NULL, &scr)) && scr) {
                 if (SUCCEEDED(d3d_dev_CreateRenderTargetView(dev, scr, NULL, &srtv)) && srtv) {
-                    /* ClearRenderTargetView */
                     d3d_ctx_ClearRenderTargetView(t->real, srtv, col);
-                    /* CopySubresourceRegion */
                     d3d_ctx_CopySubresourceRegion(t->real, tex, rd[2], (UINT)rc[i].left, (UINT)rc[i].top, 0, scr, 0,
                                                   NULL);
                     dx_release_real(srtv);
@@ -920,11 +908,9 @@ static void WINAPI ctxt_clearview(DxT *t, void *view, const float *col, const RE
     }
     dx_release_real(rtv);
 }
-/* The same ClearView emulation for callers on the REAL context: d2d1 and dwmcorei swap in their own ID3DDeviceContextState, after which the
-   (per-object) vtable no longer reaches our tear-off. XAML's/dcompi's atlases (glyph runs, corner masks) are cleared slot by slot with
-   rectangles; Win7 cleared the whole atlas each time, so only the most recently rendered text/mask survived (resizing re-rendered a different
-   set: the hero title appeared, the cards' text vanished). d3d11's implementation function is patched (jmp to cv_hook) - every per-object
-   vtable points at it. Whole-view clears: RTV -> ClearRenderTargetView, UAV -> ClearUnorderedAccessViewFloat. */
+/* The same ClearView emulation for callers on the real context: once d2d1 or dwmcorei swap in their own context
+   state, the vtable no longer reaches the tear-off. d3d11's implementation function is patched to jump to cv_hook.
+   Whole-view clears go to ClearRenderTargetView / ClearUnorderedAccessViewFloat. */
 static int dx_guard_of_view(void *view, RECT *r);
 static const GUID IID_D3D11UAV_ = {0x28acf509, 0x7f5c, 0x48f6, {0x86, 0x11, 0xf3, 0x16, 0x01, 0x0a, 0x63, 0x80}};
 static void WINAPI cv_hook(void *ctx, void *view, const float *col, const RECT *rc, UINT n)
@@ -1021,19 +1007,17 @@ static void WINAPI cv_hook(void *ctx, void *view, const float *col, const RECT *
     }
     dx_release_real(rtv);
 }
-/* ID3D11DeviceContext1::UpdateSubresource1 (slot 116) with CopyFlags (D3D11_COPY_NO_OVERWRITE / DISCARD) is Win8+ driver work: Win7's
-   runtime passes them to a WDDM 1.1 driver, and the NVIDIA driver wrote through a null pointer (Notepad 11: WinUI 3's lifted compositor,
-   dwmcorei, uploads texture rows with NO_OVERWRITE). The flags are hints: dropped, and the update goes through the D3D 11.0 call (slot 48). */
+/* UpdateSubresource1 (slot 116) copy flags are Win8+ driver work, and NVIDIA's WDDM 1.1 driver crashed on them. They
+   are hints: dropped, and the update goes through UpdateSubresource (slot 48). */
 static void WINAPI upd1_hook(void *ctx, void *dst, UINT sub, const void *box, const void *src, UINT rp, UINT dp,
                              UINT flags)
 {
     (void)flags;
     d3d_ctx_UpdateSubresource(ctx, dst, sub, box, src, rp, dp);
 }
-/* A8 masks with a BGRA twin (dcomp: XAML writes its rounded-corner masks into an A8 texture, dcomp composes the BGRA one). dcomp converts
-   them with Direct2D; where Direct2D refuses A8 bitmaps (VirtualBox's VBoxSVGA, feature level 9) it pairs the two here and each upload
-   into the A8 texture is written to the twin as premultiplied white, from the uploaded bytes. Reading the A8 texture back instead crashed
-   VBoxSVGA and hung NVIDIA's driver. No references are held: dcomp unpairs before it releases either texture. */
+/* A8 masks with a BGRA twin: where Direct2D refuses A8 bitmaps (VBoxSVGA, feature level 9), each upload into the A8
+   texture is also written to the twin as premultiplied white. No references are held: dcomp unpairs before releasing
+   either texture. */
 static struct {
     void *a8, *bgra;
 } g_a8p[512];
@@ -1158,7 +1142,8 @@ static void dx_hook_vt_slot(void **vt, int k, void *hook, void **real)
         VirtualProtect(&vt[k], sizeof(void *), old, &old);
     }
 }
-/* replaces a d3d11 implementation function with a jump to hook (every per-object vtable variant points at the same function) */
+/* replaces a d3d11 implementation function with a jump to hook (every per-object vtable variant points at the same
+   function) */
 static void dx_patch_impl(BYTE *fn, void *hook, const char *what)
 {
     static void *done[16];
@@ -1233,7 +1218,6 @@ static void dx_hook_clearview_state(void *dev, void *state)
         return;
     }
     dx_hook_clearview_ctx(ctx);
-    /* ID3D11DeviceContext1::SwapDeviceContextState */
     d3d_ctx1_SwapDeviceContextState(ctx, state, &prev);
     dx_hook_clearview_ctx(ctx);
     d3d_ctx1_SwapDeviceContextState(ctx, prev, NULL);
@@ -1242,8 +1226,7 @@ static void dx_hook_clearview_state(void *dev, void *state)
     }
     dx_release_real(ctx);
 }
-/* CopySubresourceRegion1 (slot 115): flag bits above NO_OVERWRITE | DISCARD are Win8+ (dwmcorei passes 4); Win7's D3D 11.1 dropped the
-   whole copy. Stripped. */
+/* CopySubresourceRegion1: flag bits above NO_OVERWRITE | DISCARD are Win8+ and made Win7 drop the copy; stripped. */
 static void WINAPI ctxt_copyreg1(DxT *t, void *dst, UINT ds, UINT x, UINT y, UINT z, void *src, UINT ss,
                                  const UINT *box, UINT fl)
 {
@@ -1258,8 +1241,8 @@ static void WINAPI ctxt_copyreg1(DxT *t, void *dst, UINT ds, UINT x, UINT y, UIN
     }
     d3d_ctx1_CopySubresourceRegion1(t->real, dst, ds, x, y, z, src, ss, box, fl);
 }
-/* DiscardResource / DiscardView / DiscardView1 (slots 117, 118, 133) are hints and are not passed on: Win7 discarded whole shared atlases
-   (XAML's glyph runs and corner masks) that were still being sampled. */
+/* DiscardResource / DiscardView / DiscardView1 are hints and are not passed on: Win7 discarded shared atlases that
+   were still in use. */
 static void WINAPI ctxt_discres(DxT *t, void *r)
 {
     (void)t;
@@ -1286,8 +1269,8 @@ static void WINAPI ctxt_get_hwprot(DxT *t, BOOL *on)
     }
 }
 
-/* ---- {26C5DC23-E49C-4B0A-8F79-E7B1AC804D32}: private Win10 D3D device interface d2d1's CD3DDeviceCommon::Initialize requires (no public
-   name). Slots 6..8 are guard rects (below); every other slot logs its number once and returns S_OK. ---- */
+/* {26C5DC23}: a private Win10 D3D device interface that d2d1 requires. Slots 6..8 are guard rects (below); the
+   others log once and return S_OK. */
 static const GUID IID_DXGIPriv26_ = {0x26c5dc23, 0xe49c, 0x4b0a, {0x8f, 0x79, 0xe7, 0xb1, 0xac, 0x80, 0x4d, 0x32}};
 #define DXPROBE(k)                                                           \
     static HRESULT WINAPI dxp_##k(DxT *t)                                    \
@@ -1312,11 +1295,9 @@ DXPROBE(13)
 DXPROBE(14)
 DXPROBE(15)
 DXPROBE(16)
-/* slots 6/7/8 are ID3D11PartnerDevice guard rects: SetGuardRect(texture, const RECT *), SetEmptyGuardRect(texture), RemoveGuardRect(texture).
-   WinUI 3's dcompi brackets each atlas-slot draw with one; Win10's runtime confines even a full ClearRenderTargetView to it. d2d1 clears the
-   whole target (deferred ClearRenderTargetView) for XAML's Clear(transparent) - on Win7 that wiped every glyph run and corner mask in the
-   shared atlas except the newest (cards' text vanished as the title appeared on resize; card fills, header tiles never stayed). Enforced on
-   clears: ctxt_clearrtv_guard / cv_hook. */
+/* Slots 6/7/8 are ID3D11PartnerDevice guard rects (Set, SetEmpty, Remove). WinUI 3's dcompi brackets each atlas-slot
+   draw with one, and Win10 confines clears to it; without that a full clear wiped every other glyph run and mask in
+   the atlas. Enforced in ctxt_clearrtv_guard and cv_hook. */
 typedef struct {
     void *res;
     RECT r;
@@ -1454,9 +1435,8 @@ static void WINAPI dxgt_trim(DxT *t)
 {
     (void)t;
 }
-/* IDXGIDevice2::EnqueueSetEvent (slot 16): Win7's DXGI 1.2 has the slot but returns DXGI_ERROR_UNSUPPORTED. WinUI 3's lifted compositor
-   (marshal.dll CTokenManager::ScheduleUpdate <- LM_PresentCompositionBuffers) needs it for every composition-buffer present; the failure
-   reached XAML's first frame as 0x887A0004 and the Gallery window was never shown. Emulated: event query, Flush, wait for the GPU, SetEvent. */
+/* IDXGIDevice2::EnqueueSetEvent (slot 16) is unsupported on Win7, and WinUI 3 needs it for every composition-buffer
+   present. Emulated: event query, Flush, wait, SetEvent. */
 static HRESULT WINAPI dxgt_enqueue_set_event(DxT *t, HANDLE ev)
 {
     void *dev = NULL, *ctx = NULL, *q = NULL;
@@ -1606,8 +1586,8 @@ static HRESULT dx_upgrade_dxgi(void *dxgi, void **o)
     return dx_new(g_dxgt_vt, r, o, "IDXGIDevice3 tear-off");
 }
 
-/* ---- hooked QueryInterface of the real objects ---- */
-/* the caller is a module from the system directory (Win7's own dxgi/d3d11/d2d1...): those keep Win7's objects for interfaces Win7 has */
+/* Hooked QueryInterface of the real objects. Callers from the system directory (Win7's own dxgi/d3d11/d2d1) keep
+   Win7's objects for interfaces Win7 has. */
 static int dx_caller_is_system(void *ra)
 {
     HMODULE m = NULL;
@@ -1647,8 +1627,8 @@ static HRESULT WINAPI dxgi_qi_hook(void *self, REFIID r, void **o)
     dx_qimiss("DXGI device", r, hr, __builtin_return_address(0));
     return hr;
 }
-/* the real device/context answer Device1/Context1 themselves, but must give out the tear-off so pointers compare equal */
-/* devices created as WARP (D3D_DRIVER_TYPE_WARP): only there does Win10 D2D's WARP escape reach Win7's WARP */
+/* the real device/context answer Device1/Context1 themselves, but must give out the tear-off so pointers compare
+   equal devices created as WARP (D3D_DRIVER_TYPE_WARP): only there does Win10 D2D's WARP escape reach Win7's WARP */
 static void *volatile g_warp_dev[8];
 static void dx_note_warp(void *dev)
 {
@@ -1688,10 +1668,9 @@ static int dx_caller_is_w10_d2d(void *ra)
     n = GetSystemDirectoryW(s, MAX_PATH);
     return !(n && (UINT)(b - p) == n && !_wcsnicmp(p, s, n));
 }
-/* Win7 d3d11 (6.2.9200) CDevice::WarpEscape(void *) is slot 3 of one of its private device interfaces. Win10's D2D, on a WARP device (XAML
-   rasterises TextBlock alpha masks on one), sends escape 0x23, which Win7's WARP does not have: it called through its escape table out of
-   bounds. That slot is patched once it is seen: escape 0x23 is answered S_OK without doing anything, everything else goes to Win7. Identified by the
-   exact address (d3d11+0x6EE54, or +0x6F0D8 in another build of the same 6.2.9200 d3d11) and its prologue. */
+/* Win7 d3d11's CDevice::WarpEscape is slot 3 of a private device interface. Win10 D2D sends escape codes Win7's WARP
+   does not have, and Win7 indexed its escape table out of bounds. The slot is patched: those codes are answered
+   S_OK, the rest go to Win7. Found by exact address (d3d11+0x6EE54 or +0x6F0D8) and prologue. */
 typedef HRESULT(WINAPI *PWESC_)(void *, void *);
 static PWESC_ g_warp_esc_real;
 static HRESULT WINAPI warp_esc_hook(void *self, void *data)
@@ -1704,9 +1683,8 @@ static HRESULT WINAPI warp_esc_hook(void *self, void *data)
         }
         return S_OK;
     }
-    /* 0x1A and above: Win7's WARP (6.2.9200.22592) has no such escapes and jumps to a garbage address with them (rax = the code at the
-     fault). XAML decoding an SVG image through D2D sends 0x1A, then 0x1D (SvgImageDecoder::DecodeFrame, Clock). The bound is empirical:
-     6, 7 and 8 are served by Win7; nothing between 9 and 0x19 has been seen. Same answer as 0x23: S_OK, nothing done. */
+    /* 0x1A and above: Win7's WARP (6.2.9200.22592) jumps to garbage on them (XAML's SVG decoding sends 0x1A and
+       0x1D). 6-8 are Win7's; nothing between 9 and 0x19 has been seen. */
     if (data && *(const DWORD *)data >= 0x1A) {
         static volatile LONG seen2[16];
         static LONG n2;
@@ -1752,7 +1730,8 @@ static void dx_guard_warp_escape(void *obj)
     DWORD old;
     WCHAR p[MAX_PATH], s[MAX_PATH];
     UINT n;
-    /* the module is taken from the slot itself (inside the layer, GetModuleHandle names can resolve to an image copy) */
+    /* the module is taken from the slot itself (inside the layer, GetModuleHandle names can resolve to an image
+       copy) */
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             (LPCWSTR)vt[3], &m) ||
         !m || !GetModuleFileNameW(m, p, MAX_PATH) || !wcsrchr(p, L'\\') ||
@@ -1803,12 +1782,11 @@ static HRESULT WINAPI dev_qi_hook(void *self, REFIID r, void **o)
     if (dx_is_dev123(r)) {
         return dx_upgrade_dev(self, o);
     }
-    /* {26C5DC23} is Win10 d3d11's private interface for D2D; Win7's d3d11 answers that IID on a WARP device with an object of its own, and
-     D2D's call of its slot 3 then jumped to a garbage address (Store: TextBlock alpha masks). Never let Win7 answer it. */
+    /* Never let Win7 answer {26C5DC23}: on a WARP device D2D's call into its object jumped to garbage. */
     if (IsEqualGUID(r, &IID_DXGIPriv26_)) {
         return dx_probe26(self, o);
     }
-    /* IDXGIDevice2 asked of the D3D11 device (WinUI 3 marshal.dll CTokenManager::ScheduleUpdate -> EnqueueSetEvent): the DXGI tear-off */
+    /* IDXGIDevice2 asked of the D3D11 device (WinUI 3's EnqueueSetEvent): the DXGI tear-off */
     if (IsEqualGUID(r, &IID_DXGIDevice2_) && !dx_caller_is_system(__builtin_return_address(0))) {
         void *dx = NULL;
         if (SUCCEEDED(g_qi_dev(self, &IID_DXGIDevice_, &dx)) && dx) {
@@ -1846,9 +1824,8 @@ static int dx_patch(void *obj, PQI_ *orig, PQI_ hook)
 {
     void **vt = WXR_VTBL(obj);
     DWORD old;
-    /* one original per hook, but several vtables can share it: a single-threaded device (D2D makes its own with flag 0x1) has its own
-     context vtable. Patching only the first left D2D's context without ID3D11DeviceContext3 -> D2DERR_NO_HARDWARE_DEVICE, and XAML
-     fail-fast when the Store rasterised a TextBlock alpha mask. */
+    /* One original per hook, but several vtables can share it: D2D's single-threaded device has its own context
+       vtable, which needs ID3D11DeviceContext3 too. */
     if (vt[0] == (void *)hook) {
         return 1;
     }
@@ -1880,7 +1857,8 @@ static void dx_patch_slot(void *obj, int k, void **orig, void *hook)
         VirtualProtect(&vt[k], sizeof(void *), old, &old);
     }
 }
-/* Win7's d3d11 objects have per-object vtables (heap copies): patch this object's slot too when it still holds the same original */
+/* Win7's d3d11 objects have per-object vtables (heap copies): patch this object's slot too when it still holds the
+   same original */
 static void dx_patch_slot_each(void *obj, int k, void **orig, void *hook)
 {
     void **vt = WXR_VTBL(obj);
@@ -1899,10 +1877,9 @@ static void dx_patch_slot_each(void *obj, int k, void **orig, void *hook)
         VirtualProtect(&vt[k], sizeof(void *), old, &old);
     }
 }
-/* ---- NT-handle sharing (Win8+) over legacy shared handles, for sharing inside this process (WinUI 3 marshal.dll <-> dwmcorei) ----
-   IDXGIResource1::CreateSharedHandle returns a real kernel handle: a small page-file section holding a magic and the texture's legacy
-   shared handle (IDXGIResource::GetSharedHandle). Duplicates and CloseHandle work as with an NT handle; ID3D11Device1::
-   OpenSharedResource1 maps it and opens the legacy handle (OpenSharedResource). Not usable across processes (the legacy handle is). */
+/* NT-handle sharing (Win8+) over legacy shared handles, within this process only (WinUI 3 marshal.dll <-> dwmcorei).
+   CreateSharedHandle returns a small page-file section holding a magic and the legacy handle, so duplicates and
+   CloseHandle work; OpenSharedResource1 maps it and opens the legacy handle. */
 #define DX_NTSH_MAGIC 0x48535455u /* "UTSH" */
 typedef struct {
     UINT magic;
@@ -1923,8 +1900,7 @@ static HRESULT WINAPI dxrt_qi(DxT *t, REFIID r, void **o)
     }
     return wxr_QueryInterface(t->real, r, o);
 }
-/* CreateSubresourceSurface (Win8): subresource 0 is the texture's own surface. dwmcorei CD2DBitmap::EnsureBitmap needs it for every dcomp
-   surface it draws into; the E_NOTIMPL stub failed each frame's BeginFrame (localapprendertarget.cpp(190)) and the XAML content stayed black. */
+/* CreateSubresourceSurface (Win8): subresource 0 is the texture's own surface */
 static HRESULT WINAPI dxrt_subsurf(DxT *t, UINT i, void **o)
 {
     HRESULT hr;
@@ -1959,7 +1935,6 @@ static HRESULT WINAPI dxrt_create_shared(DxT *t, const SECURITY_ATTRIBUTES *sa, 
         return E_INVALIDARG;
     }
     *out = NULL;
-    /* IDXGIResource::GetSharedHandle */
     hr = dxgi_res_GetSharedHandle(t->real, &legacy);
     if (FAILED(hr) || !legacy) {
         slog("[dx] CreateSharedHandle: texture has no legacy shared handle (0x%08lX)", (unsigned long)hr);
@@ -2070,11 +2045,9 @@ static HRESULT WINAPI real_tex2d_hook(void *self, const TexDesc_ *d, const void 
     }
     return hr;
 }
-/* ---- IDXGIAdapter2/3/4 over Win7's IDXGIAdapter1 ----
-   WinUI 3's dwmcorei CD3DDevice::Init QIs its adapter for IDXGIAdapter4 and calls GetDesc3 (slot 18); Win7 (DXGI 1.2) answers at most
-   IDXGIAdapter2. Slots 3..10 = IDXGIObject/Adapter/Adapter1 of the real adapter; 11 GetDesc2, 18 GetDesc3 = DESC1 + two zero preemption
-   granularities (same layout up to Flags); 12/13 and 16/17 event registrations are inert; 14 QueryVideoMemoryInfo reports the adapter's
-   dedicated (local) or shared (non-local) memory as budget, nothing in use; 15 SetVideoMemoryReservation accepted. */
+/* IDXGIAdapter2/3/4 over Win7's IDXGIAdapter1 (WinUI 3's dwmcorei calls GetDesc3). Slots 3..10 go to the real
+   adapter; GetDesc2/3 = DESC1 plus zero preemption granularities; event registrations are inert;
+   QueryVideoMemoryInfo reports the adapter's memory as budget with nothing in use. */
 static const GUID IID_DXGIAdapter1_ = {0x29038f61, 0x3839, 0x4626, {0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05}};
 static const GUID IID_DXGIAdapter3_ = {0x645967a4, 0x1392, 0x4310, {0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd}};
 static const GUID IID_DXGIAdapter4_ = {0x3c8d99d1, 0x4fbf, 0x4181, {0xa8, 0x2c, 0xaf, 0x66, 0xbf, 0x7b, 0xd2, 0x4e}};
@@ -2185,17 +2158,16 @@ static HRESULT WINAPI adp_qi_hook(void *self, REFIID r, void **o)
     adpt_tables();
     return dx_new(g_adpt_vt, a1, o, "IDXGIAdapter4 tear-off over IDXGIAdapter1");
 }
-/* the QueryInterface of Win7's adapter vtable (shared by all adapters) is hooked the first time an adapter passes through the layer */
+/* the QueryInterface of Win7's adapter vtable (shared by all adapters) is hooked the first time an adapter passes
+   through the layer */
 static void dx_hook_adapter(void *a)
 {
     if (a) {
         dx_patch(a, &g_qi_adp, adp_qi_hook);
     }
 }
-/* IDXGIResource1::CreateSubresourceSurface (slot 12, Win8): Win7's DXGI 1.2 returns E_NOTIMPL. WinUI 3's dwmcorei CD2DBitmap::EnsureBitmap
-   gets the IDXGISurface of a dcomp surface's texture this way for D2D (CreateBitmapFromDxgiSurface); the failure made every frame's
-   BeginFrame fail (localapprendertarget.cpp(190)) and the XAML content stayed black. Subresource 0 of a texture is the texture's own surface:
-   answered with its IDXGISurface2 (or 1). Patched in Win7's resource vtable (shared by all textures), Win7 first. */
+/* IDXGIResource1::CreateSubresourceSurface (slot 12) is E_NOTIMPL on Win7, and dwmcorei needs it every frame.
+   Subresource 0 is answered with the texture's own IDXGISurface2 (or 1), patched in Win7's shared resource vtable. */
 typedef HRESULT(WINAPI *PSUBSURF_)(void *, UINT, void **);
 static PSUBSURF_ g_real_subsurf;
 static HRESULT WINAPI subsurf_hook(void *self, UINT index, void **out)
@@ -2238,11 +2210,9 @@ static void dx_hook_subsurf(void *dev)
     }
     dx_release_real(tex);
 }
-/* ID3D11Device::GetDeviceRemovedReason (slot 39): S_OK while the device is removed and no hardware device can be made yet (dx_gpu_ready).
-   XAML checks its device before each frame (CD3D11Device::TakeLockAndCheckDeviceLost); seeing the loss it drops its DXGI factory and
-   adapters and rebuilds them on its device thread - with the GPU disabled Win7 lists no adapter, and that thread fail-fasts
-   (DXGI_ERROR_NOT_FOUND). So the app keeps its last picture until the GPU is back, then sees the loss and rebuilds. The removal event
-   (rmw_tick) goes through this too, so it fires at that moment. dcomp reads the real reason (WxrDx_RealRemovedReason). */
+/* GetDeviceRemovedReason (slot 39): S_OK while the device is removed and no hardware device can be made yet. XAML
+   rebuilds its adapters when it sees the loss, which fails while Win7 lists none, so the app keeps its last picture
+   until the GPU is back. dcomp reads the real reason (WxrDx_RealRemovedReason). */
 typedef HRESULT(WINAPI *PGDRR_)(void *);
 static PGDRR_ g_real_gdrr;
 static HRESULT WINAPI gdrr_hook(void *dev)
@@ -2266,7 +2236,6 @@ static void dx_hook_device(void *dev)
     if (SUCCEEDED(qi(dev, &IID_DXGIDevice_, &dxgi)) && dxgi) {
         void *ad = NULL;
         dx_patch(dxgi, &g_qi_dxgi, dxgi_qi_hook);
-        /* IDXGIDevice::GetAdapter */
         if (SUCCEEDED(dxgi_dev_GetAdapter(dxgi, &ad)) && ad) {
             dx_hook_adapter(ad);
             dx_release_real(ad);
@@ -2291,10 +2260,9 @@ static void dx_hook_device(void *dev)
     }
 }
 
-/* ---- IDXGIFactory3..7 over Win7's IDXGIFactory2 (Platform Update = DXGI 1.2) ----
-   WinUI 3's lifted compositor (dwmcorei CDisplayManager::InternalUpdateDXGIFactory) asks CreateDXGIFactory1 for IDXGIFactory7.
-   Slots 3..24 = IDXGIObject/Factory/Factory1/Factory2 of the real factory; 25 GetCreationFlags, 26 EnumAdapterByLuid, 27 EnumWarpAdapter,
-   28 CheckFeatureSupport, 29 EnumAdapterByGpuPreference, 30/31 Register/UnregisterAdaptersChangedEvent. */
+/* IDXGIFactory3..7 over Win7's IDXGIFactory2 (DXGI 1.2): WinUI 3's dwmcorei asks for IDXGIFactory7. Slots 3..24 go
+   to the real factory; 25 GetCreationFlags, 26 EnumAdapterByLuid, 27 EnumWarpAdapter, 28 CheckFeatureSupport, 29
+   EnumAdapterByGpuPreference, 30/31 adapters-changed events. */
 static const GUID IID_DXGIFactory2_ = {0x50c83a1c, 0xe072, 0x4c48, {0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}};
 static const GUID g_dxf_iids[5] = {/* IDXGIFactory3 */
                                    {0x25483823, 0xcd46, 0x4c7d, {0x86, 0xca, 0x47, 0xaa, 0x95, 0xb8, 0x37, 0xbd}},
@@ -2361,7 +2329,7 @@ static HRESULT WINAPI dxft_by_luid(DxT *t, LUID luid, REFIID riid, void **o)
         if (FAILED(dxgi_fac1_EnumAdapters1(t->real, i, &a))) {
             break;
         }
-        /* IDXGIAdapter1::GetDesc1 (slot 10): DXGI_ADAPTER_DESC1, AdapterLuid at 296 */
+        /* DXGI_ADAPTER_DESC1: AdapterLuid at 296 */
         if (SUCCEEDED(dxgi_adapter1_GetDesc1(a, d)) && !memcmp(d + 296, &luid, sizeof luid)) {
             dx_release_real(a);
             return dxft_adapter(t, i, riid, o);
@@ -2478,11 +2446,10 @@ static void dxf_tables(void)
     g_dxft_vt[30] = (void *)dxft_reg_changed;
     g_dxft_vt[31] = (void *)dxft_unreg_changed;
 }
-/* Win7's own factory (handed out unwrapped for IDXGIFactory/IDXGIFactory1 requests): its swap-chain creators are patched in place
-   (vtable shared by every factory of the process). Win8/10 swap chains Win7's DXGI refuses are translated to the blt model:
-   FLIP_SEQUENTIAL(3) -> SEQUENTIAL(1), FLIP_DISCARD(4) -> DISCARD(0), scaling NONE/ASPECT -> STRETCH, flags ALLOW_TEARING (0x800) and
-   FRAME_LATENCY_WAITABLE_OBJECT (0x40) dropped. bgfx (Minecraft Bedrock) asks for FLIP_DISCARD and, refused, gives D3D11 up and falls
-   back to its OpenGL renderer. */
+/* Win7's own factory is handed out for IDXGIFactory/IDXGIFactory1, with its swap-chain creators patched in its
+   shared vtable. Flip-model swap chains Win7 refuses become blt model: FLIP_SEQUENTIAL -> SEQUENTIAL, FLIP_DISCARD
+   -> DISCARD, scaling NONE/ASPECT -> STRETCH, ALLOW_TEARING and FRAME_LATENCY_WAITABLE_OBJECT dropped (refused, bgfx
+   in Minecraft falls back to OpenGL). */
 typedef HRESULT(WINAPI *PSC0_)(void *, void *, UINT *, void **);
 typedef HRESULT(WINAPI *PSC1_)(void *, void *, HWND, const UINT *, const void *, void *, void **);
 static PSC0_ g_sc0_real;
@@ -2535,15 +2502,13 @@ static HRESULT WINAPI sc1_hook(void *f, void *dev, HWND h, const UINT *d, const 
          d ? d[11] : 0, in ? in[11] : 0, (unsigned long)hr);
     return hr;
 }
-/* CreateSwapChainForComposition (slot 24): Win7's IDXGIFactory2 has it but always answers DXGI_ERROR_UNSUPPORTED (no DirectComposition
-   swap chains). Paint 11's canvas (D2DSwapChainPanel) threw on that, re-created its device inside the catch block and recursed until the
-   main thread's stack overflowed. Refused, the swap chain is made for a hidden window of its own instead (same size and format, blt model
-   through sc1_hook): a real IDXGISwapChain1 the app can render into and present. */
+/* CreateSwapChainForComposition (slot 24) is always DXGI_ERROR_UNSUPPORTED on Win7 (Paint 11 recursed on it until
+   its stack overflowed). The swap chain is made for a hidden window instead: a real IDXGISwapChain1 the app can
+   render into and present. */
 typedef HRESULT(WINAPI *PSC2_)(void *, void *, const UINT *, void *, void **);
 static PSC2_ g_sc2_real;
-/* the stand-in as IDXGISwapChain2/3/4 (Win8.1+; composition swap chains are used through them: Paint's canvas QIs IDXGISwapChain2 for
-   SetMatrixTransform and the frame-latency waitable object). Slots 0-28 (IDXGISwapChain1) go to Win7's swap chain; the rest is kept here. */
-/* real at +8 (thunks) */
+/* The stand-in as IDXGISwapChain2/3/4 (composition swap chains are used through them). Slots 0-28 go to Win7's swap
+   chain. real must stay at +8 (the thunks read it). */
 typedef struct ScT {
     const void *const *vt;
     void *real;
@@ -2573,8 +2538,7 @@ static HRESULT WINAPI sct_qi(ScT *t, REFIID r, void **o)
         *o = t;
         return S_OK;
     }
-    /* {7652C85A}: a private DXGI swap-chain interface Win7's dxgi also answers, with another layout - dcompi (the lifted compositor,
-     SwapChainPanel) called into it and crashed in dxgi */
+    /* {7652C85A}: a private DXGI swap-chain interface whose layout differs on Win7; dcompi crashed calling into it */
     {
         static const GUID priv = {0x7652c85a, 0x0df5, 0x4567, {0xbc, 0xdd, 0x81, 0x76, 0xa3, 0x32, 0xb9, 0x9b}};
         if (IsEqualGUID(r, &priv)) {
@@ -2692,7 +2656,6 @@ static HRESULT WINAPI sct_resize1(ScT *t, UINT n, UINT w, UINT h, UINT fmt, UINT
     HRESULT hr;
     (void)mask;
     (void)queues;
-    /* ResizeBuffers */
     hr = dxgi_sc_ResizeBuffers(t->real, n, w, h, fmt, flags & ~0x840u);
     if (SUCCEEDED(hr) && w && h) {
         t->srcw = w;
@@ -2798,9 +2761,8 @@ static HRESULT WINAPI sc2_hook(void *f, void *dev, const UINT *d, void *out, voi
     }
     return hr;
 }
-/* IDXGIFactory1::IsCurrent (slot 13): XAML's render thread asks every frame (CD3D11DeviceInstance::EnsureDXGIAdapters) and, when stale,
-   makes a new factory and enumerates adapters. While the GPU is disabled Win7 lists none -> DXGI_ERROR_NOT_FOUND -> XAML stops rendering
-   for good. So "current" until a hardware device can be made again (dx_gpu_ready); then the real answer, and XAML finds the adapter. */
+/* IDXGIFactory1::IsCurrent (slot 13): XAML re-enumerates adapters when its factory is stale and stops rendering for
+   good if none is listed (GPU disabled). So "current" until a hardware device can be made again. */
 typedef BOOL(WINAPI *PFCUR_)(void *);
 static PFCUR_ g_fcur_real;
 static BOOL WINAPI fcur_hook(void *f)
@@ -2885,11 +2847,9 @@ __declspec(dllexport) HRESULT WINAPI CreateDXGIFactory2(UINT flags, REFIID riid,
     return dx_factory(flags, riid, o, 2);
 }
 
-/* ---- D3DKMT (Win8 additions over Win7's gdi32 thunks) ----
-   WinUI 3's lifted compositor (dwmcorei CD3DDevice::GetAdapterInfo -> CKMAdapterHandle::Initialize) opens its adapter with
-   D3DKMTOpenAdapterFromLuid (Win8+). The generic "returns 0" thunk gave it success without a handle, the following D3DKMTQueryAdapterInfo
-   failed with STATUS_INVALID_PARAMETER, CreateD3D11Device failed, every composition-buffer realization failed (localcompositionsurfaceinfo.cpp
-   (61) asserts) and nothing was drawn. Win7 opens adapters by GDI display name: each attached display is opened until the LUID matches. */
+/* D3DKMT (Win8 additions over Win7's gdi32). WinUI 3's dwmcorei opens its adapter with D3DKMTOpenAdapterFromLuid and
+   draws nothing without a real handle. Win7 opens adapters by GDI display name: each attached display is opened
+   until the LUID matches. */
 typedef struct {
     WCHAR name[32];
     UINT h;
@@ -2964,8 +2924,8 @@ __declspec(dllexport) LONG WINAPI D3DKMTOpenAdapterFromLuid(KmtOpenLuid_ *a)
          (unsigned long)a->luid.HighPart, (unsigned long)a->luid.LowPart);
     return (LONG)0xC000000D;
 }
-/* Win8 query types Win7 rejects: 13 DRIVERVERSION (answered WDDM 1.1 = 1105, so callers skip the WDDM 2.0 queries), 15 ADAPTERTYPE
-   (render + display supported) */
+/* Win8 query types Win7 rejects: 13 DRIVERVERSION (answered WDDM 1.1 = 1105, so callers skip the WDDM 2.0 queries),
+   15 ADAPTERTYPE (render + display supported) */
 __declspec(dllexport) LONG WINAPI D3DKMTQueryAdapterInfo(KmtQai_ *q)
 {
     typedef LONG(WINAPI * PQ)(KmtQai_ *);
@@ -2990,10 +2950,8 @@ __declspec(dllexport) LONG WINAPI D3DKMTQueryAdapterInfo(KmtQai_ *q)
     return st;
 }
 
-/* ---- DWrite: Windows 11 font families -> what Win7 / the Win10 image has ----
-   WinUI 3 asks the system font collection for "Segoe UI Variable" (text) and "Segoe Fluent Icons" (symbols). Neither exists here.
-   IDWriteFontCollection::FindFamilyName (slot 5, vtable shared by Win10 dwrite's collections) is patched: when a family is not found and
-   it is one of these, the lookup is repeated with the substitute. */
+/* DWrite: WinUI 3 asks for "Segoe UI Variable" and "Segoe Fluent Icons", which do not exist here.
+   IDWriteFontCollection::FindFamilyName (slot 5) is patched to retry a missing family with its substitute. */
 typedef HRESULT(WINAPI *PFFN_)(void *, const WCHAR *, UINT32 *, BOOL *);
 static PFFN_ g_real_ffn;
 static HRESULT WINAPI ffn_hook(void *self, const WCHAR *name, UINT32 *index, BOOL *exists)
@@ -3020,7 +2978,7 @@ static HRESULT WINAPI ffn_hook(void *self, const WCHAR *name, UINT32 *index, BOO
     }
     return hr;
 }
-/* installed on the dwrite.dll already loaded (the image's Win10 copy XAML imports), never loading one itself; called at D3D11CreateDevice */
+/* patched in the dwrite.dll already loaded (the image's Win10 copy XAML uses); called at D3D11CreateDevice */
 static void dw_install_fontsubst(void)
 {
     typedef HRESULT(WINAPI * F)(int, REFIID, IUnknown **);
@@ -3034,7 +2992,7 @@ static void dw_install_fontsubst(void)
     if (g_real_ffn) {
         return;
     }
-    /* both are loaded: Win7's (for Win7's d2d1) and the image's Win10 copy (XAML's) - take the one outside the system directory */
+    /* Win7's and the image's dwrite are both loaded: take the one outside the system directory */
     {
         typedef BOOL(WINAPI * PEPM)(HANDLE, HMODULE *, DWORD, DWORD *);
         PEPM epm = (PEPM)GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32EnumProcessModules");
@@ -3064,7 +3022,6 @@ static void dw_install_fontsubst(void)
         return;
     }
     if (SUCCEEDED(f(0 /* shared */, &iid_fac, &fac)) && fac) {
-        /* GetSystemFontCollection */
         if (SUCCEEDED(dwrite_fac_GetSystemFontCollection(fac, &coll, FALSE)) && coll) {
             dx_patch_slot(coll, 5, (void **)&g_real_ffn, (void *)ffn_hook);
             dx_release_real(coll);
@@ -3077,8 +3034,8 @@ static void dw_install_fontsubst(void)
         slog("[dw] FindFamilyName substitution %s (%ls)", g_real_ffn ? "installed" : "NOT installed", p);
     }
 }
-/* GameInput's HKLM\SOFTWARE\Microsoft\GameInput RedistDir (written by GameInputRedist.msi on Win10): WXR's copy of the redistributable,
-   <root>\Program Files\Microsoft GameInput\x64\ (put there from the game's own MSI by "wxrpkg gdk" / "wxrpkg add"), when it is there */
+/* GameInput's RedistDir (HKLM\SOFTWARE\Microsoft\GameInput): WXR's copy of the redistributable under <root>\Program
+   Files\Microsoft GameInput\x64\, when present */
 static WCHAR g_wxr_root[MAX_PATH]; /* wxrldr.inc */
 static LONG gi_redist_dir(DWORD flags, DWORD *type, void *data, DWORD *cb)
 {
@@ -3123,7 +3080,7 @@ static LONG gi_redist_dir(DWORD flags, DWORD *type, void *data, DWORD *cb)
     }
     return ERROR_SUCCESS;
 }
-/* RegGetValueW: the WXR machine overlay (see WxrRegOpenKeyExW): a missing HKLM\<sub> is read from HKCU\Software\WXR\Machine\<sub> */
+/* RegGetValueW with the WXR machine overlay: a missing HKLM\<sub> is read from HKCU\Software\WXR\Machine\<sub> */
 __declspec(dllexport) LONG WINAPI RegGetValueW(HKEY key, LPCWSTR sub, LPCWSTR val, DWORD flags, DWORD *type, void *data,
                                                DWORD *cb)
 {
@@ -3161,8 +3118,8 @@ static void *volatile g_dx_lifted_dev; /* the last device dwmcorei.dll created (
 __declspec(dllexport) HRESULT WINAPI WxrDx_GetLiftedDevice(REFIID riid, void **out);
 /* the first device created (XAML's): dcomp renders on it when XAML hands it only an ID2D1Device */
 static void *g_dx_first_dev;
-/* the last devices created, newest first (held): after a device loss XAML makes a new one, and dcomp finds which one pairs with the
-   ID2D1Device XAML hands it (WxrDx_GetDeviceAt). Evicted devices are released. */
+/* The last devices created, newest first (held): after a device loss dcomp finds the one that pairs with XAML's
+   ID2D1Device (WxrDx_GetDeviceAt). */
 static void *g_dx_recent[8];
 static SRWLOCK g_dx_recent_lock = SRWLOCK_INIT;
 static void dx_note_recent(void *dev)
@@ -3195,8 +3152,7 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
     if (!f) {
         return E_NOTIMPL;
     }
-    /* feature levels 12_0/12_1 (0xC000/0xC100): Win7's 11.1 runtime fails the whole call with E_INVALIDARG (WinUI 3's dwmcorei
-     CD3DDevice::CreateD3D11Device lists them first). Dropped; the rest keep their order. */
+    /* Feature levels 12_0/12_1 make Win7's runtime fail the whole call: dropped, the rest keep their order. */
     if (levels && nlev && nlev <= 16) {
         for (k = 0; k < nlev; k++) {
             if (((const UINT *)levels)[k] <= 0xB100) {
@@ -3212,9 +3168,8 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
             nlev = nk;
         }
     }
-    /* WinUI 3's Microsoft.UI.Windowing.Core asks for a WARP device (caption drawing); its composition buffers are then opened by the lifted
-     compositor on the hardware device, and Win7 cannot share a WARP texture with a GPU (NVIDIA's driver crashed creating the RTV).
-     Given the hardware device instead. */
+    /* WinUI 3 asks for a WARP device whose buffers are then opened on the hardware device, and Win7 cannot share
+       WARP textures with a GPU: given the hardware device instead. */
     if (type == 5 && !adapter) {
         HMODULE cm = NULL;
         WCHAR mp[MAX_PATH];
@@ -3228,8 +3183,8 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
                  "with the GPU)");
         }
     }
-    /* dwmcorei's own device: not single-threaded (flag 1), so dcomp may flush it from the composing thread - its D2D work (solid and rounded
-     fills) is submitted at D2D's EndDraw, after dcomp's EndDraw flush, and never reached the GPU before the frame was composed */
+    /* dwmcorei's own device is made multithreaded so dcomp can flush it from the composing thread; otherwise its D2D
+       fills never reached the GPU before the frame was composed. */
     if (flags & 1) {
         HMODULE cm = NULL;
         WCHAR mp[MAX_PATH];
@@ -3241,10 +3196,8 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
         }
     }
     hr = f(adapter, type, sw, flags, levels, nlev, sdk, dev, lvl, ctx);
-    /* multithread protection (the runtime locks the device around each immediate-context call) on every device that may be used from
-     more than one thread: dcomp renders and flushes the lifted compositor's device from the UI thread while dwmcorei works on it from
-     its own thread (above), and Notepad 11 crashed inside the NVIDIA driver from either side (null-based writes, intermittent).
-     Win7's runtime has ID3D10Multithread on its D3D11 devices. */
+    /* Multithread protection on every device that may be used from more than one thread: dcomp and dwmcorei both use
+       the lifted compositor's device, and the NVIDIA driver crashed without it. */
     if (SUCCEEDED(hr) && dev && *dev && !(flags & 1)) {
         static const GUID iid_mt = {0x9b7e4e00, 0x342c, 0x4106, {0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}};
         void *mt = NULL;
@@ -3283,9 +3236,8 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
                  (unsigned long long)((BYTE *)ra - (BYTE *)cm));
         }
     }
-    /* dcomp composes on XAML's device from the UI thread while XAML's render thread draws on it (Win10 composes in DWM, another process):
-     the immediate context must be serialised. Without it Clock's first frames crashed in the driver's worker thread. */
-    /* ID3D10Multithread */
+    /* dcomp composes on XAML's device from the UI thread while XAML's render thread draws on it (Win10 composes in
+       DWM): serialise the immediate context. */
     if (SUCCEEDED(hr) && dev && *dev) {
         static const GUID iid_mt = {0x9B7E4E00, 0x342C, 0x4106, {0xA1, 0x9F, 0x4F, 0x27, 0x04, 0xF6, 0x89, 0xF0}};
         void *mt = NULL;
@@ -3297,7 +3249,8 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
     if (SUCCEEDED(hr) && dev && *dev && type == 5) {
         dx_note_warp(*dev);
     }
-    /* the device WinUI 3's lifted compositor (dwmcorei) renders with: dcomp opens its surfaces on it (WxrDx_GetLiftedDevice) */
+    /* the device WinUI 3's lifted compositor (dwmcorei) renders with: dcomp opens its surfaces on it
+       (WxrDx_GetLiftedDevice) */
     if (SUCCEEDED(hr) && dev && *dev) {
         HMODULE cm = NULL;
         WCHAR mp[MAX_PATH];
@@ -3335,10 +3288,9 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
         }
     }
 
-    /* Win10's device is ONE object whose vtable already holds ID3D11Device1..5, so apps QI ID3D11Device3, note "version 3", Release the
-     QI result and keep calling Device3 methods on the ORIGINAL pointer: bgfx (Minecraft Bedrock) called CreateRasterizerState2 (slot 56)
-     on it, past the end of Win7's 50-slot vtable -> jump into the next vtable -> AV. For devices the app's own exe creates, the primary
-     pointers handed back are already the Device3 / DeviceContext3 tear-offs (same cached objects later QIs return). */
+    /* Win10's device is one object with ID3D11Device1..5 in its vtable, and apps call Device3 methods on the
+       original pointer (bgfx in Minecraft called slot 56, past Win7's 50). Devices the app's exe creates are
+       therefore handed back as the Device3 / DeviceContext3 tear-offs. */
     if (SUCCEEDED(hr) && dev && *dev) {
         void *ra = __builtin_return_address(0);
         HMODULE cm = NULL;
@@ -3362,7 +3314,8 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDevice(void *adapter, int type, 
     }
     return hr;
 }
-/* WxrDx_GetDevice(riid, out): XAML's D3D11 device (an ID2D1Device does not expose its D3D device publicly; dcomp needs it for surfaces) */
+/* WxrDx_GetDevice(riid, out): XAML's D3D11 device (an ID2D1Device does not expose its D3D device publicly; dcomp
+   needs it for surfaces) */
 __declspec(dllexport) HRESULT WINAPI WxrDx_GetLiftedDevice(REFIID riid, void **out)
 {
     void *d = g_dx_lifted_dev;

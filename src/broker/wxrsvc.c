@@ -244,8 +244,9 @@ int main(int argc, char **argv)
                                WinBuiltinBackupOperatorsSid};
     int i;
     LPWSTR sv[2] = {L"CoreMessagingRegistrar", NULL};
-    /* wxrsvc --wxr [<root>] [stop]: the pristine CoreMessaging.dll of <root>\Windows\System32, bound by the loader layer in <root>\Layer\wxrsys.dll,
-     plus the activation endpoint (wxrbroker.inc). Root: the argument, else WXR_ROOT, else C:\WXR. One broker per session. */
+    /* wxrsvc --wxr [<root>] [stop]: the pristine CoreMessaging.dll of <root>\Windows\System32, bound by the loader
+       layer in <root>\Layer\wxrsys.dll, plus the activation endpoint (wxrbroker.inc). Root: the argument, else
+       WXR_ROOT, else C:\WXR. One broker per session. */
     {
         char root[MAX_PATH] = "C:\\WXR";
         int stopa = 2;

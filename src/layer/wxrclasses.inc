@@ -32,9 +32,8 @@ __declspec(dllexport) HRESULT WINAPI PsmQueryBackgroundActivationType(HANDLE h, 
     }
     return S_OK;
 }
-/* CLSIDs that live in the image's DLLs (the real registry entries are HKCR\CLSID\...\InprocServer32 on Win10) */
-/* prefer = 1: served from the Win10 DLL even when Win7 registers the class (Win7's implementation behaves differently); only Win10 callers
-   come through here, Win7's own components keep Win7's class */
+/* CLSIDs served from the image's DLLs (Win10 registers them as InprocServer32). prefer = 1: from the Win10 DLL even
+   when Win7 registers the class; only Win10 callers come through here. */
 static const struct {
     GUID clsid;
     const WCHAR *dll;
@@ -55,7 +54,8 @@ static const struct {
         {{0x79DEA627, 0xA08A, 0x43AC, {0x8E, 0xF5, 0x69, 0x00, 0xB9, 0x29, 0x91, 0x26}}, L"directmanipulation.dll"},
         /* CLSID_MFMediaEngineClassFactory (Win8+) */
         {{0xB44392DA, 0x499B, 0x446B, {0xA4, 0xCB, 0x00, 0x5F, 0xEA, 0xD0, 0xE6, 0xD5}}, L"mfmediaengine.dll"},
-        /* CLSID_MFSeamlessAudioEffect (Media Engine audio effect; Win10-only: class not registered -> MF_E_INVALIDREQUEST, 0xC00D36B2) */
+        /* CLSID_MFSeamlessAudioEffect (Media Engine audio effect; Win10-only: class not registered ->
+           MF_E_INVALIDREQUEST, 0xC00D36B2) */
         {{0xC2B94E6D, 0x6EBD, 0x44EE, {0xAA, 0xC1, 0xEB, 0x80, 0x9C, 0x98, 0x46, 0x99}}, L"mfcore.dll"},
         /* FLAC byte stream handler (mf_register_local) */
         {{0x0E41CFB8, 0x0506, 0x40F4, {0xA5, 0x16, 0x77, 0xCC, 0x23, 0x64, 0x2D, 0x91}}, L"msflacdecoder.dll"},
@@ -64,12 +64,12 @@ static const struct {
         /* MP3 byte stream handler (mf_register_local; Win7's is in its mf.dll) */
         {{0xA82E50BA, 0x8E92, 0x41EB, {0x9D, 0xF2, 0x43, 0x3F, 0x50, 0xEC, 0x29, 0x93}}, L"mfsrcsnk.dll", 1},
         {{0xBBEEA841, 0x0A63, 0x4F52, {0xA7, 0xAB, 0xA9, 0xB3, 0xA8, 0x4E, 0xD3, 0x8A}}, L"mp3dmod.dll", 1},
-        /* LPCM byte stream handler (raw PCM: Media Player's audio CD playback hands Win10 mfplat its sector stream through a MediaBinder):
-     Win7 registers the class to its own mf.dll, which Win10 mfplat cannot drive - "Play all" clicked the drive once, then silence */
+        /* LPCM byte stream handler (raw PCM, Media Player's audio CD playback): Win7 registers the class to its own
+           mf.dll, which Win10 mfplat cannot drive */
         {{0x3FFB3B8C, 0xEB99, 0x472B, {0x89, 0x02, 0xE1, 0xC1, 0xB0, 0x5F, 0x07, 0xCF}}, L"mfnetcore.dll", 1},
-        /* CD ripping (Windows.Media.Transcoding -> Win10 mftranscode): the container sinks and audio encoders Win10 registers. Win7 has none
-     of the sinks; its AAC encoder is Win7 mfplat's. Encoders Win7 does not list are registered locally (mf_register_local). */
-        /* MPEG-4 sink (AAC, ALAC) */
+        /* CD ripping (Windows.Media.Transcoding -> Win10 mftranscode): the container sinks and audio encoders Win10
+           registers. Win7 has none of the sinks; its AAC encoder is Win7 mfplat's. Encoders Win7 does not list are
+           registered locally (mf_register_local). MPEG-4 sink (AAC, ALAC) */
         {{0xA22C4FC7, 0x6E91, 0x4E1D, {0x89, 0xE9, 0x53, 0xB2, 0x66, 0x7B, 0x72, 0xBA}}, L"mfmp4srcsnk.dll"},
         /* FLAC sink */
         {{0x7D39C56F, 0x6075, 0x47C9, {0x9B, 0xAE, 0x8C, 0xF9, 0xE5, 0x31, 0xB5, 0xF5}}, L"MSFlacEncoder.dll"},
@@ -92,46 +92,46 @@ static const struct {
         /* "MF FLAC Media Property Handler": Win10's FLAC tag reader (wxrprop.inc) */
         {{0xC10E23A2, 0xBFF0, 0x4113, {0xBC, 0xE8, 0xC9, 0x1B, 0xE7, 0x54, 0xE2, 0x81}}, L"msflacdecoder.dll"},
         {{0x934D4698, 0x6A59, 0x48F8, {0x9F, 0x29, 0x9F, 0xB3, 0x06, 0x70, 0x32, 0x0E}}, L"StructuredQuery.dll", 1},
-        /* CLSID_QueryParserManager: Windows.Devices.Enumeration parses device selectors (AQS) with it. Win7's parser has Win7's schema, where
-     System.Devices.InterfaceClassGuid & co. do not exist -> "Full text search is not supported" (E_INVALIDARG), no device query ran. */
+        /* CLSID_QueryParserManager: Windows.Devices.Enumeration parses device selectors (AQS) with it, and Win7's
+           parser lacks the Win10 properties */
         {{0x5088B39A, 0x29B4, 0x4D9D, {0x82, 0x45, 0x4E, 0xE2, 0x89, 0x22, 0x2F, 0x66}}, L"StructuredQuery.dll", 1},
         {{0xBE88F957, 0x42CC, 0x4DA7, {0x92, 0xCF, 0x9B, 0xC3, 0x5C, 0x5D, 0x5E, 0xE2}}, L"windows.storage.dll"},
-        /* ms-appx: URI -> path resolver (windows.storage SHGetPathFromMsUri, iid {428BB582}): StorageFile.GetFileFromApplicationUriAsync. Not in
-     Win7's registry -> CLASSNOTREG; the WinUI 3 Gallery's startup (FileLoader.LoadText of its control list) threw and never activated its window */
+        /* ms-appx: URI resolver (SHGetPathFromMsUri) for StorageFile.GetFileFromApplicationUriAsync; Win7 does not
+           register it */
         {{0xA8CA4495, 0x65AB, 0x4333, {0x9F, 0xF9, 0x4F, 0xEB, 0x6F, 0xBF, 0x51, 0x69}}, L"windows.storage.dll"},
-        /* Win10's configurable "This PC" drives folder: the instance class behind "Removable Storage Devices" {A6482830} (KnownFolders.RemovableDevices
-     parses shell:::{A6482830}; its Instance\InitPropertyBag, copied by wxrsetup register, keeps removable and optical drives). Not on Win7. */
+        /* Win10's "Removable Storage Devices" folder {A6482830} behind KnownFolders.RemovableDevices (its
+           InitPropertyBag, copied by wxrsetup register, keeps removable and optical drives). Not on Win7. */
         {{0x5E5F29CE, 0xE0A8, 0x49D3, {0xAF, 0x32, 0x7A, 0x7B, 0xDC, 0x17, 0x34, 0x78}}, L"windows.storage.dll"},
-        /* Memory Mapped Cache Mgr (property schema cache): Win10 propsys asks it for a Win10 interface; Win7's (Win7 propsys) has none ->
-     Win10 propsys has no schema (PSGetNameFromPropertyKey E_NOINTERFACE even for System.ItemNameDisplay). */
+        /* Memory Mapped Cache Mgr: Win10 propsys asks it for a Win10 interface Win7's does not have, and is left
+           without a schema */
         {{0x1F486A52, 0x3CB1, 0x48FD, {0x8F, 0x50, 0xB8, 0xDC, 0x30, 0x0D, 0x9F, 0x9D}}, L"propsys.dll", 1},
-        /* CLSID_PropertyKeyStore (Win10-only; PSCreatePropertyKeyStore / windows.storage CItemCollection::_CreateDefProjectionKeyStore):
-     not in Win7's registry -> REGDB_E_CLASSNOTREG -> folder queries failed */
+        /* CLSID_PropertyKeyStore (Win10-only, used by folder queries) */
         {{0x7EC8C678, 0xDB97, 0x4C70, {0x8C, 0x09, 0x06, 0x5B, 0xA4, 0xAB, 0x60, 0xE7}}, L"propsys.dll"},
-        /* CLSID_SpellCheckerFactory: Win10's in-process MsSpellCheckingFacility.dll. Win7 with IE11 registers the class as IE11's local server
-     with no proxy for ISpellCheckerFactory -> E_NOINTERFACE, and Notepad 11 terminated on it (its RichEdit wants a spell checker) */
+        /* CLSID_SpellCheckerFactory: Win10's in-process MsSpellCheckingFacility.dll. With IE11, Win7 registers a
+           local server without a proxy for ISpellCheckerFactory, and Notepad 11 terminated on it. */
         {{0x7AB36653, 0x1796, 0x484B, {0xBD, 0xFA, 0xE7, 0x4F, 0x1D, 0xB7, 0xC1, 0xDC}},
          L"MsSpellCheckingFacility.dll",
          1},
-        /* "Property System Both Class Factory" (ICreateObject): Win10 propsys CreateObjectWithCachedFactory creates its classes through it
-     (MTA path). Win7 registers it to Win7 propsys, which does not know the Win10 classes (PropertyKeyStore) -> CLASSNOTREG */
+        /* Property System Both Class Factory: Win10 propsys creates its classes through it, and Win7's propsys does
+           not know them */
         {{0x76765B11, 0x3F95, 0x4AF2, {0xAC, 0x9D, 0xEA, 0x55, 0xD8, 0x99, 0x4F, 0x1A}}, L"propsys.dll", 1},
-        /* CLSID_PropertySystem (PSGetPropertySystem creates it with CoCreateInstance): Win7 registers it to Win7 propsys, so Win10 callers
-     enumerated Win7's schema. Win10 StructuredQuery builds its parser schema from that list and skipped nearly every property (Win7's
-     search info) -> a 19 KB schema, IQueryParserManager::InitializeOptions E_INVALIDARG, no device selector could be parsed. */
+        /* CLSID_PropertySystem: Win7's lists Win7's schema, and Win10 StructuredQuery built a parser schema from it
+           that could not parse device selectors */
         {{0xB8967F85, 0x58AE, 0x4F46, {0x9F, 0xB2, 0x5D, 0x79, 0x04, 0x79, 0x8F, 0x4B}}, L"propsys.dll", 1},
         /* PSFactoryBuffer of OneCoreUAPCommonProxyStub.dll (Win10 proxy/stubs; registered in-process by ps_ensure) */
         /* ConditionFactory (IConditionFactory2): Win7's gave E_INVALIDARG to Windows.Storage's StorageFile checks */
         {{0x95E15D0A, 0x66E6, 0x93D9, {0xC5, 0x3C, 0x76, 0xE6, 0x21, 0x9D, 0x33, 0x41}},
          L"OneCoreUAPCommonProxyStub.dll"}, /* StorageItem custom marshaler (CoUnmarshalInterface fallback) */
 };
-/* outer != NULL: CoCreateInstance; outer == NULL and called from CoGetClassObject: returns the class factory (iid), else creates an instance */
-/* Win10 Media Foundation codecs Win7's registry knows nothing about: registered for this process only, in Win10 mfplat (the one Windows.Media
-   and the Media Engine use), the first time the Media Engine is created. FLAC: byte stream handler + decoder MFT, both in msflacdecoder.dll
-   (CLSIDs mapped in g_comcls). Activation objects come from MFCreateTransformActivate with MFT_TRANSFORM_CLSID_Attribute set. */
-/* IMFActivate for a plain COM class (the FLAC byte stream handler): IMFAttributes forwarded to a real attribute store (Win10 mfplat
-   MFCreateAttributes), ActivateObject = CoCreateInstance through our hook (g_comcls maps the CLSID to msflacdecoder.dll).
-   MFCreateTransformActivate's object only hands out IMFTransform (E_NOINTERFACE for IMFByteStreamHandler). */
+/* outer != NULL: CoCreateInstance; outer == NULL and called from CoGetClassObject: returns the class factory (iid),
+   else creates an instance Win10 Media Foundation codecs Win7's registry knows nothing about: registered for this
+   process only, in Win10 mfplat (the one Windows.Media and the Media Engine use), the first time the Media Engine is
+   created. FLAC: byte stream handler + decoder MFT, both in msflacdecoder.dll (CLSIDs mapped in g_comcls).
+   Activation objects come from MFCreateTransformActivate with MFT_TRANSFORM_CLSID_Attribute set. IMFActivate for a
+   plain COM class (the FLAC byte stream handler): IMFAttributes forwarded to a real attribute store (Win10 mfplat
+   MFCreateAttributes), ActivateObject = CoCreateInstance through our hook (g_comcls maps the CLSID to
+   msflacdecoder.dll). MFCreateTransformActivate's object only hands out IMFTransform (E_NOINTERFACE for
+   IMFByteStreamHandler). */
 typedef struct ClsAct {
     const void *const *vt;
     LONG ref;
@@ -205,10 +205,9 @@ static ULONG STDMETHODCALLTYPE ca_rl(ClsAct *a)
     }
     return (ULONG)n;
 }
-/* msflacdecoder's FLAC media source hard-codes 1.0 as its fastest rate (GetFastestRate stores 1.0f, IsRateSupported refuses anything above
-   with MF_E_UNSUPPORTED_RATE; its SetRate asks IsRateSupported through the vtable): Media Player's 1.5x/2x played at 1x. It is a pull
-   source that decodes on request, and the audio renderer time-stretches up to 8x, so forward non-thinned rates up to 8x are allowed here.
-   Patched in the shared IMFRateSupport vtable of the first FLAC source (reached through the FLAC byte stream handler's EndCreateObject). */
+/* msflacdecoder's FLAC source caps its rate at 1.0 (GetFastestRate, IsRateSupported), so 1.5x/2x played at 1x. It
+   decodes on request and the audio renderer time-stretches up to 8x, so forward non-thinned rates up to 8x are
+   allowed: patched in the shared IMFRateSupport vtable of the first FLAC source. */
 typedef HRESULT(STDMETHODCALLTYPE *PBSHEND)(void *, void *, int *, IUnknown **);
 static PBSHEND g_bsh_end;
 #define SRC_MAX_RATE 8.0f
@@ -411,9 +410,8 @@ static void mf_register_local(void)
     } else {
         slog("[mf] activation object for the FLAC byte stream handler -> 0x%08lX", (unsigned long)hr);
     }
-    /* MP3 the same way: Win10's MP3 byte stream handler (mfsrcsnk.dll) and MP3 decoder MFT (mp3dmod.dll), both from the
-     image via g_comcls. Win7 registers its own copies of both CLSIDs (mf.dll / mp3dmod.dll), which Win10 mfplat cannot use: Media
-     Player sat on an MP3 forever without a source. */
+    /* MP3 the same way: Win10's MP3 byte stream handler (mfsrcsnk.dll) and decoder MFT (mp3dmod.dll) from the image;
+       Win7's registered copies do not work with Win10 mfplat. */
     {
         static const GUID clsid_mp3_bsh = {
                 0xA82E50BA, 0x8E92, 0x41EB, {0x9D, 0xF2, 0x43, 0x3F, 0x50, 0xEC, 0x29, 0x93}};
@@ -447,8 +445,8 @@ static void mf_register_local(void)
             wxr_Release(a);
         }
     }
-    /* audio encoders for CD ripping that Win7's registry does not list (the AAC encoder it does list): FLAC, ALAC and the MP3 ACM wrapper,
-     with the type pairs Win10 registers (input Audio/PCM) */
+    /* audio encoders for CD ripping that Win7's registry does not list (the AAC encoder it does list): FLAC, ALAC
+       and the MP3 ACM wrapper, with the type pairs Win10 registers (input Audio/PCM) */
     {
         static const GUID cat_audio_enc = {
                 0x91C64BD0, 0xF91E, 0x4D8C, {0x92, 0x76, 0xDB, 0x24, 0x82, 0x79, 0xD9, 0x75}};
@@ -472,11 +470,10 @@ static void mf_register_local(void)
              (unsigned long)l, (unsigned long)m);
     }
 }
-/* Win10 windows.storage CShellItem::Save (its marshal-by-value) refuses RPC_E_WRONG_THREAD when the item is used outside the apartment that
-   created it - except in explorer.exe, where a global (RVA 0x726C94 in 10.0.19041 windows.storage, 1 = enforce, 2 = off) turns the check
-   off. We hand out raw pointers across apartments (CoGetStdMarshalEx = FTM: no Win7 proxies for Win10 interfaces), so the check only breaks
-   things here (StorageFile.GetThumbnailAsync after a pick -> 0x8001010E, playback never started). Set to 2 after verifying the code that
-   reads it. */
+/* Win10 windows.storage's CShellItem::Save fails with RPC_E_WRONG_THREAD when the item is used outside its
+   apartment, unless a process global (s_tbEnforceForProcess: 1 = enforce, 2 = off) turns the check off, as in
+   explorer.exe. Items are shared across apartments here as raw pointers (no Win7 proxies for Win10 interfaces), so
+   it is set to 2 after verifying the code that reads it. */
 static BOOL WINAPI storage_tryenter(CRITICAL_SECTION *cs)
 {
     EnterCriticalSection(cs);
@@ -491,8 +488,9 @@ static void storage_noaffinity(HMODULE ws)
         return;
     }
     nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
-    /* per build (from the public PDBs): code = CShellItem::Save+0x5b `mov ecx, [rip+rel]` reading s_tbEnforceForProcess (flag), vt = the
-     CShellItem IShellItem2 vtable. 19041.6456 and 19041.3803 (the image) are known. The code bytes identify the build. */
+    /* per build (from the public PDBs): code = CShellItem::Save+0x5b `mov ecx, [rip+rel]` reading
+       s_tbEnforceForProcess (flag), vt = the CShellItem IShellItem2 vtable. 19041.6456 and 19041.3803 (the image)
+       are known. The code bytes identify the build. */
     static const struct {
         DWORD code, flag, vt;
         BYTE bytes[6];
@@ -517,10 +515,9 @@ static void storage_noaffinity(HMODULE ws)
     } else {
         slog("[storage] windows.storage build not known: shell-item apartment check left on, CShellItem not patched");
     }
-    /* CObjectWithThreadUseDetection::TryEnterOnCurrentThread: an object whose own mode ([this+0x2c]) is 2 ("always enforce") skips the
-     process flag above and compares apartments anyway - App Installer reads StorageFile.Path (CStorageItemProxyBase -> CShellItem
-     property store) on a worker thread and got RPC_E_WRONG_THREAD ("Cannot open app package: error in parsing"). `cmp ebx, r14d; je`
-     -> `cmp; nop nop`, so mode 2 obeys the process flag like the rest. 19041.3803 only (code bytes checked). */
+    /* CObjectWithThreadUseDetection::TryEnterOnCurrentThread: objects in mode 2 ("always enforce", [this+0x2c])
+       ignore the process flag (App Installer reading StorageFile.Path on a worker thread failed). `cmp ebx, r14d;
+       je` -> `cmp; nop nop`, so mode 2 obeys the process flag too. 19041.3803 only (code bytes checked). */
     {
         static const struct {
             DWORD rva;
@@ -548,15 +545,14 @@ static void storage_noaffinity(HMODULE ws)
             slog("[storage] windows.storage: per-object thread-use enforcement not patched (build not known)");
         }
     }
-    /* Win10 CShellItem's IShellItem2 vtable: BindToHandler(BHID_RandomAccessStream) through our file stream as for Win7 items -
-     Win10's own path (_CreateRandomAccessStream, file placeholder helpers) hits an unimplemented NT call and crashes on Win7 */
+    /* Win10 CShellItem's BindToHandler(BHID_RandomAccessStream) goes through our file stream as for Win7 items:
+       Win10's own path hits an NT call Win7 lacks and crashes */
     if (hit >= 0 && nt->OptionalHeader.SizeOfImage > site[hit].vt + 32) {
         w10item_patch(ws, (void **)(b + site[hit].vt));
     }
-    /* CShellItem's "thread use detection": each method TryEnterCriticalSection()s the item's lock and fails with RPC_E_WRONG_THREAD when
-     another thread is inside the item. On Win10 calls reach an item one at a time through its apartment; with our shared raw pointers two
-     threads do overlap (folder queries: GetParent / GetScopeForSearch -> E_NOINTERFACE -> "Open folder" crash). windows.storage's
-     TryEnterCriticalSection waits instead (the lock is re-entrant). */
+    /* CShellItem's thread use detection fails with RPC_E_WRONG_THREAD when another thread is inside the item. With
+       shared raw pointers threads do overlap, so windows.storage's TryEnterCriticalSection waits instead (the lock
+       is re-entrant). */
     {
         IMAGE_DATA_DIRECTORY *dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
         IMAGE_IMPORT_DESCRIPTOR *id;
@@ -582,16 +578,17 @@ static void storage_noaffinity(HMODULE ws)
         slog("[storage] windows.storage TryEnterCriticalSection -> blocking enter (%d import(s))", n);
     }
 }
-/* Shell classes: Win10 implements what Win7 registers to shell32.dll in windows.storage.dll (folders, shell items, ...). For Win10 callers
-   those come from Win10 windows.storage's class factory first, as on Win10 - a Win7 shell32 folder in a Win10 namespace hands out Win7
-   shell items (no BHID_RandomAccessStream: StorageFile.OpenAsync MK_E_NOOBJECT). Classes windows.storage does not have stay Win7's. */
+/* Shell classes: Win10 implements in windows.storage.dll what Win7 registers to shell32.dll. For Win10 callers they
+   come from windows.storage first, as on Win10: a Win7 folder in a Win10 namespace hands out Win7 shell items, which
+   lack BHID_RandomAccessStream. Classes windows.storage does not have stay Win7's. */
 static HRESULT com_storage_first(const GUID *clsid, IUnknown *outer, const GUID *iid, void **ppv)
 {
     static HMODULE ws;
     static LONG init;
     typedef HRESULT(WINAPI * PGCO)(const GUID *, const GUID *, void **);
     static const GUID iidcf = {0x00000001, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
-    /* only the namespace classes: every shell32 class from Win10 recursed (Shell Library API {D9B3211D}: stack overflow at startup) */
+    /* only the namespace classes: taking every shell32 class from Win10 recursed (Shell Library API: stack overflow
+       at startup) */
     static const GUID only[] = {
             /* CLSID_ShellDesktop */
             {0x00021400, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}},
@@ -601,7 +598,8 @@ static HRESULT com_storage_first(const GUID *clsid, IUnknown *outer, const GUID 
             {0xF3364BA0, 0x65B9, 0x11CE, {0xA9, 0xBA, 0x00, 0xAA, 0x00, 0x4A, 0xE8, 0x37}},
             /* CLSID_ShellItem */
             {0x9AC9FBE1, 0xE0A2, 0x4AD6, {0xB4, 0xEE, 0xE2, 0x12, 0x01, 0x3E, 0xA9, 0x17}},
-            /* CLSID_KnownFolderManager (Win7's gave library items KnownFolders.VideosLibrary could not use: E_NOINTERFACE) */
+            /* CLSID_KnownFolderManager (Win7's gave library items KnownFolders.VideosLibrary could not use:
+               E_NOINTERFACE) */
             {0x4DF0C730, 0xDF9D, 0x4AE3, {0x91, 0x53, 0xAA, 0x6B, 0x82, 0xE9, 0x79, 0x5A}}};
     WCHAR key[80], val[MAX_PATH];
     DWORD cb = sizeof val, ty;
@@ -612,9 +610,8 @@ static HRESULT com_storage_first(const GUID *clsid, IUnknown *outer, const GUID 
     HRESULT hr;
     int d;
     unsigned k;
-    /* every class Win7 registers to SearchFolder.dll: Win10's (the image's) - Win10 windows.storage builds its folder queries on the search
-     folder classes (ConditionAttribute, ScopeFactory, SearchIDListFactory ...); Win7's hand back Win7 folder objects without IShellFolder3
-     -> StorageFolder queries failed (Media Player "Open folder"). */
+    /* every class Win7 registers to SearchFolder.dll comes from the image: Win10 windows.storage builds folder
+       queries on them, and Win7's return folder objects without IShellFolder3 */
     {
         static HMODULE sf;
         static LONG sfinit;

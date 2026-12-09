@@ -34,7 +34,8 @@ typedef struct DSurf {
     ID3D11Texture2D *ctex;
     LONG gen; /* the primary device generation tex/dc/bmp were made on (dc_dev_recover) */
 } DSurf;
-/* the surface whose pixels a composition surface shows: itself, or the one XAML attached to it as a wrapper; NULL if o is no drawing surface */
+/* the surface whose pixels a composition surface shows: itself, or the one XAML attached to it as a wrapper; NULL if
+   o is no drawing surface */
 static DSurf *ds_of(CObj *o)
 {
     int k;
@@ -76,8 +77,9 @@ static void ds_free_gpu(DSurf *s)
         s->ctex = NULL;
     }
 }
-/* A8 (alpha-only) surfaces are backed by BGRA textures: XAML renders text into A8 masks, and D2D drawing into an A8 target crashed the
-   NVIDIA driver's worker thread (Clock). The alpha channel carries the coverage, which is all a mask reads. */
+/* A8 (alpha-only) surfaces are backed by BGRA textures: XAML renders text into A8 masks, and D2D drawing into an A8
+   target crashed the NVIDIA driver's worker thread (Clock). The alpha channel carries the coverage, which is all a
+   mask reads. */
 static DXGI_FORMAT ds_texfmt(DSurf *s)
 {
     return s->fmt == DXGI_FORMAT_A8_UNORM ? DXGI_FORMAT_B8G8R8A8_UNORM : s->fmt;
@@ -110,8 +112,8 @@ static HRESULT ds_ensure(DSurf *s)
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    /* GDI-compatible ONLY on request (s->gdi, set by BeginDraw(IDXGISurface1): WinUI 3's title bar draws caption text with GDI ->
-       GetDC, which fails without the flag). Making every BGRA surface GDI-compatible turned Calculator black. */
+    /* GDI-compatible only on request (s->gdi, set by BeginDraw(IDXGISurface1) for WinUI 3's GDI caption text):
+       making every BGRA surface GDI-compatible turned Calculator black. */
     if (s->gdi && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
         td.MiscFlags |= D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
     }
@@ -142,8 +144,8 @@ static HRESULT ds_ensure(DSurf *s)
     bp.dpiY = 96;
     bp.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
     hr = ID2D1Device_CreateDeviceContext(d->d2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &s->dc);
-    /* the CPU glyph path patches d2d1 itself: armed with the first context, not only at a D2D BeginDraw - WinUI 3's XAML draws its text with its
-       own d2d1 contexts into its own compositor's surfaces and never draws through ours (no text, no FontIcons) */
+    /* the CPU glyph path patches d2d1 itself: armed with the first context, as WinUI 3's XAML draws text with its
+       own d2d1 contexts and never through ours */
     if (SUCCEEDED(hr) && s->dc) {
         dc_text_hooks_install(s->dc);
     }
@@ -151,8 +153,9 @@ static HRESULT ds_ensure(DSurf *s)
         hr = ID2D1DeviceContext_CreateBitmapFromDxgiSurface(s->dc, ds, &bp, &s->bmp);
     }
     IDXGISurface_Release(ds);
-    /* the bitmap is bound as s->dc's target only between BeginDraw and EndDraw: d2d1 refuses to draw a bitmap bound as a target anywhere
-       (DrawingContext::CheckTargetBoundAndFlushHazards, 0x88982F80), and the renderer draws these bitmaps */
+    /* the bitmap is bound as s->dc's target only between BeginDraw and EndDraw: d2d1 refuses to draw a bitmap bound
+       as a target anywhere (DrawingContext::CheckTargetBoundAndFlushHazards, 0x88982F80), and the renderer draws
+       these bitmaps */
     if (FAILED(hr)) {
         comp_log("surface D2D target failed 0x%08lX\n", (unsigned long)hr);
         ds_free_gpu(s);
@@ -218,9 +221,8 @@ CObj *dc_surface_from_unknown(IUnknown *u)
     return (o && o->cls >= 0 && comp_is_a(o->cls, CLS_CompositionDrawingSurface)) ? o : NULL;
 }
 
-/* a8 <-> BGRA pair in wxrsys (WxrDx_PairA8): where Direct2D refuses A8 bitmaps (VBoxSVGA, feature level 9: WINCODEC_ERR_UNSUPPORTEDPIXELFORMAT,
-   XAML's rounded-corner masks stayed empty) wxrsys writes each upload into the A8 texture to the BGRA one too, from the uploaded bytes.
-   Reading the A8 texture back instead crashed VirtualBox's driver and hung NVIDIA's. Pairs are made until Direct2D has converted one. */
+/* A8 <-> BGRA pair in wxrsys (WxrDx_PairA8): where Direct2D refuses A8 bitmaps (VBoxSVGA, feature level 9), wxrsys
+   also writes each upload into the A8 texture to the BGRA one. Pairs are made until Direct2D has converted one. */
 static void a8_pair(DSurf *s, int on)
 {
     static void(WINAPI * pair)(void *, void *);
@@ -232,8 +234,8 @@ static void a8_pair(DSurf *s, int on)
         pair(s->a8, on ? s->tex : NULL);
     }
 }
-/* the update rect of the A8 mirror -> the BGRA texture, on the GPU: the A8 texture as an opacity mask painting white into the BGRA target
-   (premultiplied white = alpha in every channel). */
+/* the update rect of the A8 mirror -> the BGRA texture, on the GPU: the A8 texture as an opacity mask painting white
+   into the BGRA target (premultiplied white = alpha in every channel). */
 static void a8_to_bgra(DSurf *s)
 {
     IDXGISurface *ds = NULL;
@@ -323,8 +325,9 @@ static HRESULT surf_begin(DSurf *s, const RECT *upd, REFIID iid, void **obj, POI
     if (dc_dev_loss_reportable()) {
         return DXGI_ERROR_DEVICE_REMOVED;
     }
-    /* WinUI 3's lifted compositor (dwmcorei) draws on its own D3D device: hand it the texture opened on that device (shared). Recognised by
-       the caller module; the device comes from wxrsys (WxrDx_GetLiftedDevice). The texture is recreated SHARED the first time. */
+    /* WinUI 3's lifted compositor (dwmcorei) draws on its own D3D device: hand it the texture opened on that device
+       (shared). Recognised by the caller module; the device comes from wxrsys (WxrDx_GetLiftedDevice). The texture
+       is recreated SHARED the first time. */
     if (!s->cdev && caller && (IsEqualGUID(iid, &IID_ID3D11Texture2D) || IsEqualGUID(iid, &IID_ID3D11Resource))) {
         HMODULE cm = NULL;
         WCHAR mp[MAX_PATH];
@@ -389,7 +392,8 @@ static HRESULT surf_begin(DSurf *s, const RECT *upd, REFIID iid, void **obj, POI
         u.bottom = s->h;
     }
     /* texture-level access: IDXGISurface (XAML's CPU rasterizer) and the D3D11 resource itself - WinUI 3's title bar
-       (Windowing.Core DCompUtil::UpdateSinglePixelSurfaceColor) asks for ID3D11Texture2D and writes it through the device context */
+       (Windowing.Core DCompUtil::UpdateSinglePixelSurfaceColor) asks for ID3D11Texture2D and writes it through the
+       device context */
     if (IsEqualGUID(iid, &IID_IDXGISurface) || IsEqualGUID(iid, &IID_IDXGISurface1) ||
         IsEqualGUID(iid, &IID_ID3D11Texture2D) || IsEqualGUID(iid, &IID_ID3D11Resource)) {
         ID3D11Texture2D *tx = s->tex;
@@ -555,7 +559,8 @@ HRESULT STDMETHODCALLTYPE dcS_BeginDrawWithClear(void *This, const RECT *upd, RE
 {
     return surf_begin(SU(This), upd, iid, obj, off, 1, 0, __builtin_return_address(0));
 }
-/* XAML 19041 DCompSurface::BeginDrawWithGutters: (rect, iid, obj, offset, gutters*); the gutters pointer is an int-sized local, never written (wine-uwp) */
+/* XAML 19041 DCompSurface::BeginDrawWithGutters: (rect, iid, obj, offset, gutters*); the gutters pointer is an
+   int-sized local, never written (wine-uwp) */
 HRESULT STDMETHODCALLTYPE dcS_BeginDrawWithGutters(void *This, const RECT *upd, REFIID iid, void **obj, POINT *off,
                                                    void *gutters)
 {
@@ -752,7 +757,8 @@ HRESULT STDMETHODCALLTYPE dcS_CopySurface(void *This, void *src, const RECT *src
     return S_OK;
 }
 
-/* WinRT ICompositionDrawingSurfaceInterop (IUnknown-derived): BeginDraw, EndDraw, Resize(SIZE), Scroll, ResumeDraw, SuspendDraw */
+/* WinRT ICompositionDrawingSurfaceInterop (IUnknown-derived): BeginDraw, EndDraw, Resize(SIZE), Scroll, ResumeDraw,
+   SuspendDraw */
 typedef struct DSInteropVtbl {
     HRESULT(STDMETHODCALLTYPE *QueryInterface)(void *, REFIID, void **);
     ULONG(STDMETHODCALLTYPE *AddRef)(void *);
@@ -770,10 +776,9 @@ static HRESULT STDMETHODCALLTYPE dsi_Resize(void *This, SIZE sz)
 }
 static const DSInteropVtbl VT_DSInterop = {hv_QI,      hv_AddRef,  hv_Release,     dcS_BeginDraw,  dcS_EndDraw,
                                            dsi_Resize, dcS_Scroll, dcS_ResumeDraw, dcS_SuspendDraw};
-/* Windows.UI.Composition.ICompositionSurfaceWrapperPartner {09AEF4AE-D045-4AF2-8F1F-320F928123F9} (IUnknown-based, slot 3 = set the
-   IDCompositionSurface the wrapper shows). 19041 XAML gives a LoadedImageSurface whose image is not decoded yet a composition surface made
-   from NO surface (DCompSurface::CreateWithNoHardware -> ICompositorPrivate5 slot 6 with NULL) and attaches the real one here once the
-   pixels exist (DCompSurface::InitializeSurface); the same call replaces the surface after a resize or a lost device. Every drawing
+/* ICompositionSurfaceWrapperPartner {09AEF4AE-...} (IUnknown-based, slot 3 = set the IDCompositionSurface the
+   wrapper shows). XAML 19041 gives a LoadedImageSurface whose image is not decoded yet a surface made from no
+   surface, and attaches the real one here once the pixels exist, or after a resize or device loss. Every drawing
    surface answers it: `fwd` is then drawn in its place (ds_of). */
 static const GUID IID_SurfaceWrapperPartner_ = {
         0x09AEF4AE, 0xD045, 0x4AF2, {0x8F, 0x1F, 0x32, 0x0F, 0x92, 0x81, 0x23, 0xF9}};
@@ -1024,7 +1029,8 @@ HRESULT STDMETHODCALLTYPE dcX_CreateCompositionSurfaceForDCompositionSurface(voi
         return E_POINTER;
     }
     *out = NULL;
-    /* no surface yet: an empty wrapper, filled through ICompositionSurfaceWrapperPartner (wp_Set). E_INVALIDARG here was a fail-fast in XAML. */
+    /* no surface yet: an empty wrapper, filled through ICompositionSurfaceWrapperPartner (wp_Set). E_INVALIDARG here
+       was a fail-fast in XAML. */
     if (!surf) {
         o = dc_create_surface(((CView *)This)->obj, 0, 0, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, 0);
         if (!o) {
@@ -1061,8 +1067,9 @@ static void sb_destroy(CObj *o)
         b->xsurf->lpVtbl->Release(b->xsurf);
     }
 }
-/* a brush's surface: ours directly, or a XAML surface (LoadedImageSurface) whose real surface XAML creates only once the image is decoded.
-   Such a surface is kept (xsurf) and resolved through its facade partner when the brush is drawn (sb_resolve). */
+/* a brush's surface: ours directly, or a XAML surface (LoadedImageSurface) whose real surface XAML creates only once
+   the image is decoded. Such a surface is kept (xsurf) and resolved through its facade partner when the brush is
+   drawn (sb_resolve). */
 static void sb_set(SBrush *b, void *v, const char *what)
 {
     CObj *o = comp_obj_of_any(v, what);
@@ -1078,10 +1085,9 @@ static void sb_set(SBrush *b, void *v, const char *what)
         b->xcheck = GetTickCount();
     }
 }
-/* The real surface behind a XAML surface is not fixed: a LoadedImageSurface answers with an empty placeholder until its image is
-   decoded and with another surface afterwards (also after a scale change or a lost device). Asking once, when the brush got the
-   surface, kept the placeholder for ever - the Store's tile icons stayed empty squares. Now the brush asks again when it is drawn:
-   every time while it has nothing to show, else every half second. */
+/* The real surface behind a XAML surface changes: a LoadedImageSurface shows an empty placeholder until its image is
+   decoded, and another surface after a scale change or device loss. The brush asks again when drawn: every time
+   while it has nothing to show, else every half second. */
 static void sb_resolve(SBrush *b)
 {
     static const GUID IID_FacadePartner = {
@@ -1290,7 +1296,8 @@ void *comp_surface_make_brush(void *rtp, SBrush *b, float x, float y, float w, f
     }
     return bb;
 }
-/* the D2D bitmap and pixel size behind a surface brush (nine-grid slicing in dcomp_render.c); NULL when it has no drawable surface */
+/* the D2D bitmap and pixel size behind a surface brush (nine-grid slicing in dcomp_render.c); NULL when it has no
+   drawable surface */
 void *comp_surface_bitmap(SBrush *b, int *w, int *h)
 {
     DSurf *s;
@@ -1305,8 +1312,8 @@ void *comp_surface_bitmap(SBrush *b, int *w, int *h)
     *h = s->h;
     return s->bmp;
 }
-/* a surface brush as an opacity mask over (0,0,w,h): its bitmap (not AddRef'd) and where it lands (the same placement as
-   comp_surface_make_brush); NULL when it has no drawable surface */
+/* a surface brush as an opacity mask over (0,0,w,h): its bitmap (not AddRef'd) and where it lands (the same
+   placement as comp_surface_make_brush); NULL when it has no drawable surface */
 void *comp_surface_mask_rect(SBrush *b, float w, float h, D2D1_RECT_F *dst, D2D1_RECT_F *src)
 {
     DSurf *s;
@@ -1327,7 +1334,8 @@ void *comp_surface_mask_rect(SBrush *b, float w, float h, D2D1_RECT_F *dst, D2D1
     src->bottom = (float)s->h;
     return s->bmp;
 }
-/* diagnostics (tree dump): has the surface been drawn (valid, version), and how many pixels have non-zero alpha (GPU copy to a staging texture) */
+/* diagnostics (tree dump): has the surface been drawn (valid, version), and how many pixels have non-zero alpha (GPU
+   copy to a staging texture) */
 int comp_surface_census(SBrush *b, int *valid, LONG *version)
 {
     DSurf *s;

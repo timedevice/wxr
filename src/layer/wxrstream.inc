@@ -1,7 +1,7 @@
-/* wxrstream.inc - shcore's CreateRandomAccessStreamOverStream (Win8+; Win7 has no shcore): a WinRT IRandomAccessStream over a COM IStream.
-   Windows.Storage's InMemoryRandomAccessStream is SHCreateMemStream + this; with a stub it kept a NULL inner stream and crashed in WriteAsync
-   once WinUI (seeing the real API set through ApiInformation) started streaming assets. The async operations complete synchronously: the work
-   is done when ReadAsync/WriteAsync/FlushAsync return, and a Completed handler is invoked as soon as it is set. Included from wxrsys.c. */
+/* wxrstream.inc - shcore's CreateRandomAccessStreamOverStream (Win8+): a WinRT IRandomAccessStream over a COM
+   IStream; Windows.Storage's InMemoryRandomAccessStream is SHCreateMemStream + this. The async operations complete
+   synchronously: the work is done when ReadAsync/WriteAsync/FlushAsync return, and a Completed handler is invoked as
+   soon as it is set. */
 
 static const GUID RS_IID_IRandomAccessStream = {
         0x905A0FE1, 0xBC53, 0x11DF, {0x8C, 0x49, 0x00, 0x1E, 0x4F, 0xC6, 0x86, 0xDA}};
@@ -21,7 +21,8 @@ static const GUID RS_IID_IContentTypeProvider = {
 #ifndef RO_E_CLOSED
 #define RO_E_CLOSED ((HRESULT)0x80000013L)
 #endif
-/* IIDs of the form {000000xx-0000-0000-C000-000000000046} other than the ones an object names are classic COM (IMarshal, ...): refused */
+/* IIDs of the form {000000xx-0000-0000-C000-000000000046} other than the ones an object names are classic COM
+   (IMarshal, ...): refused */
 static int rs_classic_com(REFIID iid)
 {
     static const BYTE t[8] = {0xC0, 0, 0, 0, 0, 0, 0, 0x46};
@@ -47,8 +48,9 @@ static HRESULT WINAPI rs_trust(void *t, int *l)
     return S_OK;
 }
 
-/* ---- completed async operation: IAsyncOperation<T> / IAsyncOperationWithProgress<T,P> share the object; IAsyncInfo is a second vtable ----
-   generic interface IIDs are owned by the callers, so any non-classic IID is answered with the operation vtable. */
+/* ---- completed async operation: IAsyncOperation<T> / IAsyncOperationWithProgress<T,P> share the object; IAsyncInfo
+   is a second vtable ---- generic interface IIDs are owned by the callers, so any non-classic IID is answered with
+   the operation vtable. */
 typedef struct {
     const void *vt_op;
     const void *vt_info;
@@ -70,8 +72,8 @@ static HRESULT WINAPI rsop_qi(void *t, REFIID iid, void **o)
     if (!memcmp(iid, &RS_IID_IAsyncInfo, 16)) {
         *o = &p->vt_info;
     }
-    /* the operation's own interfaces are parameterized (IAsyncOperation<T>...): their IIDs are SHA-1 (version 5) GUIDs. Answering every
-     non-classic IID gave the Store our vtable for another interface - it called slot 3 as Read(buf, 0x400, ...) and crashed in GetIids. */
+    /* the operation's own interfaces are parameterized, so their IIDs are SHA-1 (version 5) GUIDs; answering every
+       non-classic IID handed the Store our vtable for another interface */
     else if (!memcmp(iid, &RS_IID_IUnknown, 16) || !memcmp(iid, &RS_IID_IInspectable, 16) ||
              !memcmp(iid, &RS_IID_IAgileObject, 16) || (!rs_classic_com(iid) && (iid->Data3 >> 12) == 5)) {
         *o = p;
@@ -157,7 +159,8 @@ static HRESULT WINAPI rsop_results(void *t, void *out)
     }
     return S_OK;
 }
-/* IAsyncOperation<T>: put_Completed, get_Completed, GetResults; ...WithProgress<T,P>: put_Progress, get_Progress first */
+/* IAsyncOperation<T>: put_Completed, get_Completed, GetResults; ...WithProgress<T,P>: put_Progress, get_Progress
+   first */
 static const void *const rsop_vt_plain[] = {
         rsop_qi, rsop_ar, rsop_rl, rs_iids, rsop_name, rs_trust, rsop_put_completed, rsop_get_null, rsop_results};
 static const void *const rsop_vt_prog[] = {rsop_qi,           rsop_ar,       rsop_rl,
@@ -225,10 +228,9 @@ static HRESULT rsop_make(int progress, int kind, HRESULT hr, void *res_ptr, UINT
     return S_OK;
 }
 
-/* ---- the stream: one object, four vtables (IRandomAccessStream, IInputStream, IOutputStream, IClosable) ---- */
-/* every wrapper keeps its own position over a shared IStream (seek + read under one lock): GetInputStreamAt used IStream::Clone, which
-   Win7's file stream does not do as a real independent clone - Media Foundation's reads then ignored the requested positions and the
-   FLAC source fed the decoder from the wrong offsets (no frame was ever decoded; Media Player stuck "loading") */
+/* ---- the stream: one object, four vtables (IRandomAccessStream, IInputStream, IOutputStream, IClosable) ---- every
+   wrapper keeps its own position over a shared IStream (seek + read under one lock): Win7's file stream Clone is not
+   independent, and Media Foundation's reads then ignored their positions. */
 typedef struct {
     const void *vt_ras, *vt_in, *vt_out, *vt_cl, *vt_ct;
     LONG ref;
@@ -405,9 +407,8 @@ static HRESULT WINAPI rsa_true(void *t, boolean *v)
     }
     return S_OK;
 }
-/* IInputStream::ReadAsync(buffer, count, options, op): reads straight into the caller's buffer, which is the operation's result */
-/* IBuffer (windows.storage.streams.h): 6 get_Capacity, 7 get_Length, 8 put_Length; IBufferByteAccess (robuffer.h):
-   3 Buffer, the pointer to its bytes */
+/* IInputStream::ReadAsync(buffer, count, options, op): reads straight into the caller's buffer, which is the
+   operation's result */
 WXR_INLINE HRESULT buffer_get_Capacity(void *buf, UINT32 *capacity)
 {
     return WXR_SLOT(buf, 6, HRESULT(WINAPI *)(void *, UINT32 *))(buf, capacity);
@@ -553,8 +554,9 @@ static const void *const rs_vt_ras[] = {rsa_qi,      rsa_ar,       rsa_rl,      
 static const void *const rs_vt_in[] = {rsn_qi, rsn_ar, rsn_rl, rs_iids, rs_name, rs_trust, rsn_read};
 static const void *const rs_vt_out[] = {rso_qi, rso_ar, rso_rl, rs_iids, rs_name, rs_trust, rso_write, rso_flush};
 static const void *const rs_vt_cl[] = {rsc_qi, rsc_ar, rsc_rl, rs_iids, rs_name, rs_trust, rsc_close};
-/* IContentTypeProvider::get_ContentType: from the file name's extension (registry "Content Type", then a short list Win7 lacks), else
-   application/octet-stream. StorageFile.OpenReadAsync promises an IRandomAccessStreamWithContentType (the app cast failed without it). */
+/* IContentTypeProvider::get_ContentType: from the file name's extension (registry "Content Type", then a short list
+   Win7 lacks), else application/octet-stream. StorageFile.OpenReadAsync promises an
+   IRandomAccessStreamWithContentType. */
 static HRESULT WINAPI rst_type(void *t, void **hs)
 {
     RsStream *r = RS_FROM(t, vt_ct);
@@ -623,7 +625,8 @@ static HRESULT rs_new(IStream *s, void **o)
     *o = &r->vt_ras;
     return S_OK;
 }
-/* HRESULT CreateRandomAccessStreamOverStream(IStream *, BSOS_OPTIONS, REFIID, void **): options (BSOS_PREFERDESTINATIONSTREAM) do not matter here */
+/* HRESULT CreateRandomAccessStreamOverStream(IStream *, BSOS_OPTIONS, REFIID, void **): options
+   (BSOS_PREFERDESTINATIONSTREAM) do not matter here */
 __declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOverStream(IStream *s, int opts, REFIID iid, void **o)
 {
     void *n = NULL;
@@ -643,8 +646,9 @@ __declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOverStream(IStream 
     rs_rl_(RS_FROM(n, vt_ras));
     return hr;
 }
-/* HRESULT CreateRandomAccessStreamOnFile(PCWSTR path, FileAccessMode mode, REFIID, void **): mode 0 Read, 1 ReadWrite (opens or creates,
-   no truncation - Windows.Storage sets Size itself). A Win7 shlwapi file stream wrapped like any other IStream. */
+/* HRESULT CreateRandomAccessStreamOnFile(PCWSTR path, FileAccessMode mode, REFIID, void **): mode 0 Read, 1
+   ReadWrite (opens or creates, no truncation - Windows.Storage sets Size itself). A Win7 shlwapi file stream wrapped
+   like any other IStream. */
 __declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOnFile(LPCWSTR path, DWORD mode, REFIID iid, void **o)
 {
     typedef HRESULT(WINAPI * PSF)(LPCWSTR, DWORD, DWORD, BOOL, IStream *, IStream **);
@@ -664,7 +668,8 @@ __declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOnFile(LPCWSTR path
     if (!sf) {
         return E_NOTIMPL;
     }
-    /* ReadWrite: open the existing file, else create it (fCreate=TRUE without STGM_CREATE fails on an existing file: 0x80070050) */
+    /* ReadWrite: open the existing file, else create it (fCreate=TRUE without STGM_CREATE fails on an existing file:
+       0x80070050) */
     if (mode) {
         hr = sf(path, STGM_READWRITE | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, NULL, &st);
         if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
@@ -681,10 +686,9 @@ __declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOnFile(LPCWSTR path
          (unsigned long)hr);
     return hr;
 }
-/* shcore #100 SHManagedCreateStreamOnFile(path, grfMode, attributes, fCreate, IStream *template, DWORD flags, IStream **out):
-   SHCreateStreamOnFileEx plus a flags DWORD (19041 windows.storage InitializeFileHandlerWithStream passes 7 arguments: NULL template,
-   flags 0/1/0x11). Win10 windows.storage opens files for property handlers with it. Win10 shcore's own needs an oplock provider Win7
-   lacks, so the loader binds this one (forced list); with 6 parameters `flags` was taken for the out pointer (an access violation). */
+/* shcore #100 SHManagedCreateStreamOnFile(path, grfMode, attributes, fCreate, IStream *template, DWORD flags,
+   IStream **out): SHCreateStreamOnFileEx plus a flags DWORD (windows.storage passes 7 arguments). Win10 shcore's own
+   needs an oplock provider Win7 lacks, so the loader binds this one (forced list). */
 __declspec(dllexport) HRESULT WINAPI SHManagedCreateStreamOnFile(LPCWSTR path, DWORD mode, DWORD attrs, BOOL create,
                                                                  IStream *tmpl, DWORD flags, IStream **out)
 {
@@ -703,14 +707,14 @@ __declspec(dllexport) HRESULT WINAPI SHManagedCreateStreamOnFile(LPCWSTR path, D
     if (!sf) {
         return E_NOTIMPL;
     }
-    /* read-only opens share everything: Win10 asks "deny write" and relies on oplocks (which Win7 has no provider for here) to step aside;
-     with a plain deny-write open, reading tags of the track being played failed with a sharing violation (0x80070020) */
+    /* read-only opens share everything: Win10 asks "deny write" and relies on oplocks to step aside, which Win7 has
+       no provider for here (reading tags of the playing track failed) */
     if ((mode & 3) == STGM_READ && !create) {
         mode = (mode & ~0x70u) | STGM_SHARE_DENY_NONE;
     }
-    /* STGM_TRANSACTED (property handlers writing tags: windows.storage opens with 0x10012): Win10 shcore's file stream supports it (writes
-     to a copy, swapped in on Commit); Win7's SHCreateStreamOnFileEx accepts the flag and then refuses Commit (STG_E_ACCESSDENIED) - Media
-     Player's FLAC rip failed at 100 % when it tagged the file. Writes go straight to the file instead (the FLAC handler rewrites in place). */
+    /* STGM_TRANSACTED (property handlers writing tags): Win7's SHCreateStreamOnFileEx accepts the flag and then
+       refuses Commit (STG_E_ACCESSDENIED). Writes go straight to the file instead (the FLAC handler rewrites in
+       place). */
     else if ((mode & 3) != STGM_READ && (mode & STGM_TRANSACTED)) {
         mode &= ~(DWORD)STGM_TRANSACTED;
         {
@@ -730,17 +734,16 @@ __declspec(dllexport) HRESULT WINAPI SHManagedCreateStreamOnFile(LPCWSTR path, D
     }
     return hr;
 }
-/* shcore #115 (named via ordmap): same as above, the access mode is the first DWORD of an options struct (19041 shcore reads only that
-   for the mode; the rest goes to its internal open and is ignored here) */
+/* shcore #115 (named via ordmap): as above, with the access mode as the first DWORD of an options struct (the rest
+   is ignored here) */
 __declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOnFileWithOptions(LPCWSTR path, const DWORD *opts,
                                                                                REFIID iid, void **o)
 {
     return CreateRandomAccessStreamOnFile(path, opts ? opts[0] : 0, iid, o);
 }
-/* HRESULT CreateStreamOverRandomAccessStream(IUnknown *ras, REFIID, void **): the reverse - a COM IStream over a WinRT IRandomAccessStream.
-   App Installer opens the package file as a StorageFile stream and hands this IStream to AppxPackaging's bundle reader; as a logging thunk
-   it returned S_OK with no stream ("Cannot open app package: error in parsing", CreateBundleReader -> E_POINTER). Our streams carry the
-   IStream they were made over: that one is returned, at the random-access stream's current position. Foreign streams are refused. */
+/* CreateStreamOverRandomAccessStream(IUnknown *ras, REFIID, void **): the reverse, a COM IStream over a WinRT
+   IRandomAccessStream (App Installer hands one to AppxPackaging's bundle reader). Our streams carry the IStream they
+   were made over: that one is returned, at the stream's current position. Foreign streams are refused. */
 __declspec(dllexport) HRESULT WINAPI CreateStreamOverRandomAccessStream(IUnknown *ras, REFIID iid, void **o)
 {
     IStream *s = NULL;
@@ -776,7 +779,8 @@ __declspec(dllexport) HRESULT WINAPI CreateStreamOverRandomAccessStream(IUnknown
          *(const void **)ras == (const void *)rs_vt_ras ? "WXR stream" : "foreign stream", (unsigned long)hr);
     return hr;
 }
-/* the WXR stream behind any of its interface pointers (IRandomAccessStream, IInputStream, IOutputStream, IClosable, IContentTypeProvider) */
+/* the WXR stream behind any of its interface pointers (IRandomAccessStream, IInputStream, IOutputStream, IClosable,
+   IContentTypeProvider) */
 static RsStream *rs_of(void *p)
 {
     const void *vt = p ? *(const void **)p : NULL;
@@ -797,10 +801,10 @@ static RsStream *rs_of(void *p)
     }
     return NULL;
 }
-/* shcore #116 RandomAccessStreamCopyAsync(IInputStream *src, IOutputStream *dst, UINT64 bytes, DWORD options, REFIID, void **op):
-   Windows.Storage's RandomAccessStream.CopyAsync / CopySizeAsync (options 0) / CopyAndCloseAsync (3 = close source 1 | destination 2).
-   As a logging thunk it returned S_OK with no operation (App Installer vanished right after). Done synchronously between WXR streams
-   (each wrapper keeps its own position over its IStream); the operation is born completed with the byte count (UINT64). */
+/* shcore #116 RandomAccessStreamCopyAsync(IInputStream *src, IOutputStream *dst, UINT64 bytes, DWORD options,
+   REFIID, void **op): RandomAccessStream.CopyAsync / CopySizeAsync (options 0) / CopyAndCloseAsync (3 = close source
+   1 | destination 2). Done synchronously between WXR streams; the operation is born completed with the byte count
+   (UINT64). */
 __declspec(dllexport) HRESULT WINAPI RandomAccessStreamCopyAsync(IUnknown *src, IUnknown *dst, UINT64 bytes,
                                                                  DWORD options, REFIID iid, void **op)
 {

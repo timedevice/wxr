@@ -13,8 +13,9 @@
  * The XAML-side object is a CompositionPropertySet whose "Matrix" is refreshed from the section at each composition tick. */
 #include "dcomp_priv.h"
 
-/* kind: 0 manipulation transform, 1 anything else (an inert object: DM's viewport interaction {6a432e05}, whose methods are all setters),
-   2 shared visual (#1040 DCompositionCreateSharedVisualHandle; vis = the one visual every opener gets - same process) */
+/* kind: 0 manipulation transform, 1 anything else (an inert object: DM's viewport interaction {6a432e05}, whose
+   methods are all setters), 2 shared visual (#1040 DCompositionCreateSharedVisualHandle; vis = the one visual every
+   opener gets - same process) */
 typedef struct DmShared {
     volatile LONG ver;
     int kind;
@@ -112,8 +113,9 @@ static HRESULT STDMETHODCALLTYPE mt_pan(MtObj *t, float x, float y, float z)
 }
 static const void *const VT_MT[] = {(void *)mt_qi,    (void *)mt_addref, (void *)mt_release, (void *)mt_translation,
                                     (void *)mt_scale, (void *)mt_center, (void *)mt_pan};
-/* every other shared object: slots beyond IUnknown log their index. The opened transform (Win10 CSharedManipulationTransformProxy) has
-   no methods of its own, so a call there is a surprise (E_NOTIMPL); the interaction's are setters (S_OK). */
+/* every other shared object: slots beyond IUnknown log their index. The opened transform (Win10
+   CSharedManipulationTransformProxy) has no methods of its own, so a call there is a surprise (E_NOTIMPL); the
+   interaction's are setters (S_OK). */
 #define SH_SLOT(n)                                                                        \
     static HRESULT STDMETHODCALLTYPE sh_slot##n(MtObj *t)                                 \
     {                                                                                     \
@@ -218,9 +220,9 @@ HRESULT STDMETHODCALLTYPE dcD_OpenSharedResourceHandle(void *This, IUnknown *res
     return S_OK;
 }
 /* ---- IDCompositionDevice CreateEffectGroup (slot 21 of Desktop/Dev3/Interop, 23 of Dev1) ----
-   IDCompositionEffectGroup {A7929A74-E6B2-4BD6-8B95-4040119CA34D} : IDCompositionEffect {EC81B08F-...} : IUnknown:
-   3 SetOpacity(animation), 4 SetOpacity(float), 5 SetTransform3D(transform). WinUI 3's title bar (Windowing.Core) creates one per
-   caption button. KNOWN GAP: accepted and stored, not yet applied when a visual's SetEffect gets it. */
+   IDCompositionEffectGroup {A7929A74-...}: 3 SetOpacity(animation), 4 SetOpacity(float), 5
+   SetTransform3D(transform). WinUI 3's title bar creates one per caption button. Known gap: stored, not yet applied
+   by a visual's SetEffect. */
 typedef struct EffGroup {
     const void *const *vt;
     LONG ref;
@@ -297,11 +299,10 @@ HRESULT STDMETHODCALLTYPE dcD_CreateEffectGroup(void *This, void **out)
     return S_OK;
 }
 
-/* ---- shared visuals (WinUI 3) ----
-   Windows App SDK's FrameworkUdk (DCompPrivates_CreateSharedVisualHandle) calls system dcomp #1040 DCompositionCreateSharedVisualHandle
-   (HANDLE *out) (name from Win10 19045 dcomp.pdb), then opens the handle on its system devices with the interop device's slot 29
-   OpenSharedResource(handle, riid, out) (DCompPrivates_OpenSharedDCompositionObject). On Win10 that is a DWM-side visual several devices
-   share; here every device lives in this process, so the section just carries the pointer of one visual all openers get. */
+/* ---- shared visuals (WinUI 3) ---- FrameworkUdk calls system dcomp #1040
+   DCompositionCreateSharedVisualHandle(HANDLE *out) and opens the handle on its devices with the interop device's
+   slot 29 OpenSharedResource(handle, riid, out). On Win10 that is a DWM-side visual several devices share; here
+   every device lives in this process, so the section just carries the pointer of one visual all openers get. */
 HRESULT WINAPI dcOrd_1040(HANDLE *out)
 {
     HANDLE sec;
@@ -329,10 +330,9 @@ HRESULT STDMETHODCALLTYPE dcD_CreateVisual(void *This, void **out);
 HRESULT STDMETHODCALLTYPE dcV_AddVisual(void *This, void *child, BOOL above, void *ref);
 HRESULT STDMETHODCALLTYPE dcV_RemoveAllVisuals(void *This);
 extern const GUID DCIID_Target, DCIID_Visual;
-/* The same handle opened as IDCompositionTarget (Microsoft.UI.Input dcomptarget.cpp): the content side's target. SetRoot(v) makes v
-   the only child of the shared visual, which the host side has placed in its HWND target's tree. */
-/* Several targets can feed one shared visual (WinUI 3: the XAML content through the interop device, the system backdrop through the
-   WinRT compositor's ICompositorPartner): each replaces only its own child. bottom = insert below the others (backdrops). */
+/* The same handle opened as IDCompositionTarget (the content side): SetRoot(v) makes v a child of the shared visual,
+   which the host side has placed in its HWND target's tree. Several targets can feed one shared visual (XAML
+   content, system backdrop): each replaces only its own child. bottom = insert below the others (backdrops). */
 HRESULT STDMETHODCALLTYPE dcV_RemoveVisual(void *This, void *child);
 typedef struct ShTarget {
     const void *const *vt;
@@ -411,9 +411,9 @@ static HRESULT STDMETHODCALLTYPE sht_setroot(ShTarget *t, void *root)
     return sht_set(t, root);
 }
 static const void *const VT_SHT[] = {(void *)sht_qi, (void *)sht_addref, (void *)sht_release, (void *)sht_setroot};
-/* the WinRT side: ICompositorPartner {4BA72EC1} slot 8 OpenSharedTargetFromHandle(HANDLE, IVisualTargetPartner **) (FrameworkUdk
-   DCompPrivates_OpenAndAttachSharedTarget, used by WinUI 3's system backdrop): IUnknown-based, slot 4 = SetRoot(IVisual *); slot 3
-   unknown (logged). */
+/* the WinRT side: ICompositorPartner {4BA72EC1} slot 8 OpenSharedTargetFromHandle(HANDLE, IVisualTargetPartner **)
+   (FrameworkUdk DCompPrivates_OpenAndAttachSharedTarget, used by WinUI 3's system backdrop): IUnknown-based, slot 4
+   = SetRoot(IVisual *); slot 3 unknown (logged). */
 static HRESULT STDMETHODCALLTYPE vtp_qi(ShTarget *t, REFIID r, void **p)
 {
     char g[40];
@@ -564,17 +564,18 @@ HRESULT STDMETHODCALLTYPE dcD_OpenSharedResource(void *This, HANDLE h, REFIID ii
     return S_OK;
 }
 
-/* slot 43, Win10's second OpenSharedResource overload (handle, unknown - 0 so far, iid, out): DirectManipulation opens its viewport
-   interaction {6a432e05} this way */
+/* slot 43, Win10's second OpenSharedResource overload (handle, unknown - 0 so far, iid, out): DirectManipulation
+   opens its viewport interaction {6a432e05} this way */
 HRESULT STDMETHODCALLTYPE dcD_OpenSharedResource2(void *This, HANDLE h, void *unk, REFIID iid, void **out)
 {
     if (unk) {
         comp_log("manip: OpenSharedResource#43 second argument %p\n", unk);
     }
     return dcD_OpenSharedResource(This, h, iid, out);
-} /* interop device slots 38..41 (Win10 dcomp.pdb IDCompositionDesktopDevicePartner6): DirectManipulation's viewport interaction and its
-   touch / touchpad / pen configurations (this, 1, 0xFFFFFFFF, value, out). Input reaches DM through the dispatch hooks here, not
-   through DWM, so these are inert objects whose setters log and succeed. */
+    /* interop device slots 38..41 (IDCompositionDesktopDevicePartner6): DirectManipulation's viewport interaction and
+   its touch / touchpad / pen configurations (this, 1, 0xFFFFFFFF, value, out). Input reaches DM through the dispatch
+   hooks, not through DWM, so these are inert objects whose setters log and succeed. */
+}
 static HRESULT inert_new(const char *what, void **out)
 {
     static LONG n;
@@ -655,8 +656,8 @@ static void links_lock(int on)
         LeaveCriticalSection(&g_links_cs);
     }
 }
-/* Matrix4x4 (row vectors, translation in M41..M43): scale about the center point, then the translation. DM writes the same offset into
-   translation and pan (_SetManipulationTransform), so pan is not added again. */
+/* Matrix4x4 (row vectors, translation in M41..M43): scale about the center point, then the translation. DM writes
+   the same offset into translation and pan (_SetManipulationTransform), so pan is not added again. */
 static void mt_matrix(const DmShared *s, float *m)
 {
     memset(m, 0, 16 * sizeof(float));
@@ -668,8 +669,9 @@ static void mt_matrix(const DmShared *s, float *m)
     m[13] = s->c[1] - s->c[1] * s->s[1] + s->t[1];
     m[14] = s->t[2];
 }
-/* what expressions read from the transform: "Matrix" (XAML's content placement) and the components XAML binds the ScrollViewer
-   manipulation property set to ("manipTransform.Translation+offset" -> Translation, likewise Pan, CenterPoint; "manipTransform.Scale") */
+/* what expressions read from the transform: "Matrix" (XAML's content placement) and the components XAML binds the
+   ScrollViewer manipulation property set to ("manipTransform.Translation+offset" -> Translation, likewise Pan,
+   CenterPoint; "manipTransform.Scale") */
 static void mt_publish(CObj *ps, const DmShared *s)
 {
     float m[16];
@@ -741,16 +743,17 @@ void dcomp_manip_tick(CObj *comp)
     }
     links_lock(0);
 }
-/* dc_commit: DM commits its own device after moving content; XAML must then tick so the new matrix reaches the screen */
+/* dc_commit: DM commits its own device after moving content; XAML must then tick so the new matrix reaches the
+   screen */
 int dcomp_manip_take_dirty(void)
 {
     return InterlockedExchange(&g_dm_dirty, 0) != 0;
 }
 
-/* ---- commit completion events ----
-   DirectManipulation hands its device an event (IDCompositionDeviceInternal slot 8) and paces its inertia / animation frames on it.
-   Win10 signals it once the commit has been composed, about one frame later; signalling it at once let DM commit thousands of
-   times a second. It is now signalled once at registration (nothing pending) and 16 ms after every commit of that device. */
+/* ---- commit completion events ---- DirectManipulation hands its device an event (IDCompositionDeviceInternal slot
+   8) and paces its inertia frames on it. Win10 signals it about one frame after the commit is composed; signalling
+   at once let DM commit thousands of times a second. It is signalled once at registration and 16 ms after every
+   commit of that device. */
 typedef struct {
     CObj *comp;
     HANDLE ev;

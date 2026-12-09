@@ -50,7 +50,8 @@ static void pattr_str(char *o, size_t n, const void *pa)
               (unsigned long long)*(SIZE_T *)(u + 8), (unsigned long long)*(SIZE_T *)(u + 10),
               (unsigned long long)*(SIZE_T *)(u + 12), (unsigned long long)*(SIZE_T *)(u + 14), *(ULONG *)(u + 16));
 }
-/* ALPC port names: a non-elevated user cannot create ports in (Sessions\N\)BaseNamedObjects (STATUS_PRIVILEGE_NOT_HELD); \RPC Control is where Win7 user-mode ALPC servers live */
+/* ALPC port names: a non-elevated user cannot create ports in (Sessions\N\)BaseNamedObjects
+   (STATUS_PRIVILEGE_NOT_HELD); \RPC Control is where Win7 user-mode ALPC servers live */
 static OBJA *alpc_remap(const OBJA *in, OBJA *out, USTR_ *us, WCHAR *buf, size_t cap)
 {
     USTR_ *n = in ? (USTR_ *)in->ObjectName : NULL;
@@ -140,9 +141,9 @@ __declspec(dllexport) NTSTATUS NTAPI NtAlpcConnectPortEx(PHANDLE h, OBJA *conn, 
     }
     return st;
 }
-/* Plain NtAlpcConnectPort (Win7 has it natively). Forced so the client gets the same name remap as NtAlpcCreatePort below: WinUI 3's
-   CoreMessagingXP runs its registrar in-process, creates "\Sessions\N\BaseNamedObjects\CoreMessagingRegistrar-..." (we move it to
-   \RPC Control\) and then connects with this plain form under the original name -> not found -> CFlat abandonment. */
+/* Plain NtAlpcConnectPort, forced so the client gets the same name remap as NtAlpcCreatePort below: WinUI 3's
+   CoreMessagingXP creates its registrar port in BaseNamedObjects (moved to \RPC Control\) and then connects under
+   the original name. */
 __declspec(dllexport) NTSTATUS NTAPI NtAlpcConnectPort(PHANDLE h, USTR_ *name, OBJA *client, PVOID pattr, ULONG flags,
                                                        PVOID sid, PVOID cmsg, PULONG blen, PVOID outA, PVOID inA,
                                                        PLARGE_INTEGER to)
@@ -267,9 +268,8 @@ __declspec(dllexport) UINT32 WINAPI GetFeatureVariant(UINT32 id, int usage, UINT
     return 0;
 }
 
-/* ---------------- misc api sets ---------------- */
-/* quirk 0x20046: XAML's desktop input path (CJupiterWindow::UseCoreWindowSubclassedEvents) subclasses the CoreWindow and reads WM_POINTER*
-   itself; without it XAML never subscribes to pointer input (wine-uwp "Clicks work"). Every other quirk stays off. */
+/* ---------------- misc api sets ---------------- quirk 0x20046: XAML's desktop input path subclasses the CoreWindow
+   and reads WM_POINTER* itself; without it XAML never subscribes to pointer input. Every other quirk stays off. */
 __declspec(dllexport) BOOL WINAPI QuirkIsEnabled(PVOID q)
 {
     static volatile LONG n;
@@ -377,13 +377,11 @@ __declspec(dllexport) HRESULT WINAPI SHLoadIndirectString(PCWSTR src, PWSTR out,
     }
     return f ? f(src, out, cch, reserved) : E_NOTIMPL;
 }
-/* SHTaskPoolQueueTask (shcore, Win8+): runs an IComPoolTask (IUnknown + void Run()) on a shell pool thread. Win10 windows.storage creates
-   its broker statics (KnownFolders.MusicLibrary ...) this way and reads the result right after the call. The task runs inline on the
-   calling thread: a temporary STA thread died with the object's apartment (0x80010012 when the result was unmarshalled).
-   Args seen: (pool 5, flags 0x21, apartment|0x40000000, NULL, task, NULL). */
-/* Only the 0x20 flag (seen with 0x21: the caller waits for the result) runs inline. Every other call is fire-and-forget and goes to a worker
-   thread: run inline, XAML's window-activation material-policy task waited on the very UI thread that queued it (deadlock when a file dialog
-   opened). */
+/* SHTaskPoolQueueTask (shcore, Win8+): runs an IComPoolTask (IUnknown + void Run()) on a shell pool thread. Win10
+   windows.storage creates its broker statics this way and reads the result right after the call. Args seen: (pool 5,
+   flags 0x21, apartment|0x40000000, NULL, task, NULL). Flag 0x20 (the caller waits) runs the task inline, as a
+   temporary STA thread died with the object's apartment; every other call goes to a worker thread, since XAML's
+   material-policy task waits on the UI thread that queued it. */
 static DWORD WINAPI tp_worker(void *task)
 {
     typedef void(STDMETHODCALLTYPE * RUN)(void *);
@@ -411,9 +409,9 @@ __declspec(dllexport) HRESULT WINAPI SHTaskPoolQueueTask(DWORD pool, DWORD flags
         return E_INVALIDARG;
     }
     vt = WXR_VTBL(task);
-    /* flags 0x20 = the caller waits for the task. Apartment 0 = the pool's MTA: from an STA caller it runs on an MTA worker while the caller
-     waits pumping COM (windows.storage CStorageQueryServer::GetItemCount from the UI thread: inline on the STA its data-layer objects
-     answered E_NOINTERFACE -> Media Player's "Open folder" crashed). Other apartments (0x21 broker statics ...) stay inline. */
+    /* flags 0x20 = the caller waits for the task. Apartment 0 = the pool's MTA: from an STA caller it runs on an MTA
+       worker while the caller waits pumping COM (inline on the STA, windows.storage's data-layer objects answered
+       E_NOINTERFACE). Other apartments (0x21 broker statics ...) stay inline. */
     if ((flags & 0x20) && apt == 0) {
         APTTYPE at = APTTYPE_MTA;
         APTTYPEQUALIFIER aq;
@@ -460,8 +458,8 @@ __declspec(dllexport) HRESULT WINAPI GetSecurityInfo_stub(void)
         STUB_LOG(#name);                         \
         return ERROR_NO_PACKAGE_ID;              \
     }
-/* Media Foundation policy queries (Win10 mfplat/Windows.Media). A stub's E_NOTIMPL made MFStartup fail, and every MF object then answered
-   MF_E_SHUTDOWN ("Media Player cannot start"). Codec loading: 0 = all codecs allowed. Media behaviours: callers pre-zero the BOOL, so S_OK = "not enabled". */
+/* Media Foundation policy queries (Win10 mfplat): an E_NOTIMPL made MFStartup fail. Codec loading: 0 = all codecs
+   allowed. Media behaviours: callers pre-zero the BOOL, so S_OK = "not enabled". */
 __declspec(dllexport) LONG WINAPI AppPolicyGetMediaFoundationCodecLoading(HANDLE token, int *policy)
 {
     (void)token;
@@ -476,8 +474,8 @@ __declspec(dllexport) HRESULT WINAPI IsMediaBehaviorEnabled(void *behavior, void
     (void)enabled;
     return S_OK;
 }
-/* Store media extensions (codec packages): none on Win7. The stub's "success" with a NULL factory crashed mfplat's
-   CStoreByteStreamRegistrar while the source resolver looked up the FLAC handler. */
+/* Store media extensions (codec packages): none on Win7. The stub's success with a NULL factory crashed mfplat's
+   CStoreByteStreamRegistrar. */
 __declspec(dllexport) HRESULT WINAPI GetMediaExtensionCommunicationFactory(void **out)
 {
     if (out) {
@@ -485,8 +483,8 @@ __declspec(dllexport) HRESULT WINAPI GetMediaExtensionCommunicationFactory(void 
     }
     return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
 }
-/* the other CompPkgSup entry points (mfplat's call sites: (0, HSTRING category, IVector<IPropertySet> **out) for the package info):
-   no media component packages either - failures, which the callers handle; the stubs' S_OK with NULL results crashed */
+/* the other CompPkgSup entry points ((0, HSTRING category, IVector<IPropertySet> **out)): no media component
+   packages either - failures, which the callers handle */
 __declspec(dllexport) HRESULT WINAPI GetMediaComponentPackageInfo(void *a, void *b, void **out)
 {
     (void)a;
@@ -520,14 +518,15 @@ __declspec(dllexport) HRESULT WINAPI RequireNetworkDuringMediaTaskCompletion(DWO
     (void)b;
     return S_OK;
 }
-/* GetCurrentPackageInfo/2/3, the *Context APIs, GetStagedPackagePathByFullName(2), AppXGetOSMaxVersionTested: see wxrpackage.inc */
-/* GetPackageResourcesProperty is implemented with the package manifest properties in wxrpackage.inc. */
+/* GetCurrentPackageInfo/2/3, the *Context APIs, GetStagedPackagePathByFullName(2), AppXGetOSMaxVersionTested: see
+   wxrpackage.inc GetPackageResourcesProperty is implemented with the package manifest properties in wxrpackage.inc. */
 PKGSTUB(GetSystemMetadataPathForPackage)
 PKGSTUB(GetPackageStatusForUser)
 PKGSTUB(GetStagedPackageOrigin)
 
-/* Win10 keeps the user's language list under HKCU\Control Panel\International\User Profile (Languages = REG_MULTI_SZ, one subkey per language); Win7 has no such key,
-   so WinRT ApplicationLanguages / MRM resource lookups would see an empty list. Create it once from the Win7 UI language (+ en-US as the fallback). */
+/* Win10 keeps the user's language list under HKCU\Control Panel\International\User Profile (Languages =
+   REG_MULTI_SZ, one subkey per language); Win7 has no such key. Created once from the Win7 UI language (+ en-US as
+   the fallback). */
 static void ensure_user_profile_languages(void)
 {
     static LONG done;
@@ -590,7 +589,8 @@ static void ensure_user_profile_languages(void)
     RegCloseKey(k);
     (void)i;
 }
-/* OpenGlobalizationUserSettingsKey(REGSAM sam, PCWSTR subkey|NULL, HKEY *out): HKCU\Control Panel\International[\subkey] */
+/* OpenGlobalizationUserSettingsKey(REGSAM sam, PCWSTR subkey|NULL, HKEY *out): HKCU\Control
+   Panel\International[\subkey] */
 __declspec(dllexport) LONG WINAPI OpenGlobalizationUserSettingsKey(DWORD sam, const WCHAR *sub, HKEY *out)
 {
     WCHAR path[260];
@@ -610,7 +610,8 @@ __declspec(dllexport) LONG WINAPI SRCacheContext_Open(void)
     return (LONG)0x80070426;
 }
 
-/* Win10 lets PROCESS_QUERY_LIMITED_INFORMATION handles be used for GetModuleFileNameEx etc.; Win7 needs query+vm_read */
+/* Win10 lets PROCESS_QUERY_LIMITED_INFORMATION handles be used for GetModuleFileNameEx etc.; Win7 needs
+   query+vm_read */
 __declspec(dllexport) HANDLE WINAPI OpenProcess(DWORD access, BOOL inh, DWORD pid)
 {
     typedef HANDLE(WINAPI * F)(DWORD, BOOL, DWORD);
@@ -642,7 +643,8 @@ static HRESULT prof_copy(const WCHAR *src, WCHAR *buf, DWORD cch)
     memcpy(buf, src, (n + 1) * sizeof(WCHAR));
     return S_OK;
 }
-/* GetBasicProfileFolderPath(type, token, buf, cch): 1 Users, 2 Default, 3 Public, 4 ProgramData, 5/6 user profile, 7 AppData, 8 Local AppData */
+/* GetBasicProfileFolderPath(type, token, buf, cch): 1 Users, 2 Default, 3 Public, 4 ProgramData, 5/6 user profile, 7
+   AppData, 8 Local AppData */
 __declspec(dllexport) HRESULT WINAPI GetBasicProfileFolderPath(DWORD type, HANDLE tok, WCHAR *buf, DWORD cch)
 {
     WCHAR v[MAX_PATH], t[MAX_PATH], *s;
@@ -706,7 +708,8 @@ __declspec(dllexport) HRESULT WINAPI GetAppContainerSpecificSubPath(void *id, vo
     CreateDirectoryW(p, NULL);
     return prof_copy(p, buf, cch);
 }
-/* GetAppContainerRegistryHandleFromName(name, reserved, subpath, sam, HKEY*): HKCU\Software\WXR\AppContainer\<name>\<subpath> */
+/* GetAppContainerRegistryHandleFromName(name, reserved, subpath, sam, HKEY*):
+   HKCU\Software\WXR\AppContainer\<name>\<subpath> */
 __declspec(dllexport) HRESULT WINAPI GetAppContainerRegistryHandleFromName(const WCHAR *name, void *res,
                                                                            const WCHAR *sub, DWORD sam, HKEY *out)
 {

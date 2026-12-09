@@ -2,9 +2,10 @@
 #include "comp_types.h"
 #include <stdarg.h>
 
-/* ---------------- logging (same file and format as wxrrt's rt_log; we never delete it) ---------------- */
-/* The UI and render threads log while holding g_logcs, so a slow log slows composition (a huge log once changed the Store's
-   behaviour). Hence: one handle kept open, the file is moved to .old when over 32 MB at start, and at most 64 MB per process. */
+/* ---------------- logging (same file and format as wxrrt's rt_log; we never delete it) ---------------- The UI and
+   render threads log while holding g_logcs, so a slow log slows composition (a huge log once changed the Store's
+   behaviour). Hence: one handle kept open, the file is moved to .old when over 32 MB at start, and at most 64 MB per
+   process. */
 static CRITICAL_SECTION g_logcs;
 static INIT_ONCE g_logonce = INIT_ONCE_STATIC_INIT;
 static WCHAR g_logpath[MAX_PATH];
@@ -160,7 +161,8 @@ CObj *comp_new(int cls, CObj *comp)
     size_t sz = g_impl[cls].size, vo;
     CObj *o;
     char *mem;
-    /* a base's init writes its own extension: size by the largest in the chain (classes added without a size of their own overran into the views) */
+    /* a base's init writes its own extension: size by the largest in the chain (classes added without a size of
+       their own overran into the views) */
     {
         int b;
         for (b = g_cd[cls].base; b >= 0; b = g_cd[b].base) {
@@ -231,8 +233,9 @@ void comp_release(CObj *o)
         comp_destroy(o);
     }
 }
-/* the object behind a caller-supplied interface, or NULL when the interface is not one of ours (its vtable lies outside this module):
-   XAML hands out its own ICompositionSurface implementations (LoadedImageSurface), which have no CView layout to unwrap. */
+/* the object behind a caller-supplied interface, or NULL when the interface is not one of ours (its vtable lies
+   outside this module): XAML hands out its own ICompositionSurface implementations (LoadedImageSurface), which have
+   no CView layout to unwrap. */
 CObj *comp_obj_of_any(void *iface, const char *what)
 {
     static BYTE *lo, *hi;
@@ -252,12 +255,13 @@ CObj *comp_obj_of_any(void *iface, const char *what)
     }
     vt = *(const BYTE **)iface;
     if (lo && (vt < lo || vt >= hi)) {
-        /* 19041 XAML's LoadedImageSurface (and other XAML-made surfaces) implement the private
-           facade interface {3C1C3D30-7C6F-40C2-8943-B151F36EE08D} (DirectUI::LoadedImageSurface::QueryInterfaceImpl, object + 0xC8): slot 6 = GetRealSurface
-           (NOT {0020BF06-9182-4CB7-8A6C-BD15873899EB}: that is the class's internal identity; its slot 6 is an
-           unrelated C++ virtual that ran DependencyObject::GetValue on our stack slot - E_UNEXPECTED or a crash in CClassInfo::IsEnum),
-           the composition surface XAML created through us (its DCompSurface keeps it alive, so the reference is dropped here; callers
-           comp_assign/addref the CObj). The same object later receives the decoded pixels. */
+        /* 19041 XAML's LoadedImageSurface (and other XAML-made surfaces) implement the private facade interface
+           {3C1C3D30-7C6F-40C2-8943-B151F36EE08D} (DirectUI::LoadedImageSurface::QueryInterfaceImpl, object + 0xC8):
+           slot 6 = GetRealSurface (NOT {0020BF06-9182-4CB7-8A6C-BD15873899EB}: that is the class's internal
+           identity; its slot 6 is an unrelated C++ virtual that ran DependencyObject::GetValue on our stack slot -
+           E_UNEXPECTED or a crash in CClassInfo::IsEnum), the composition surface XAML created through us (its
+           DCompSurface keeps it alive, so the reference is dropped here; callers comp_assign/addref the CObj). The
+           same object later receives the decoded pixels. */
         static const GUID IID_FacadePartner = {
                 0x3C1C3D30, 0x7C6F, 0x40C2, {0x89, 0x43, 0xB1, 0x51, 0xF3, 0x6E, 0xE0, 0x8D}};
         IUnknown *fp = NULL;
@@ -533,7 +537,8 @@ static const AFVtbl VT_AF = {cv_QI,      cv_AddRef, cv_Release, cv_GetIids, cv_G
                              af_Activate};
 static CObj *g_fact[CLS__COUNT];
 #ifdef DCOMP_BUILD
-/* IInteropCompositorFactoryPartner on the Compositor *factory* (dcomp_main.c): XAML gets its interop compositor through it */
+/* IInteropCompositorFactoryPartner on the Compositor *factory* (dcomp_main.c): XAML gets its interop compositor
+   through it */
 HRESULT STDMETHODCALLTYPE dc_ifp_create(void *This, IUnknown *dev, IUnknown *cb, REFIID iid, void **out);
 HRESULT STDMETHODCALLTYPE dc_ifp_check(void *This, boolean *interop, boolean *expose);
 static const GUID IID_InteropCompositorFactoryPartner_ = {

@@ -1,5 +1,6 @@
 #pragma once
-/* dcomp_priv.h - internals of dcomp.dll (front end over the composition scene graph, rendering with Direct2D 1.1 on a Direct3D 11 device) */
+/* dcomp_priv.h - internals of dcomp.dll (front end over the composition scene graph, rendering with Direct2D 1.1 on
+   a Direct3D 11 device) */
 #define COBJMACROS
 #include "comp_types.h"
 #include <d3d11.h>
@@ -8,7 +9,8 @@
 #include <d2d1helper.h>
 #include <float.h>
 
-/* mingw's D2D 1.1 header only generates macros for the methods ID2D1DeviceContext adds; the inherited ID2D1RenderTarget ones go through Base */
+/* mingw's D2D 1.1 header only generates macros for the methods ID2D1DeviceContext adds; the inherited
+   ID2D1RenderTarget ones go through Base */
 #define DCB_(m, dc, ...)                              ((dc)->lpVtbl->Base.m((ID2D1RenderTarget *)(dc), ##__VA_ARGS__))
 #define DCB_BeginDraw(dc)                             DCB_(BeginDraw, dc)
 #define DCB_EndDraw(dc, a, b)                         DCB_(EndDraw, dc, a, b)

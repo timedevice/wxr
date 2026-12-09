@@ -28,7 +28,8 @@ typedef struct {
     Req req;
 } Res;
 
-/* IOnlineIdServiceTicketRequest (windows.security.authentication.onlineid.h): 6 get_Service, 7 get_Policy (HSTRING *) */
+/* IOnlineIdServiceTicketRequest (windows.security.authentication.onlineid.h): 6 get_Service, 7 get_Policy (HSTRING
+   *) */
 WXR_INLINE HRESULT ticket_request_get_Service(void *request, void *service)
 {
     return WXR_SLOT(request, 6, HRESULT(STDMETHODCALLTYPE *)(void *, void *))(request, service);

@@ -1,4 +1,5 @@
-/* symq <pdb> <mask|@rva>... : prints RVA, size, name of matching symbols (dbghelp, PDB loaded at fake base 0x10000000) */
+/* symq <pdb> <mask|@rva>... : prints RVA, size, name of matching symbols (dbghelp, PDB loaded at fake base
+   0x10000000) */
 #include <windows.h>
 #include <dbghelp.h>
 #include <stdio.h>

@@ -1,9 +1,8 @@
-/* wxrstorage.inc - a small Windows.Storage.StorageFolder for Package.InstalledLocation, included by wxrsys.c.
-   Full-trust Windows.ApplicationModel builds InstalledLocation with
-     CreateStorageItemFromShellItem_FullTrustCaller_ForPackage(IShellItem *item, ?, PCWSTR package, REFIID riid (IStorageFolder), void **out)
-   (ext-ms-win-shell-shell32-l1-2-0). Win10 hosts it in windows.storage.dll, whose own shell namespace needs Win10 shell infrastructure
-   (it crashes or hangs on Win7). The consumers here only read Path/Name (.NET Native resource lookup); GraphControl's GetFileAsync for its
-   shaders (graphing mode) is logged so it shows up when needed. */
+/* wxrstorage.inc - a small Windows.Storage.StorageFolder for Package.InstalledLocation. Full-trust
+   Windows.ApplicationModel builds InstalledLocation with
+   CreateStorageItemFromShellItem_FullTrustCaller_ForPackage(IShellItem *item, ?, PCWSTR package, REFIID riid, void
+   **out). Win10 hosts it in windows.storage.dll, whose shell namespace needs Win10 infrastructure. Callers here only
+   read Path/Name; GraphControl's GetFileAsync for its shaders is logged. */
 typedef struct SFolder {
     const void *const *vt_folder;
     const void *const *vt_item;
@@ -98,8 +97,8 @@ static HRESULT WINAPI sf_trust(void *t, int *lvl)
         slog("[storage] InstalledLocation IStorageFolder slot %d %s not implemented", k, nm); \
         return E_NOTIMPL;                                                                     \
     }
-/* Files in these folders are real Win10 StorageFiles: the file is created / found on disk here, the object comes from Win10 windows.storage's
-   StorageFile.GetFileFromPathAsync (its operation is handed back as is: the same IAsyncOperation<StorageFile>). */
+/* Files in these folders are real Win10 StorageFiles: found or created on disk here, the object from Win10
+   windows.storage's StorageFile.GetFileFromPathAsync (its operation is handed back as is) */
 __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID *iid, void **out);
 static HRESULT done_op(HRESULT hr, IUnknown *result, void **out);
 static HRESULT sf_create(const WCHAR *path, REFIID riid, void **out);
@@ -148,7 +147,8 @@ static HRESULT sf_real_file_op(const WCHAR *path, void **op)
     }
     return hr;
 }
-/* CreateFileAsync(name[, CreationCollisionOption: 0 GenerateUniqueName, 1 ReplaceExisting, 2 FailIfExists (default), 3 OpenIfExists]) */
+/* CreateFileAsync(name[, CreationCollisionOption: 0 GenerateUniqueName, 1 ReplaceExisting, 2 FailIfExists (default),
+   3 OpenIfExists]) */
 static HRESULT sf_createfile(SFolder *f, void *name, int opt, void **op)
 {
     WCHAR p[MAX_PATH];
@@ -246,7 +246,8 @@ static HRESULT WINAPI sff_ni11(SFolder *f, void *name, void **op)
     sub->lpVtbl->Release(sub);
     return hr;
 }
-/* ---- IAsyncOperation<T> born completed (T an interface, or an error): answers any parameterized IID for the operation view ---- */
+/* ---- IAsyncOperation<T> born completed (T an interface, or an error): answers any parameterized IID for the
+   operation view ---- */
 typedef struct DoneOp {
     const void *const *vt_op;
     const void *const *vt_info;
@@ -257,8 +258,9 @@ typedef struct DoneOp {
 } DoneOp;
 static const GUID IID_IAsyncInfo_ = {0x00000036, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
 #define DO_OF_INFO(p) ((DoneOp *)((char *)(p) - offsetof(DoneOp, vt_info)))
-/* the operation view answers IUnknown/IInspectable/IAgileObject and parameterized interfaces only: pinterface IIDs (IAsyncOperation<T>) are
-   generated version-5 UUIDs; everything else (IMarshal, IWeakReferenceSource, ...) is refused */
+/* the operation view answers IUnknown/IInspectable/IAgileObject and parameterized interfaces only: pinterface IIDs
+   (IAsyncOperation<T>) are generated version-5 UUIDs; everything else (IMarshal, IWeakReferenceSource, ...) is
+   refused */
 static HRESULT WINAPI do_qi(DoneOp *d, REFIID r, void **o)
 {
     if (IsEqualGUID(r, &IID_IAsyncInfo_)) {
@@ -389,7 +391,8 @@ static HRESULT done_op(HRESULT hr, IUnknown *result, void **out)
     return S_OK;
 }
 static HRESULT sf_create(const WCHAR *path, REFIID riid, void **out);
-/* GetItemAsync(name): a subfolder becomes another stand-in; anything else completes with "not found" (files are not modelled yet) */
+/* GetItemAsync(name): a subfolder becomes another stand-in; anything else completes with "not found" (files are not
+   modelled yet) */
 static HRESULT WINAPI sff_ni12(SFolder *f, void *name, void **op)
 {
     WCHAR p[MAX_PATH];
@@ -415,8 +418,7 @@ static HRESULT WINAPI sff_ni12(SFolder *f, void *name, void **op)
 SFF_NI(13, "GetFilesAsync")
 SFF_NI(14, "GetFoldersAsync")
 SFF_NI(15, "GetItemsAsync")
-/* GetFileAsync(name): files are not modelled yet - completes with "not found" (Clock's LocalState session file: first-run path) */
-/* an existing file: a real StorageFile; otherwise "not found" */
+/* GetFileAsync(name): an existing file is a real StorageFile; otherwise "not found" */
 static HRESULT WINAPI sff_getfile(SFolder *f, void *name, void **op)
 {
     WCHAR p[MAX_PATH];
@@ -573,11 +575,10 @@ static HRESULT sf_create(const WCHAR *path, REFIID riid, void **out)
     sf_release(f);
     return hr;
 }
-/* Win7 shell items do not know BHID_RandomAccessStream (Win8+). Win10 windows.storage still ends up holding Win7 items here and there
-   (StorageFile.OpenAsync -> BindToHandler -> MK_E_NOOBJECT, "0x800401E5" in Media Player for every file), so Win7 shell32's shell-item
-   vtable gets that one handler, in this process: the file opened as an IStream (read, or read/write for a ReadWrite bind context) and
-   wrapped by CreateRandomAccessStreamOverStream. Everything else goes to Win7's BindToHandler. The vtable is taken from a real Win7 item
-   (the first one Windows.ApplicationModel hands to us below), slot 3. */
+/* Win7 shell items do not know BHID_RandomAccessStream (Win8+), and Win10 windows.storage still ends up holding Win7
+   items here and there. Win7 shell32's shell-item vtable (slot 3, taken from the first real Win7 item) gets that one
+   handler, in this process: the file opened as an IStream (read, or read/write for a ReadWrite bind context) and
+   wrapped by CreateRandomAccessStreamOverStream. Everything else goes to Win7's BindToHandler. */
 static const GUID BHID_RandomAccessStream_ = {
         0xf16fc93b, 0x77ae, 0x4cfe, {0xbd, 0xa7, 0xa8, 0x66, 0xee, 0xa6, 0x87, 0x8d}};
 typedef HRESULT(STDMETHODCALLTYPE *PBTH)(void *, void *, REFGUID, REFIID, void **);

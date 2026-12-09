@@ -1,6 +1,6 @@
-/* wxrshellapi.inc - shell helpers Win10 Windows.Storage imports and Win7 lacks. Included by wxrsys.c. */
-/* ---- shell helpers Win10's Windows.Storage (its own shell namespace) imports and Win7 lacks (or only has by ordinal) ---- */
-/* SHWeakQueryInterface: QI the inner object and drop the reference that QI added to the (aggregating) outer - CRegFolder gets its inner folder this way */
+/* wxrshellapi.inc - shell helpers Win10's Windows.Storage (its own shell namespace) imports and Win7 lacks or only
+   has by ordinal. SHWeakQueryInterface: QI the inner object and drop the reference that QI added to the
+   (aggregating) outer; CRegFolder gets its inner folder this way. */
 __declspec(dllexport) HRESULT WINAPI SHWeakQueryInterface(IUnknown *outer, IUnknown *inner, REFIID riid, void **out)
 {
     HRESULT hr;
@@ -67,10 +67,9 @@ __declspec(dllexport) HRESULT WINAPI IUnknown_GetClassID(IUnknown *u, CLSID *cls
     p->lpVtbl->Release(p);
     return hr;
 }
-/* shcore's "unaligned" string helpers (shcore #211 ualstrcmpiW ...): on x64 unaligned WCHAR access is fine, so they are the lstr* functions.
-   They were unimplemented thunks returning 0 - ualstrcmpiW said every pair of names was equal, so Win10 propsys
-   (CMemPropStore::s_FindValue) merged all named properties when serializing/loading a property store: the search item's
-   AutolistCacheKey became AutolistCacheTime -> folder queries failed (Media Player "Open folder"). */
+/* shcore's "unaligned" string helpers (#211 ualstrcmpiW ...): on x64 unaligned WCHAR access is fine, so they are the
+   lstr* functions (as thunks returning 0, every pair of names compared equal and propsys merged all named
+   properties) */
 __declspec(dllexport) int WINAPI ualstrcmpiW(const WCHAR *a, const WCHAR *b)
 {
     return lstrcmpiW(a, b);
@@ -83,7 +82,8 @@ __declspec(dllexport) int WINAPI ualstrlenW(const WCHAR *s)
 {
     return s ? lstrlenW(s) : 0;
 }
-/* StrCpyNXW (shlwapi): copies up to n-1 chars, always terminates, returns a pointer to the terminating null in the destination */
+/* StrCpyNXW (shlwapi): copies up to n-1 chars, always terminates, returns a pointer to the terminating null in the
+   destination */
 __declspec(dllexport) WCHAR *WINAPI StrCpyNXW(WCHAR *d, const WCHAR *s, int n)
 {
     if (!d || n <= 0) {
@@ -98,9 +98,8 @@ __declspec(dllexport) WCHAR *WINAPI StrCpyNXW(WCHAR *d, const WCHAR *s, int n)
     *d = 0;
     return d;
 }
-/* GUIDFromStringW (shell32/shcore): parses the "{xxxxxxxx-...}" at the start of the string and ignores what follows - Win10 CRegFolder parses
-   "::{04731B67-...},<search parameters>" this way (the whole string through CLSIDFromString was CO_E_CLASSSTRING -> no search folder ->
-   folder queries failed). No ProgIDs. */
+/* GUIDFromStringW: parses the "{xxxxxxxx-...}" at the start of the string and ignores what follows (Win10 CRegFolder
+   parses "::{04731B67-...},<search parameters>" this way). No ProgIDs. */
 __declspec(dllexport) BOOL WINAPI GUIDFromStringW(const WCHAR *s, GUID *g)
 {
     WCHAR b[39];
@@ -120,8 +119,9 @@ __declspec(dllexport) int WINAPI SHStringFromGUIDW(REFGUID g, WCHAR *buf, int cc
 {
     return StringFromGUID2(g, buf, cch);
 }
-/* PathIsValidCharW(ch, PIVC_* flags): letters/digits always; '?' 0x1 '*' 0x2 '.' 0x4 '\' '/' 0x8 ':' 0x10 ';' 0x20 ',' 0x40 ' ' 0x80 '"' 0x200;
-   other punctuation and non-ASCII need PIVC_ALLOW_NONALPAHABETIC 0x100; control chars, '<' '>' '|' never */
+/* PathIsValidCharW(ch, PIVC_* flags): letters/digits always; '?' 0x1 '*' 0x2 '.' 0x4 '\' '/' 0x8 ':' 0x10 ';' 0x20
+   ',' 0x40 ' ' 0x80 '"' 0x200; other punctuation and non-ASCII need PIVC_ALLOW_NONALPAHABETIC 0x100; control chars,
+   '<' '>' '|' never */
 __declspec(dllexport) BOOL WINAPI PathIsValidCharW(WCHAR c, DWORD f)
 {
     if (c < 0x20 || c == '<' || c == '>' || c == '|') {
@@ -195,9 +195,8 @@ __declspec(dllexport) BOOL WINAPI ApphelpCheckShellObject(REFCLSID c, BOOL shim,
     }
     return TRUE;
 }
-/* SHCreatePropertyBagOnRegKey: Win7 shlwapi has it as unnamed ordinal 471 (same signature). The old E_NOTIMPL stub made Win10 windows.storage
-   fail to load every folder type (CFolderTypeDescription::_LoadFolderTypeInfo) -> QueryOptions(CommonFileQuery) E_NOTIMPL -> Media Player's
-   "Open folder" crashed. */
+/* SHCreatePropertyBagOnRegKey: Win7 shlwapi has it as unnamed ordinal 471 (same signature). Win10 windows.storage
+   loads every folder type through it. */
 __declspec(dllexport) HRESULT WINAPI SHCreatePropertyBagOnRegKey(HKEY k, const WCHAR *sub, DWORD mode, REFIID riid,
                                                                  void **out)
 {
@@ -216,8 +215,8 @@ __declspec(dllexport) HRESULT WINAPI SHCreatePropertyBagOnRegKey(HKEY k, const W
     }
     return f(k, sub, mode, riid, out);
 }
-/* shcore #120 SHRegGetCLSIDKey(clsid, subkey, per-user, create, mode, &key) - Win10 has a 5th argument before the key (Windows.Storage
-   CCLSIDInfoCache passes 1, read access); result: [HKCU\Software\Classes | HKCR]\CLSID\{clsid}[\subkey] */
+/* shcore #120 SHRegGetCLSIDKey(clsid, subkey, per-user, create, mode, &key): Win10 has a 5th argument before the key
+   (windows.storage passes 1, read access). Result: [HKCU\Software\Classes | HKCR]\CLSID\{clsid}[\subkey] */
 __declspec(dllexport) HRESULT WINAPI SHRegGetCLSIDKey(REFGUID g, const WCHAR *sub, BOOL user, BOOL create, DWORD mode,
                                                       HKEY *out)
 {
@@ -262,8 +261,8 @@ __declspec(dllexport) HRESULT WINAPI SHGetKnownFolderPath_Extension(REFGUID id, 
     }
     return f ? f(id, flags, token, path) : E_NOTIMPL;
 }
-/* HSTRING buffers: VxKex's WindowsPromoteStringBuffer refuses buffers twinapi.appcore fills correctly (AnalyticsInfo's device family -> E_INVALIDARG).
-   Ours: the HSTRING_BUFFER is a heap block [length][chars...]; promoting copies it into a normal string. */
+/* HSTRING buffers: VxKex's WindowsPromoteStringBuffer refuses buffers twinapi.appcore fills correctly. Ours: the
+   HSTRING_BUFFER is a heap block [length][chars...]; promoting copies it into a normal string. */
 typedef struct HsBuf {
     UINT32 len;
     UINT32 magic;
@@ -317,10 +316,9 @@ __declspec(dllexport) HRESULT WINAPI WindowsPromoteStringBuffer(void *buf, void 
         return E_FAIL;
     }
     hr = p_create(b->chars, b->len, out);
-    /* On Windows the preallocated buffer *becomes* the string's storage, and callers rely on it: XAML's TStringBuilder::DetachString promotes,
-     then (when the promoted length differs from what it wrote) copies the text again from the old mutable pointer. Freeing the buffer here
-     made that copy read freed memory: every library control's themes/generic.xaml address became garbage and their default styles never
-     loaded (the Community Toolkit controls on Calculator's Settings page). The buffer is retired instead and freed 256 promotions later. */
+    /* On Windows the preallocated buffer becomes the string's storage, and callers rely on it: XAML's
+       TStringBuilder::DetachString promotes and may then copy the text again from the old pointer. Freeing the
+       buffer here made that read freed memory, so it is retired instead and freed 256 promotions later. */
     if (SUCCEEDED(hr)) {
         static HsBuf *volatile ring[256];
         static volatile LONG pos;

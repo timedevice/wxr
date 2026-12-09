@@ -381,9 +381,11 @@ static void dump_chain(HANDLE proc, HANDLE th, DWORD tid, ULONG_PTR rsp, ULONG_P
     free(buf);
 }
 
-/* (The subsystem-version check is bypassed in memory at process creation: wxrlaunch.inc hk_ncup. Files are never modified.) */
+/* (The subsystem-version check is bypassed in memory at process creation: wxrlaunch.inc hk_ncup. Files are never
+   modified.) */
 
-/* one-shot breakpoints: WXR_BP="SharedLibrary.dll:8FEF50,mrt100_app.dll:1234" - logs registers + return address at the first hit */
+/* one-shot breakpoints: WXR_BP="SharedLibrary.dll:8FEF50,mrt100_app.dll:1234" - logs registers + return address at
+   the first hit */
 static struct {
     char mod[64];
     ULONG_PTR rva, addr;
@@ -581,7 +583,8 @@ static int bp_hit(HANDLE proc, DWORD tid, ULONG_PTR addr)
                     ReadProcessMemory(proc, (void *)ret2, &g_bp[j].orig, 1, &r3);
                     WriteProcessMemory(proc, (void *)ret2, &c3, 1, &r3);
                 }
-                /* WXR_PEEK="rcx+458,rbx+228": the qword at register+hexoffset (and, if a pointer, the qword it points to) */
+                /* WXR_PEEK="rcx+458,rbx+228": the qword at register+hexoffset (and, if a pointer, the qword it
+                   points to) */
                 if (g_bp[i].nhit <= 40 && getenv("WXR_PEEK")) {
                     char pk[256], *s2;
                     lstrcpynA(pk, getenv("WXR_PEEK"), sizeof pk);
@@ -684,7 +687,8 @@ static int bp_hit(HANDLE proc, DWORD tid, ULONG_PTR addr)
                         out("  [hex]  %s: %s\n", nm4[q4], line);
                     }
                 }
-                /* rcx's first 12 qwords: each one that points to an object with a vtable inside a module -> module+offset of that vtable */
+                /* rcx's first 12 qwords: each one that points to an object with a vtable inside a module ->
+                   module+offset of that vtable */
                 if (g_bp[i].nhit <= 40 && getenv("WXR_DUMPVT")) {
                     unsigned long long f[12];
                     SIZE_T gr;

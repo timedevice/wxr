@@ -1,14 +1,10 @@
-/* wxrprop.inc - file properties (tags) for WXR apps, and no third-party in-proc COM in them. Included from wxrsys.c.
-   1. Property handler: stock Win7 has no .flac property handler, and a third-party one (Icaros from K-Lite) crashed inside Media
-      Player. Our class WxrMFPropertyHandler is only the seam Win7's registry can name: IInitializeWithStream / IInitializeWithFile
-      create Win10's own "MF FLAC Media Property Handler" {C10E23A2} (msflacdecoder.dll from the image) and forward its IPropertyStore
-      (reads and writes: Media Player tags the FLAC files it rips). (The Win10 registration also sets EnableShareDenyNone - see SHManagedCreateStreamOnFile in wxrstream.inc.)
-   2. Lookup: windows.storage asks propsys #444 PSLookupPropertyHandlerCLSIDAndPath (reads Win7's registry). It and
-      PSLookupPropertyHandlerCLSID are wrapped (loader forced list), so the extensions in g_ph_ext resolve to our class whatever Win7's
-      registry says.
-   3. Third-party block (strict): an in-proc class whose DLL is outside %SystemRoot%, the WXR root and Common Files' Microsoft Shared /
-      System folders is refused (REGDB_E_CLASSNOTREG) in WXR processes - shell extensions, property / thumbnail handlers and the like
-      from other software do not load into Win10 apps. */
+/* wxrprop.inc - file properties (tags) for WXR apps, and no third-party in-proc COM in them. 1. Property handler:
+   Win7 has no .flac property handler. Our class WxrMFPropertyHandler is the seam Win7's registry can name: it
+   creates Win10's own "MF FLAC Media Property Handler" {C10E23A2} (msflacdecoder.dll from the image) and forwards
+   its IPropertyStore, reads and writes. 2. Lookup: propsys #444 PSLookupPropertyHandlerCLSIDAndPath and
+   PSLookupPropertyHandlerCLSID are wrapped (loader forced list), so the extensions in g_ph_ext resolve to our class
+   whatever Win7's registry says. 3. Third-party block: an in-proc class whose DLL is outside %SystemRoot%, the WXR
+   root and Common Files' Microsoft Shared / System folders is refused (REGDB_E_CLASSNOTREG) in WXR processes. */
 static const GUID CLSID_WxrMFPropertyHandler = {
         0x75570001, 0x7700, 0x4E2B, {0x9A, 0x3C, 0x55, 0x57, 0x70, 0x0F, 0x1A, 0xC0}};
 static const WCHAR *const g_ph_ext[] = {L".flac", NULL};
@@ -93,9 +89,8 @@ PH_IUNK(vt_ps, phs)
 PH_IUNK(vt_iws, phw)
 PH_IUNK(vt_iwf, phf)
 PH_IUNK(vt_cap, phc)
-/* Initialize: Win10's own property handler for the type does the work ("MF FLAC Media Property Handler" {C10E23A2} in msflacdecoder.dll,
-   from the image through g_comcls); this class only routes to it - Win7's registry has no Win10 handler, and Win7's own .flac entry
-   is a third-party one. Its IPropertyStore is forwarded read-only. */
+/* Initialize: Win10's own handler for the type does the work ({C10E23A2}, through g_comcls); this class only routes
+   to it */
 static const GUID PH_CLSID_W10_FLAC = {0xC10E23A2, 0xBFF0, 0x4113, {0xBC, 0xE8, 0xC9, 0x1B, 0xE7, 0x54, 0xE2, 0x81}};
 /* IInitializeWithStream (propsys.h): 3 Initialize; IPropertyStoreCapabilities: 3 IsPropertyWritable */
 WXR_INLINE HRESULT init_with_stream_Initialize(void *iws, IStream *stream, DWORD mode)
@@ -226,8 +221,7 @@ static HRESULT STDMETHODCALLTYPE phs_get(void *t, const void *key, void *pv)
     }
     return hr;
 }
-/* writes go to Win10's handler as well (Media Player tags a FLAC it has just ripped: read-only made the rip fail at 100 %); the handler
-   itself decides what is writable and refuses writes when the stream was opened for reading */
+/* writes go to Win10's handler too (Media Player tags the FLAC files it rips); the handler decides what is writable */
 static HRESULT STDMETHODCALLTYPE phs_set(void *t, const void *key, const void *pv)
 {
     PHObj *o = PH_FROM(t, vt_ps);
@@ -316,8 +310,9 @@ __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow(void)
 {
     return S_FALSE;
 }
-/* Win10's shell checks the handler's registration before creating it (SHShouldCreateExtension -> _GetServerInfo reads
-   CLSID\{x}\InprocServer32): our class is registered per user, pointing at wxrsys.dll. Only WXR's lookup ever names this CLSID. */
+/* Win10's shell checks the handler's registration before creating it (SHShouldCreateExtension -> _GetServerInfo
+   reads CLSID\{x}\InprocServer32): our class is registered per user, pointing at wxrsys.dll. Only WXR's lookup ever
+   names this CLSID. */
 static void ph_register(void)
 {
     static LONG done;
@@ -361,10 +356,9 @@ static HRESULT ph_create(REFIID iid, void **out)
     return hr;
 }
 
-/* ---- lookup: windows.storage asks propsys #444 PSLookupPropertyHandlerCLSIDAndPath(path, CLSID *, DWORD *flags, PWSTR *dllPath)
-   (CFileSysItemString::GetHandlerClsidAndFlags); others may use the documented PSLookupPropertyHandlerCLSID(path, CLSID *). Both are on
-   the loader's forced list (wxrldr.inc), so WXR modules get these wrappers: the extensions in g_ph_ext -> our class, others -> the
-   image's propsys. ---- */
+/* ---- lookup: windows.storage asks propsys #444 PSLookupPropertyHandlerCLSIDAndPath(path, CLSID *, DWORD *flags,
+   PWSTR *dllPath); others may use PSLookupPropertyHandlerCLSID(path, CLSID *). Both are forced for WXR modules: the
+   extensions in g_ph_ext -> our class, others -> the image's propsys. ---- */
 static int ph_ext_ours(const WCHAR *path)
 {
     const WCHAR *e = path ? wcsrchr(path, L'.') : NULL;

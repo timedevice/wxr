@@ -1,19 +1,20 @@
-/* wxruri.inc - Windows.Foundation.Uri on top of urlmon's IUri (CreateUri, IE7+, present on Win7). Included from wxrsys.c.
-   Before this the class came from VxKex's generic host fallback, whose strings reached XAML unterminated: CWinUriImpl::Create passes only
-   the buffer to CreateUri, the garbage after the text made it fail with E_INVALIDARG, and every Control.DefaultStyleResourceUri style (the
-   Community Toolkit's SettingsCard / SettingsExpander on Calculator's Settings page) silently failed to load. Every string handed out here
-   is a real, terminated HSTRING.
-   Layout (Windows.Foundation.winmd): IUriRuntimeClass {9E365E57} 6-22 AbsoluteUri, DisplayUri, Domain, Extension, Fragment, Host, Password,
-   Path, Query, QueryParsed, RawUri, SchemeName, UserName, Port, Suspicious, Equals, CombineUri; IUriRuntimeClassWithAbsoluteCanonicalUri
-   {758D9661} 6/7 AbsoluteCanonicalUri, DisplayIri; IStringable {96369F54} 6 ToString. Factory: IUriRuntimeClassFactory {44A9796F} 6 CreateUri,
-   7 CreateWithRelativeUri; IUriEscapeStatics {C1D432BA} 6 UnescapeComponent, 7 EscapeComponent. */
-/* no urlmon.h / shlwapi.h (they clash with wxrsys's own declarations): IUri through its vtable (urlmon.idl order: 3 GetPropertyBSTR,
-   18 GetRawUri, 23 GetPort), CreateUri / CoInternetCombineUrlEx / UrlUnescapeW / UrlEscapeW by name */
-/* IUri and Uri_PROPERTY come with windows.h */
+/* wxruri.inc - Windows.Foundation.Uri on top of urlmon's IUri (CreateUri, IE7+, present on Win7). Included from
+   wxrsys.c. Before this the class came from VxKex's generic host fallback, whose strings reached XAML unterminated:
+   CWinUriImpl::Create passes only the buffer to CreateUri, the garbage after the text made it fail with
+   E_INVALIDARG, and every Control.DefaultStyleResourceUri style (the Community Toolkit's SettingsCard /
+   SettingsExpander on Calculator's Settings page) silently failed to load. Every string handed out here is a real,
+   terminated HSTRING. Layout (Windows.Foundation.winmd): IUriRuntimeClass {9E365E57} 6-22 AbsoluteUri, DisplayUri,
+   Domain, Extension, Fragment, Host, Password, Path, Query, QueryParsed, RawUri, SchemeName, UserName, Port,
+   Suspicious, Equals, CombineUri; IUriRuntimeClassWithAbsoluteCanonicalUri {758D9661} 6/7 AbsoluteCanonicalUri,
+   DisplayIri; IStringable {96369F54} 6 ToString. Factory: IUriRuntimeClassFactory {44A9796F} 6 CreateUri, 7
+   CreateWithRelativeUri; IUriEscapeStatics {C1D432BA} 6 UnescapeComponent, 7 EscapeComponent. no urlmon.h /
+   shlwapi.h (they clash with wxrsys's own declarations): IUri through its vtable (urlmon.idl order: 3
+   GetPropertyBSTR, 18 GetRawUri, 23 GetPort), CreateUri / CoInternetCombineUrlEx / UrlUnescapeW / UrlEscapeW by name
+   IUri and Uri_PROPERTY come with windows.h */
 #define Uri_CREATE_NO_DECODE_EXTRA_INFO_ 0x80
 #define Uri_CREATE_CANONICALIZE_         0x100
-#define Uri_CREATE_ALLOW_IMPLICIT_FILE_SCHEME_ \
-    0x4 /* "E:\Music\FLAC" -> file:///E:/Music/FLAC, as Win10's Windows.Foundation.Uri accepts (Media Player recent folders) */
+/* "E:\Music\FLAC" -> file:///E:/Music/FLAC, as Win10's Windows.Foundation.Uri accepts (Media Player recent folders) */
+#define Uri_CREATE_ALLOW_IMPLICIT_FILE_SCHEME_ 0x4
 static void uri_free_hs(void *h)
 {
     typedef HRESULT(WINAPI * F)(void *);

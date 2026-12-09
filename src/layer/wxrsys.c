@@ -1,7 +1,6 @@
-/* wxrsys.c - user-mode implementations of Windows 8/10 system functions that Microsoft's real WinRT/XAML DLLs
-   import and that Windows 7 (+VxKex) lacks, and the loader layer that runs those DLLs (wxrldr.inc). x64 only.
-   Honest rules: nothing silently pretends to work.  Real implementations are marked [impl]; the rest are [stub]
-   and log every call (wxrsys.log next to the process exe) so we learn which ones matter. */
+/* wxrsys.c - user-mode implementations of Windows 8/10 system functions that Microsoft's real WinRT/XAML DLLs import
+   and Windows 7 (+VxKex) lacks, and the loader layer that runs those DLLs (wxrldr.inc). x64 only. Nothing silently
+   pretends to work: real implementations are marked [impl], the rest are [stub] and log every call to wxrsys.log. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
@@ -31,15 +30,14 @@ typedef LONG NTSTATUS;
 #define E_BOUNDS ((HRESULT)0x8000000BL) /* MinGW's Win7 headers predate the documented Win8 HRESULT */
 #endif
 
-/* ---------------- logging ----------------
-   Retail builds (build.ps1 retail, -DWXR_RETAIL) log nothing: slog returns before formatting, so wxrsys.log is never written. */
+/* ---------------- logging ---------------- Retail builds (build.ps1 retail, -DWXR_RETAIL) log nothing: slog returns
+   before formatting, so wxrsys.log is never written. */
 static CRITICAL_SECTION g_cs;
 static int g_cs_init;
-/* <layer dir>\wxrsys.log, set once at process attach: slog runs inside other components' locks (CoreMessaging's while it reads WNF
-   state), so it must never take the loader lock itself (GetModuleHandleEx/GetModuleFileName do) */
+/* <layer dir>\wxrsys.log, set once at process attach: slog runs inside other components' locks (CoreMessaging's
+   while it reads WNF state), so it must never take the loader lock itself (GetModuleHandleEx/GetModuleFileName do) */
 static char g_logpath[MAX_PATH];
-/* keeps the caller's last error: opening the log file sets ERROR_ALREADY_EXISTS, which turned CreateStateSubcontainer's "not found"
-   into "already exists" (Clock's ApplicationData containers could not be created) */
+/* keeps the caller's last error: opening the log file sets ERROR_ALREADY_EXISTS, which callers then saw as their own */
 static void slog(const char *fmt, ...)
 {
     static LONG n;
@@ -87,8 +85,8 @@ static void slog(const char *fmt, ...)
     }
     SetLastError(le);
 }
-/* <layer dir>\wxrcrash.log: what ended an app (fail-fast), written by every build including retail, so a user's report can carry
-   the cause. One line per event; the file starts over past 256 KB. Never on a hot path. */
+/* <layer dir>\wxrcrash.log: what ended an app (fail-fast), written by every build including retail, so a user's
+   report can carry the cause. One line per event; the file starts over past 256 KB. Never on a hot path. */
 static char g_crashpath[MAX_PATH];
 static void crash_note(const char *what, HRESULT hr, int skip)
 {
@@ -172,10 +170,9 @@ __asm__(".text\n.globl WxrUnimpl\nWxrUnimpl:\n"
         "push %rcx\n push %rdx\n push %r8\n push %r9\n sub $40,%rsp\n"
         "mov %r11,%rcx\n call WxrUnimplC\n add $40,%rsp\n pop %r9\n pop %r8\n pop %rdx\n pop %rcx\n ret\n");
 
-/* Per-thread variables. MinGW's gcc ignores __declspec(thread) (the -w build hides the warning): such variables were ONE copy for the
-   whole process - two UI threads shared CoreMessaging's port and took each other's wake-ups (WinUI 3 content that only appeared after
-   the mouse touched it). gcc's __thread would need libgcc_s (emulated TLS). WXR_THREAD_VAR(type, name) gives name##_ptr(): this
-   thread's zero-initialised copy, kept in a TlsAlloc slot (wxrinput.inc does the same by hand). */
+/* Per-thread variables. MinGW's gcc ignores __declspec(thread) (the -w build hides the warning), which made them one
+   copy for the whole process, and gcc's __thread would need libgcc_s. WXR_THREAD_VAR(type, name) gives name##_ptr():
+   this thread's zero-initialised copy, kept in a TlsAlloc slot. */
 static void *wxr_tls_block(volatile LONG *idx, SIZE_T size)
 {
     void *p;
@@ -216,7 +213,8 @@ static void obj_type_name(HANDLE h, char *out, size_t n);
 #ifndef ERROR_BAD_COMPRESSION_BUFFER
 #define ERROR_BAD_COMPRESSION_BUFFER 605L
 #endif
-#include "wxrcab.inc" /* Compression API (cabinet.dll #40/#43/#45), MSZIP: Win10 d2d1's compressed built-in effect shaders */
+/* Compression API (cabinet.dll #40/#43/#45), MSZIP: Win10 d2d1's compressed built-in effect shaders */
+#include "wxrcab.inc"
 #include "wxrshellapi.inc"
 #include "wxrstream.inc"
 #include "wxruri.inc"
@@ -236,11 +234,11 @@ static void obj_type_name(HANDLE h, char *out, size_t n);
 #include "wxrgameinput.inc" /* GameInput stand-in when the real one (its Win10 service) fails */
 #include "wxrgetproc.inc"
 #include "wxrwait.inc"
-/* mrt100.dll (Windows' own .NET Native runtime stub, delay-loaded by mrt100_app.dll; Win7 has none): mrt100_app asks for an optional
-   "managed runtime service" inside a __try that only swallows exception 0x505 and then uses its built-in defaults. */
-/* user32 private #2633/#2647/#2648 (ordmap names): InputHost's ActivationController for each CoreWindow (19041.3803 InputHost:
-   BOOL CreateActivationObject(kind, in, HANDLE *out), FALSE -> WIL fail-fast in Windows.UI's WndProc). Win7 has no activation objects:
-   each one is an unsignalled event, configure/destroy succeed (the event is left open). */
+/* mrt100.dll (Windows' .NET Native runtime stub, delay-loaded by mrt100_app.dll; Win7 has none): mrt100_app asks for
+   an optional "managed runtime service" inside a __try that only swallows exception 0x505 and then uses its
+   defaults. user32 private #2633/#2647/#2648: InputHost's ActivationController for each CoreWindow (BOOL
+   CreateActivationObject(kind, in, HANDLE *out); FALSE -> fail-fast). Win7 has no activation objects: each one is an
+   unsignalled event, and configure/destroy succeed. */
 __declspec(dllexport) BOOL WINAPI NtUserCreateActivationObject(int kind, void *in, HANDLE *out)
 {
     (void)in;

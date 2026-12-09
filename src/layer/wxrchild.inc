@@ -1,8 +1,9 @@
 /* wxrchild.inc - packaged exes a WXR app starts itself get the layer too. Included by wxrsys.c (after wxrldr.inc).
-   Without the broker in between, a child started from <root>\WindowsApps runs bare: Win10 imports on Win7, no package identity.
-   Notepad 11 relaunches itself with CreateProcessAsUserW (its own token, its own environment block) and quits; the child died unseen.
-   Here such a child is created suspended, its imports are replaced by the layer exactly as the broker does (wxrlaunch.inc), and the
-   WXR variables (WXR_LOADER, WXR_ROOT, WXR_PACKAGE_STORE, PATH) are carried into an environment block the caller passes. */
+   Without the broker in between, a child started from <root>\WindowsApps runs bare: Win10 imports on Win7, no
+   package identity. Notepad 11 relaunches itself with CreateProcessAsUserW (its own token, its own environment
+   block) and quits; the child died unseen. Here such a child is created suspended, its imports are replaced by the
+   layer exactly as the broker does (wxrlaunch.inc), and the WXR variables (WXR_LOADER, WXR_ROOT, WXR_PACKAGE_STORE,
+   PATH) are carried into an environment block the caller passes. */
 #define WXR_OUT(...) slog(__VA_ARGS__)
 #include "../launcher/wxrlaunch.inc"
 
@@ -140,8 +141,8 @@ __declspec(dllexport) BOOL WINAPI CreateProcessAsUserW(HANDLE tok, LPCWSTR app, 
         SetLastError(le);
         return FALSE;
     }
-    /* by name, as the broker does: the child's PATH starts with <root>\Layer (inherited, or set in its block above). A full path in the
-     import block crashed the child while it loaded (access violation before the layer ran). */
+    /* by name, as the broker does: the child's PATH starts with <root>\Layer (inherited, or set in its block above).
+       A full path in the import block crashed the child while it loaded (access violation before the layer ran). */
     lstrcpyA(dll, "wxrsys.dll");
     if (!wxr_inject(pi->hProcess, dll)) {
         slog("[child] %ls (pid %lu): the layer could not be attached; it runs without it", exe, pi->dwProcessId);
@@ -170,11 +171,12 @@ __declspec(dllexport) BOOL WINAPI CreateProcessAsUserW(HANDLE tok, LPCWSTR app, 
     if (!(fl & CREATE_SUSPENDED)) {
         ResumeThread(pi->hThread);
     }
-    /* A packaged app that relaunches itself (CreateProcessAsUserW with its own token) hands its work to the child and quits, and the child
-     confirms the hand-off through a named event the parent created, which dies with the parent (Notepad 11: /SESSION:<blob>, event
-     97d2261a-...). On Win10/11 the child gets there in milliseconds; here it starts suspended and the layer binds its imports first, so it
-     arrived after the parent had gone, rejected the session and opened "/SESSION:..." as a file. The parent stays here until the child is
-     ready for input (at most 5 s); it has no window of its own yet at this point. */
+    /* A packaged app that relaunches itself (CreateProcessAsUserW with its own token) hands its work to the child
+       and quits, and the child confirms the hand-off through a named event the parent created, which dies with the
+       parent (Notepad 11: /SESSION:<blob>, event 97d2261a-...). On Win10/11 the child gets there in milliseconds;
+       here it starts suspended and the layer binds its imports first, so it arrived after the parent had gone,
+       rejected the session and opened "/SESSION:..." as a file. The parent stays here until the child is ready for
+       input (at most 5 s); it has no window of its own yet at this point. */
     {
         DWORD t0 = GetTickCount(), w = WaitForInputIdle(pi->hProcess, 5000);
         slog("[child]   waited for the child: %s after %lu ms",

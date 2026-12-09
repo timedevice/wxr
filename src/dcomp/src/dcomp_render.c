@@ -94,9 +94,9 @@ static void release_rt(DTarget *t)
     t->gold = NULL;
     t->gbits = NULL;
 }
-/* GDI fallback (contributed in PR #4): where CreateSwapChainForHwnd fails (seen on virtual machines without a usable DXGI output), D2D draws
-   into a plain texture, each frame is read back through a staging copy into a DIB section and BitBlt to the window. Opaque only: no
-   per-pixel alpha, so no glass or popup blur; and a GPU-to-CPU copy per frame. */
+/* GDI fallback (PR #4): where CreateSwapChainForHwnd fails (virtual machines without a usable DXGI output), D2D
+   draws into a texture that is read back each frame into a DIB section and BitBlt to the window. Opaque only, so no
+   glass or popup blur. */
 static HRESULT gdi_create(DTarget *t)
 {
     DcDev *d = dc_dev();
@@ -210,8 +210,8 @@ static HRESULT bind_backbuffer(DTarget *t)
     if (FAILED(hr)) {
         return hr;
     }
-    /* premultiplied: Win7's DWM blends the window's alpha in the glass (extended frame) area and in blur-behind popups, so translucent
-       fills (WinUI's tab strip, its dialog smoke) must keep their alpha, not turn black (IGNORE wrote alpha 1 everywhere) */
+    /* premultiplied: Win7's DWM blends the window's alpha in glass and blur-behind areas, so translucent fills must
+       keep their alpha */
     memset(&bp, 0, sizeof bp);
     bp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
     bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
@@ -272,9 +272,9 @@ static int perflog(void)
 }
 static void draw_brush_rect_(DTarget *t, CObj *b, float w, float h, float opacity);
 static void brush_desc(CObj *b, char *out, size_t n);
-/* top-level popups (WinUI 3 flyouts, menus, tooltips: PopupWindowSiteBridge) are layered / no-redirection windows on Win10, see-through
-   around their rounded corners and shadows. Win7 shows a window's alpha only inside glass: blur-behind with an EMPTY region turns on
-   per-pixel alpha for the whole window without any blur. Not for captioned windows (their transparent pixels would show the desktop). */
+/* Top-level popups (WinUI 3 flyouts, menus, tooltips) are see-through around their rounded corners and shadows. Win7
+   shows a window's alpha only inside glass: blur-behind with an empty region turns on per-pixel alpha without any
+   blur. Not for captioned windows. */
 static BOOL popup_alpha(HWND h)
 {
     typedef struct {
@@ -316,11 +316,12 @@ static BOOL popup_alpha(HWND h)
     }
     return SUCCEEDED(hr);
 }
-/* WinUI 3 acrylic in popups (menus, flyouts): the system backdrop arrives through a shared target (dcomp_manip.c: Visual.backdrop) as its
-   fallback colour. Win10 blurs what is behind the window under it; here Win7's own glass blur does that: the backdrop is drawn as a
-   translucent tint (POPUP_TINT) and the blur region follows the box it was drawn in (its clips: the menu body, without the shadow margin). */
+/* WinUI 3 acrylic in popups: the system backdrop arrives as its fallback colour (dcomp_manip.c: Visual.backdrop).
+   Win7's glass blur stands in for Win10's: the backdrop is drawn as a translucent tint (POPUP_TINT) and the blur
+   region follows the box it was drawn in. */
 #define POPUP_TINT 0.55f
-/* main windows (Mica's place): the backdrop shows behind transparent pages (Settings), dialogs' smoke and the title band; stronger, for text */
+/* main windows (Mica's place): the backdrop shows behind transparent pages (Settings), dialogs' smoke and the title
+   band; stronger, for text */
 #define MAIN_TINT 0.70f
 /* a size-less, brushless visual with a system backdrop root at most three levels below it */
 static int leads_to_backdrop(Visual *v, int depth)
@@ -341,10 +342,9 @@ static int leads_to_backdrop(Visual *v, int depth)
     }
     return 0;
 }
-/* A window that asked DWM for a system backdrop (wxrsys DwmSetWindowAttribute 38: Aero glass over its client area) can hold child windows
-   this compositor does not draw - Notepad 11's editor (RichEditD2DPT: Direct2D through GDI) - and GDI writes no alpha: inside glass its
-   black text vanished and dark backgrounds turned see-through (the colour is added to the glass). The glass margins therefore stop at the
-   box of those children (margins run in from the window edges), and cover everything again while they are hidden (Settings, dialogs). */
+/* A window with a DWM system backdrop (glass over its client area) can hold child windows this compositor does not
+   draw, such as Notepad 11's editor, and GDI writes no alpha, so inside glass their content showed through. The
+   glass margins stop at those children's box, and cover everything again while they are hidden. */
 typedef struct {
     HWND top;
     RECT box;
@@ -591,8 +591,8 @@ static int stop_cmp(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-/* gradient stop collections by content (stops, extend mode, device). Each is a texture on the GPU: made anew for every gradient brush of
-   every frame (WinUI 2.8's control borders are gradients), they were the costliest part of a frame. Opacity is the brush's, not the stops'. */
+/* Gradient stop collections cached by content (stops, extend mode, device): each is a GPU texture, and making them
+   for every gradient brush every frame was the costliest part of a frame. Opacity is the brush's, not the stops'. */
 typedef struct GradKey {
     void *dev;
     UINT32 n, extend;
@@ -767,8 +767,9 @@ static ID2D1Brush *make_brush(DTarget *t, CObj *b, float x, float y, float w, fl
 }
 static D2D1_MATRIX_3X2_F id_matrix(void);
 static void draw_brush_rect(DTarget *t, CObj *b, float w, float h, float opacity);
-/* NineGridBrush over (0,0,w,h): a surface source is drawn as nine bitmap slices (insets in source pixels, scaled by the inset scales in the
-   destination); any other source fills the box, or only the frame between the insets when the centre is hollow */
+/* NineGridBrush over (0,0,w,h): a surface source is drawn as nine bitmap slices (insets in source pixels, scaled by
+   the inset scales in the destination); any other source fills the box, or only the frame between the insets when
+   the centre is hollow */
 static void draw_ninegrid(DTarget *t, NineG *n, float w, float h, float opacity)
 {
     ID2D1DeviceContext *rt = t->rt;
@@ -865,8 +866,8 @@ static void draw_ninegrid(DTarget *t, NineG *n, float w, float h, float opacity)
         }
     }
 }
-/* MaskBrush over (0,0,w,h): the mask brush is rendered into an offscreen target whose alpha becomes the layer's opacity brush, then the source
-   brush fills the box inside that layer. XAML 19041 uses it for glyph runs (Mask = A8 surface) and rounded button faces/borders (Mask = NineGrid) */
+/* MaskBrush over (0,0,w,h): the mask is rendered offscreen and becomes the layer's opacity brush; the source fills
+   the box inside that layer. XAML 19041 uses it for glyph runs (A8 surface) and rounded faces (NineGrid). */
 static void draw_masked(DTarget *t, MaskB *m, float w, float h, float opacity)
 {
     ID2D1DeviceContext *rt = t->rt, *mdc = NULL;
@@ -892,8 +893,8 @@ static void draw_masked(DTarget *t, MaskB *m, float w, float h, float opacity)
     bbp.extendModeY = D2D1_EXTEND_MODE_CLAMP;
     bbp.interpolationMode = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
     if (m->mask->cls == CLS_CompositionSurfaceBrush) {
-        /* surface mask (A8 glyph runs): its bitmap brush is the opacity brush directly (d2d1 cannot DrawBitmap an A8 bitmap: 0x88982F80) */
-        /* a colour or gradient through it (text, icon glyphs: most masks of a frame): one FillOpacityMask instead of a layer each */
+        /* surface mask (A8 glyph runs): its bitmap brush is the opacity brush directly (d2d1 cannot DrawBitmap an A8
+           bitmap) */
         if (m->src->cls == CLS_CompositionColorBrush || m->src->cls == CLS_CompositionLinearGradientBrush) {
             D2D1_RECT_F d, s, box = {0, 0, w, h};
             void *bm = comp_surface_mask_rect((SBrush *)m->mask, w, h, &d, &s);
@@ -1003,14 +1004,16 @@ layer:
         wxr_Release(brt);
     }
 }
-/* ---- offscreen pictures: CompositionVisualSurface and Composite effect brushes (WinUI animated icons' mattes/masks) ---- */
+/* ---- offscreen pictures: CompositionVisualSurface and Composite effect brushes (WinUI animated icons'
+   mattes/masks) ---- */
 static void draw_visual(DTarget *t, Visual *v, float pw, float ph, Mat pm, float popacity);
 typedef struct OffArg {
     CObj *what;
     float w, h;
     V2 off;
 } OffArg;
-/* run the drawing of `a` (a brush filling w x h, or a visual tree shifted by -off) into a transparent offscreen bitmap; NULL on failure */
+/* run the drawing of `a` (a brush filling w x h, or a visual tree shifted by -off) into a transparent offscreen
+   bitmap; NULL on failure */
 static ID2D1Bitmap *offscreen(DTarget *t, OffArg *a, int visual)
 {
     ID2D1DeviceContext *rt = t->rt, *mdc = NULL;
@@ -1056,7 +1059,8 @@ static ID2D1Bitmap *offscreen(DTarget *t, OffArg *a, int visual)
     wxr_Release(brt);
     return mb;
 }
-/* surface brush over a CompositionVisualSurface: the source tree rendered at SourceSize (0 = the box), placed by the brush's stretch/alignment */
+/* surface brush over a CompositionVisualSurface: the source tree rendered at SourceSize (0 = the box), placed by the
+   brush's stretch/alignment */
 static void draw_vissurf(DTarget *t, SBrush *b, float w, float h, float opacity)
 {
     VisSurf *vs = (VisSurf *)b->surface;
@@ -1111,8 +1115,8 @@ static void draw_vissurf(DTarget *t, SBrush *b, float w, float h, float opacity)
     DCB_PopAxisAlignedClip(t->rt);
     wxr_Release(bm);
 }
-/* Composite effect brush: every source parameter rendered offscreen (w x h), combined by the D2D Composite effect (input 0 = destination,
-   1 = source, as CompositeEffect.Sources), drawn into the box. Without effects (no D2D 1.1 effect support): DestinationIn via an opacity layer */
+/* Composite effect brush: every source rendered offscreen (w x h) and combined by the D2D Composite effect (input 0
+   = destination, 1 = source). Without D2D 1.1 effects: DestinationIn via an opacity layer. */
 static const GUID CLSID_D2D1Composite_r = {
         0x48FC9F51, 0xF6AC, 0x48F1, {0x8B, 0x58, 0x3B, 0x28, 0xAC, 0x46, 0xF7, 0x6D}};
 #define D2D1_COMPOSITE_PROP_MODE_ 0u
@@ -1210,14 +1214,14 @@ static void draw_composite(DTarget *t, CObj *b, float w, float h, float opacity)
     }
 }
 
-/* ---- effect graphs drawn with real D2D effects: those with a backdrop source (Mica: tint and luminosity over the blurred wallpaper,
-   dcomp_wallpaper.c; acrylic: blur, tint and noise over what is behind - in-app, or the host's, here the wallpaper) ---- */
+/* ---- effect graphs drawn with real D2D effects, those with a backdrop source: Mica (dcomp_wallpaper.c) and acrylic
+   ---- */
 BOOL dc_wallpaper_brush(CObj *b);
 ID2D1Image *dc_wallpaper_image(ID2D1DeviceContext *rt, HWND target);
 CObj *dc_system_backdrop(DWORD tid);
-/* CreateBackdropBrush: what the window shows behind (0,0,w,h) - the scene drawn again into a bitmap of that device box, up to the visual
-   whose brush this is (t->cur). Reading the target does not do: clips and opacity are D2D layers, whose content reaches the target only
-   when they are popped. One pass at a time (an in-app backdrop inside one falls back); NULL when none of it is visible */
+/* CreateBackdropBrush: what the window shows behind (0,0,w,h), drawn again into a bitmap of that device box up to
+   the visual whose brush this is (t->cur). Reading the target does not work: clips and opacity are D2D layers that
+   reach the target only when popped. One pass at a time; NULL when none of it is visible. */
 static void draw_scene_content(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT h, float ox, float oy);
 static ID2D1Image *inapp_backdrop(DTarget *t, float w, float h)
 {
@@ -1351,7 +1355,8 @@ static void gr_keep(GraphRun *r, void *u)
     }
 }
 #define FXSET(fx, i, ty, p, n) d2d_fx_SetValue(fx, i, ty, (const BYTE *)(p), n)
-/* the image of node k (or of source parameter -(k+1)); NULL = nothing (an unset parameter, an effect that cannot be made) */
+/* the image of node k (or of source parameter -(k+1)); NULL = nothing (an unset parameter, an effect that cannot be
+   made) */
 static ID2D1Image *gr_node(GraphRun *r, int k)
 {
     ID2D1DeviceContext *rt = r->t->rt;
@@ -1849,10 +1854,10 @@ static void draw_shape(DTarget *t, CObj *sh, Mat pm, float opacity)
     }
 }
 
-/* Rounded clips (XAML's corner radii, dozens per frame) are D2D layers with a geometric mask, rebuilt on every push: most of a frame's
-   CPU time. They only change what is drawn where something reaches into a corner: XAML draws rounded faces through masks that are
-   already round, so only other content counts. Does any sprite (other than a mask brush) or shape in this subtree touch one of the four
-   corner boxes cn (device space)? Unusual trees answer yes: the layer stays. */
+/* Rounded clips are D2D layers with a geometric mask, rebuilt on every push: most of a frame's CPU time. They only
+   matter where something reaches into a corner (XAML draws rounded faces through masks that are already round). Does
+   any sprite (other than a mask brush) or shape in this subtree touch one of the four corner boxes cn (device
+   space)? Unusual trees answer yes and keep the layer. */
 static D2D1_RECT_F dev_bbox(const Mat *m, float l, float tp, float r, float b);
 static int rect_hits(const D2D1_RECT_F *a, const D2D1_RECT_F *b);
 static int reaches_corner(Visual *v, Mat world, float ew, float eh, const D2D1_RECT_F *cn, int depth, int *budget)
@@ -1981,8 +1986,8 @@ static int push_clip(DTarget *t, Visual *v, Mat world, float ew, float eh, ID2D1
             }
         }
     } else if (v->clip->cls == CLS_CompositionGeometricClip) {
-        /* DComp's "no clip" (a rectangle clip from -FLT_MAX to +FLT_MAX) arrives as a rectangle geometry with infinite size: as a D2D layer
-           it clipped away everything below (WinUI 3's whole system backdrop - the Mica fallback colour - stayed black) */
+        /* DComp's "no clip" arrives as a rectangle geometry of infinite size, which as a D2D layer clipped away
+           everything below */
         CObj *cg = ((GeoClip *)v->clip)->geo;
         if (cg && (cg->cls == CLS_CompositionRectangleGeometry || cg->cls == CLS_CompositionRoundedRectangleGeometry)) {
             V2 o = cg->cls == CLS_CompositionRectangleGeometry ? ((RectGeo *)cg)->offset : ((RRectGeo *)cg)->offset;
@@ -2077,9 +2082,8 @@ static Mat world_of(DTarget *t, Visual *x, int depth, float *ew, float *eh)
     *eh = dh;
     return pm;
 }
-/* culling: a frame used to draw every visual of the tree, also the ones scrolled out of view (the Store: 1500 visuals, 190
-   text masks per frame). t->cull is the device rectangle that can still show something; an InsetClip narrows it for its subtree, a
-   subtree whose clip misses it is skipped, a sprite / shape visual whose own box misses it is not filled. */
+/* Culling: t->cull is the device rectangle that can still show something. An InsetClip narrows it for its subtree, a
+   subtree whose clip misses it is skipped, and a sprite or shape whose own box misses it is not filled. */
 static D2D1_RECT_F dev_bbox(const Mat *m, float l, float tp, float r, float b)
 {
     float x[4], y[4];
@@ -2131,8 +2135,8 @@ static void draw_visual(DTarget *t, Visual *v, float pw, float ph, Mat pm, float
         return;
     }
     g_pf.visuals++;
-    /* ParentForTransform (dcomp SetTransformParent/2): the visual is positioned relative to that visual instead of its tree parent. XAML hangs
-       scrolled content off a visual that carries the scroll offset this way (ScrollViewer contents stayed put while the thumb moved) */
+    /* ParentForTransform (SetTransformParent): the visual is positioned relative to that visual instead of its tree
+       parent (XAML hangs scrolled content off the visual that carries the scroll offset) */
     if (v->parentForTransform && v->parentForTransform != v->parent) {
         float tw, th;
         pm = world_of(t, v->parentForTransform, 0, &tw, &th);
@@ -2145,17 +2149,17 @@ static void draw_visual(DTarget *t, Visual *v, float pw, float ph, Mat pm, float
     if (op <= 0.0f) {
         return;
     }
-    /* dcomp (interop) visuals have no size and do not bound what they hold. On the way down to a system backdrop a size-less, brushless one
-       passes its parent's box on, and so does a WinRT one hung under one (the shared visual the backdrop attaches to): the backdrop colour
-       (RelativeSize 1) filled 0 x 0 - WinUI 3 menus were see-through, Notepad's Settings page and the area behind its dialogs showed nothing */
+    /* dcomp (interop) visuals have no size. On the way down to a system backdrop a size-less, brushless one passes
+       its parent's box on, and so does a WinRT visual hung under one; otherwise the backdrop (RelativeSize 1) filled
+       0 x 0. */
     if (ew <= 0 && eh <= 0 && v->size.X == 0 && v->size.Y == 0 && v->relSize.X == 0 && v->relSize.Y == 0 &&
         (v->dcx || (v->parent && v->parent->dcx)) && !(comp_is_a(v->o.cls, CLS_SpriteVisual) && ((Sprite *)v)->brush) &&
         leads_to_backdrop(v, 3)) {
         ew = pw;
         eh = ph;
     }
-    /* a dcomp content visual (IDCompositionVisual::SetContent) has no size of its own: its box is the content's. Without this the cull below
-       took it for an empty box and never drew it (WinUI 3: the lifted compositor's whole frame is one such visual - the window stayed black) */
+    /* a dcomp content visual (SetContent) has no size of its own: its box is the content's, or the cull below would
+       skip it */
     if ((ew <= 0 || eh <= 0) && v->dcx && v->dcx->surfbrush && comp_is_a(v->o.cls, CLS_SpriteVisual) &&
         ((Sprite *)v)->brush == v->dcx->surfbrush) {
         int sw = 0, sh = 0;
@@ -2220,9 +2224,9 @@ static void draw_visual(DTarget *t, Visual *v, float pw, float ph, Mat pm, float
             g_pf.culled++;
         }
     }
-    /* WinUI 3 caption-buttons window (a small child target): Windowing's title-bar background and title text arrive in its tree at title-bar
-       coordinates (1358 / 1190 px wide) and, opaque here, covered the 144-px window in black with a ghost title over the buttons. A sprite in a
-       small child target that is several times wider than the window is not this window's content: not drawn. */
+    /* WinUI 3 caption-buttons window (a small child target): Windowing's title-bar background and text arrive in its
+       tree at title-bar coordinates and covered the buttons. A sprite several times wider than such a small target
+       is not its content: not drawn. */
     if (self && t->hwnd && t->w > 0 && t->w < 400 && comp_is_a(v->o.cls, CLS_SpriteVisual) &&
         (GetWindowLongW(t->hwnd, GWL_STYLE) & WS_CHILD)) {
         D2D1_RECT_F bw = dev_bbox(&world, 0, 0, ew, eh);
@@ -2409,10 +2413,9 @@ static Visual *pick_root(DTarget *t)
     return b;
 }
 
-/* draw the whole scene into any D2D 1.1 device context whose target is w x h pixels */
-/* Child-window targets that overlap a sibling target BELOW them (WinUI 3's caption buttons over the content window): Win10 composes
-   them translucently (WS_EX_LAYERED / NOREDIRECTIONBITMAP children); Win7 child windows are opaque, so the buttons sat on black. The
-   siblings' scenes are drawn first, offset into this window - the same pixels the window covers. */
+/* draw the whole scene into any D2D 1.1 device context whose target is w x h pixels. Child targets that overlap a
+   sibling target below them (WinUI 3's caption buttons over the content) are translucent on Win10 but opaque on
+   Win7, so the siblings' scenes are drawn first, offset into this window. */
 static void draw_scene_under(DTarget *t, ID2D1DeviceContext *dc)
 {
     RECT me, r;
@@ -2462,10 +2465,9 @@ static void draw_scene_under(DTarget *t, ID2D1DeviceContext *dc)
         }
     }
 }
-/* a child target wholly covered by a visible sibling target above it (WinUI 3's dialog layer over the tab strip, toolbar and page): that
-   sibling draws this one underneath itself (draw_scene_under). Win7 child windows are opaque and these have no WS_CLIPSIBLINGS, so a
-   present of the covered one painted over the dialog until it repainted - flicker whenever hover redrew a control underneath. Its frames
-   are not presented; the covering sibling repaints instead. */
+/* A child target wholly covered by a visible sibling target above it (WinUI 3's dialog layer): that sibling draws it
+   underneath itself (draw_scene_under), and its own frames are not presented. Win7 child windows are opaque and
+   these have no WS_CLIPSIBLINGS, so presenting it painted over the dialog. */
 static HWND covering_sibling(DTarget *t)
 {
     RECT me, r, x;
@@ -2481,8 +2483,7 @@ static HWND covering_sibling(DTarget *t)
     }
     return NULL;
 }
-/* after a child target presents: overlapping child targets ABOVE it repaint, so they stay on top (no WS_CLIPSIBLINGS: the content window
-   must keep drawing under the transparent title-bar windows) */
+/* after a child target presents, overlapping child targets above it repaint so they stay on top */
 static void repaint_children_above(DTarget *t)
 {
     RECT me, r;
@@ -2498,7 +2499,8 @@ static void repaint_children_above(DTarget *t)
         InvalidateRect(s, NULL, FALSE);
     }
 }
-/* what draw_scene draws after the clear; (ox, oy) = where the window's (0,0) is in dc (an in-app backdrop pass draws a part of it) */
+/* what draw_scene draws after the clear; (ox, oy) = where the window's (0,0) is in dc (an in-app backdrop pass draws
+   a part of it) */
 static void draw_scene_content(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT h, float ox, float oy)
 {
     D2D1_MATRIX_3X2_F id = id_matrix();
@@ -2509,9 +2511,9 @@ static void draw_scene_content(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT 
     m.e = ox;
     m.f = oy;
     DCB_SetTransform(dc, &id);
-    /* a system backdrop requested through DWM (Mica: wxrsys DwmSetWindowAttribute 38 made the window Aero glass): Mica's fallback colour as
-       a tint under the content, so pages that are transparent over it (Notepad's Settings, the area behind its dialogs) stay readable */
-    /* WinUI 3 puts pages and dialogs in child islands (DesktopChildSiteBridge) that span the window: those carry the tint too */
+    /* A system backdrop requested through DWM (Mica): its fallback colour as a tint under the content, so
+       transparent pages and dialogs stay readable. WinUI 3 puts pages and dialogs in child islands that span the
+       window: those carry the tint too. */
     if (t->hwnd && !t->popup && t->solid) {
         HWND top = t->hwnd;
         ULONG_PTR sb;
@@ -2536,8 +2538,8 @@ static void draw_scene_content(DTarget *t, ID2D1DeviceContext *dc, UINT w, UINT 
             DCB_FillRectangle(dc, &rc, (ID2D1Brush *)t->solid);
         }
     }
-    /* a XAML window's system backdrop (WinUI 2 Mica through ICompositionSupportsSystemBackdrop, dcomp_wallpaper.c): under everything, over
-       the whole window (child targets that span it carry it too) */
+    /* a XAML window's system backdrop (WinUI 2 Mica through ICompositionSupportsSystemBackdrop, dcomp_wallpaper.c):
+       under everything, over the whole window (child targets that span it carry it too) */
     if (t->hwnd && !t->popup) {
         HWND top = t->hwnd;
         RECT pc, me;
@@ -2614,7 +2616,8 @@ static void tree_stats(Visual *v, int *nv, int *nspr, int *nbrush, int *nsurf, i
         }
     }
 }
-/* WXR_DCOMP_TREE=path: one-time text dump of the visual tree (class, visible/opacity, offset, size, relSize, clip, brush class/colour) */
+/* WXR_DCOMP_TREE=path: one-time text dump of the visual tree (class, visible/opacity, offset, size, relSize, clip,
+   brush class/colour) */
 static void brush_desc(CObj *b, char *out, size_t n)
 {
     char a[160] = "", c[160] = "";
@@ -2845,8 +2848,8 @@ static void target_render(DTarget *t)
             if (f) {
                 int i, n = 0;
                 tree_dump(f, t->root, 0);
-                /* orphans: visuals with children but no parent, other than the root (a subtree built but never attached, or attached through
-               something this compositor does not follow) */
+                /* orphans: visuals with children but no parent, other than the root (a subtree built but never
+                   attached, or attached through something this compositor does not follow) */
                 {
                     extern Visual *g_all_vis[];
                     extern volatile LONG g_all_nvis;
@@ -2908,8 +2911,8 @@ static void target_render(DTarget *t)
         c->dc_pending = 0;
         comp_tick(&c->o);
         QueryPerformanceCounter(&q1);
-        /* the device lock covers the D3D work only (draw .. Present), after g_dc_lock (lock order) and after comp_tick: callbacks run from the
-       tick can wait for the lifted compositor's thread, which needs this lock (Notepad 11 hung once its input ran on the UI thread) */
+        /* The device lock covers only the D3D work (draw .. Present), taken after g_dc_lock and after comp_tick:
+           callbacks run from the tick can wait for the lifted compositor's thread, which needs this lock. */
         dc_dev_lock(1);
         DCB_BeginDraw(t->rt);
         draw_scene(t, t->rt, t->w, t->h);
@@ -3110,8 +3113,8 @@ static void comp_remove_target(Compositor *c, DTarget *t)
         }
     }
 }
-/* every window a target was bound to (any compositor): WinUI 3's lifted compositor commits on a device without targets of its own - its
-   content reaches the windows through shared visuals - so its commits repaint all of them */
+/* every window a target was bound to: WinUI 3's lifted compositor has no targets of its own (its content reaches
+   windows through shared visuals), so its commits repaint all of them */
 static HWND g_dc_all_hwnd[32];
 static volatile LONG g_dc_nall;
 static void dc_note_target_hwnd(HWND h)
@@ -3202,8 +3205,8 @@ void dc_commit(CObj *co)
     repaint_targets(c);
     dcomp_commit_done(co);
     /* XAML schedules its next frame when the compositor reports itself dirty (partner_cb_NotifyDirty). Only while
-       the scene is changing (or did within 2 s, for time-driven animations), else the two tick each other forever (wine-uwp "Idle loop") */
-    /* DirectManipulation committed its own device after moving content (dcomp_manip.c): XAML must tick to apply it */
+       the scene is changing (or did within 2 s, for time-driven animations), else the two tick each other forever.
+       DirectManipulation commits its own device after moving content (dcomp_manip.c): XAML must tick to apply it. */
     if (dcomp_manip_take_dirty() || (g_dc_last_change && GetTickCount() - g_dc_last_change < 2000)) {
         extern IUnknown *g_dc_partner_cbs[4];
         extern LONG g_dc_npartner;

@@ -1,7 +1,7 @@
-/* wxraudio.inc - audio: endpoint helpers, IAudioClient2/3, spatial audio, MMCSS task indexes, pipeline diagnostics. Included by wxrsys.c. */
-/* ---- Win10 audio endpoint helpers over Win7's MMDevAPI ("We can't find an audio playback device" in Media Player) ----
-   ext-ms-win-audiocore-pal (GetDefaultEndpointForCategory & co.) does not exist on Win7, and Win10 mmdevapi's private
-   #23 mmdDevGetMMDeviceFromInterfaceId / #25 mmdDevGetMMDeviceIdFromInterfaceId neither. Win10 hands device-interface paths around
+/* wxraudio.inc - audio: endpoint helpers, IAudioClient2/3, spatial audio, MMCSS task indexes, pipeline diagnostics.
+   ---- Win10 audio endpoint helpers over Win7's MMDevAPI ---- ext-ms-win-audiocore-pal
+   (GetDefaultEndpointForCategory & co.) and Win10 mmdevapi's private #23 mmdDevGetMMDeviceFromInterfaceId / #25
+   mmdDevGetMMDeviceIdFromInterfaceId do not exist on Win7. Win10 passes device-interface paths around
    (\\?\SWD#MMDEVAPI#{0.0.0.00000000}.{guid}#{e6327cad-...}); the MMDevice endpoint id is the part after "MMDEVAPI#". */
 static const GUID CLSID_MMDeviceEnumerator_ = {
         0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
@@ -96,8 +96,8 @@ __declspec(dllexport) HRESULT WINAPI mmdDevGetMMDeviceFromInterfaceId(LPCWSTR if
     slog("[audio] mmdDevGetMMDeviceFromInterfaceId(%ls) -> 0x%08lX", iface, (unsigned long)hr);
     return hr;
 }
-/* GetDefaultEndpointForCategory(AUDIO_STREAM_CATEGORY, EDataFlow, WCHAR *buf, SIZE_T *cch): the default endpoint as an interface path.
-   Category Communications (3) -> eCommunications, everything else eMultimedia. */
+/* GetDefaultEndpointForCategory(AUDIO_STREAM_CATEGORY, EDataFlow, WCHAR *buf, SIZE_T *cch): the default endpoint as
+   an interface path. Category Communications (3) -> eCommunications, everything else eMultimedia. */
 __declspec(dllexport) HRESULT WINAPI GetDefaultEndpointForCategory(int cat, int flow, WCHAR *buf, SIZE_T *cch)
 {
     void *e = mm_enum(), *d = NULL;
@@ -168,12 +168,12 @@ static void vt_set(void **vt, int slot, void *fn, void **orig)
         VirtualProtect(&vt[slot], sizeof(void *), old, &old);
     }
 }
-/* IAudioClient2/3 over Win7's IAudioClient. Win10 mfcore's audio renderer activates IAudioClient3 on the endpoint; Win7's MMDevAPI
-   answers E_NOINTERFACE and the renderer reports MF_E_NO_AUDIO_PLAYBACK_DEVICE ("We can't find an audio playback device").
-   Win7's endpoint device vtable gets an Activate that wraps an IAudioClient for those two IIDs (this process only).
-   IAudioClient: Initialize, GetBufferSize, GetStreamLatency, GetCurrentPadding, IsFormatSupported, GetMixFormat, GetDevicePeriod, Start,
-   Stop, Reset, SetEventHandle, GetService; 2: IsOffloadCapable, SetClientProperties, GetBufferSizeLimits;
-   3: GetSharedModeEnginePeriod, GetCurrentSharedModeEnginePeriod, InitializeSharedAudioStream. */
+/* IAudioClient2/3 over Win7's IAudioClient. Win10 mfcore's audio renderer activates IAudioClient3, which Win7
+   answers with E_NOINTERFACE (MF_E_NO_AUDIO_PLAYBACK_DEVICE). Win7's endpoint device vtable gets an Activate that
+   wraps an IAudioClient for those two IIDs (this process only). IAudioClient: Initialize, GetBufferSize,
+   GetStreamLatency, GetCurrentPadding, IsFormatSupported, GetMixFormat, GetDevicePeriod, Start, Stop, Reset,
+   SetEventHandle, GetService; 2: IsOffloadCapable, SetClientProperties, GetBufferSizeLimits; 3:
+   GetSharedModeEnginePeriod, GetCurrentSharedModeEnginePeriod, InitializeSharedAudioStream. */
 static const GUID IID_IAudioClient_ = {0x1CB9AD4C, 0xDBFA, 0x4C32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
 static const GUID IID_IAudioClient2_ = {0x726778CD, 0xF60A, 0x4EDA, {0x82, 0xDE, 0xE4, 0x76, 0x10, 0xCD, 0x78, 0xAA}};
 static const GUID IID_IAudioClient3_ = {0x7ED4EE07, 0x8E67, 0x4CD4, {0x8C, 0x1A, 0x2B, 0x7A, 0x59, 0x87, 0xAD, 0x42}};
@@ -269,9 +269,9 @@ static HRESULT STDMETHODCALLTYPE ac_init(AC3 *a, int mode, DWORD flags, LONGLONG
 AC_FWD(4, 4)
 AC_FWD(5, 5)
 AC_FWD(7, 7)
-/* IsFormatSupported: in shared mode Win10 refuses anything that is not PCM / IEEE float (AUDCLNT_E_UNSUPPORTED_FORMAT); Win7 answers a
-   compressed tag such as FLAC (0xF1AC) with S_FALSE + a closest match. mfcore's audio renderer then kept FLAC as its stream format, and its
-   CAudStreamSink::GetFastestRate caps the rate at 1x for non-PCM formats (mfcore+0x27e84 / +0x1424): 2x played at 1x. */
+/* IsFormatSupported: in shared mode Win10 refuses anything but PCM / IEEE float (AUDCLNT_E_UNSUPPORTED_FORMAT),
+   while Win7 answers a compressed tag such as FLAC with S_FALSE + a closest match. mfcore's renderer then kept FLAC
+   as its format and capped the rate at 1x for non-PCM formats. */
 static int ac_pcm_like(const BYTE *w)
 {
     /* KSDATAFORMAT_SUBTYPE_* tail */
@@ -423,10 +423,10 @@ static const void *const g_ac_vt[21] = {(void *)ac_qi,        (void *)ac_ar,    
                                         (void *)ac_12b,       (void *)ac_13,     (void *)ac_14,     (void *)ac_offload,
                                         (void *)ac_props,     (void *)ac_limits, (void *)ac_engper, (void *)ac_curper,
                                         (void *)ac_initshared};
-/* ISpatialAudioClient stand-in. Win10 mfcore's audio renderer rebuilds its device on a playback-rate change (and in other re-create paths)
-   through a helper that activates ISpatialAudioClient next to IAudioClient and treats a failure as fatal (mfcore+0x250f4, callers +0x24ba1,
-   +0xd0002) -> MF_E_NO_AUDIO_PLAYBACK_DEVICE. On Win10 that activation always succeeds; without Windows Sonic etc. the client just has
-   no spatial stream. This one says exactly that: no formats, no objects, stream not available. */
+/* ISpatialAudioClient stand-in. Win10 mfcore's audio renderer activates ISpatialAudioClient next to IAudioClient
+   when it rebuilds its device (e.g. on a rate change) and treats a failure as fatal. On Win10 that always succeeds;
+   without Windows Sonic the client has no spatial stream. This one says exactly that: no formats, no objects, stream
+   not available. */
 static const GUID IID_ISpatialAudioClient_ = {
         0xBBF8E066, 0xAAAA, 0x49BE, {0x9A, 0x4D, 0xFD, 0x2A, 0x85, 0x8E, 0xA2, 0x7F}};
 static const GUID IID_IAudioFormatEnumerator_ = {
@@ -652,12 +652,10 @@ static void mmdev_patch(void)
     }
     wxr_Release(e);
 }
-/* AvCreateTaskIndex (avrt, Win8+; rtworkq's MMCSS work queues: (task name, 0, &index) -> handle checked for NULL only). The stub left
-   Win10 rtworkq's "Audio" queue unusable: the audio renderer started and never rendered a buffer. A token handle and index 0;
-   the threads still register with Win7's AvSetMmThreadCharacteristicsW themselves. */
-/* The task handle is an auto-reset event: rtworkq's MMCSS workers idle in AvTaskIndexYield(handle, index, timeout ms) and are woken by
-   AvTaskIndexYieldCancel(handle) when work arrives (stubs returned at once: the "Audio" queue never ran the renderer's refill work,
-   only the 200 ms preroll was heard). */
+/* AvCreateTaskIndex (avrt, Win8+): rtworkq's MMCSS work queues ((task name, 0, &index) -> handle checked for NULL
+   only). A token handle and index 0; the threads still register with Win7's AvSetMmThreadCharacteristicsW. The task
+   handle is an auto-reset event: rtworkq's MMCSS workers idle in AvTaskIndexYield(handle, index, timeout ms) and are
+   woken by AvTaskIndexYieldCancel(handle) when work arrives. */
 __declspec(dllexport) HANDLE WINAPI AvCreateTaskIndex(LPCWSTR task, DWORD reserved, LPDWORD index)
 {
     HANDLE e = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -668,8 +666,8 @@ __declspec(dllexport) HANDLE WINAPI AvCreateTaskIndex(LPCWSTR task, DWORD reserv
     slog("[audio] AvCreateTaskIndex(%ls) -> %p", task ? task : L"(null)", e);
     return e;
 }
-/* On Win10 the audio engine wakes the task index every engine period (the SAR's render pump runs on those wakes; without them it rendered
-   the preroll and never called GetCurrentPadding/GetBuffer again). Win7's engine knows no task indexes: a 10 ms period is emulated. */
+/* On Win10 the audio engine wakes the task index every engine period, and the audio renderer's pump runs on those
+   wakes. Win7's engine knows no task indexes: a 10 ms period is emulated. */
 __declspec(dllexport) BOOL WINAPI AvTaskIndexYield(HANDLE h, DWORD index, DWORD timeout)
 {
     DWORD w = 10 < timeout ? 10 : timeout;

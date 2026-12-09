@@ -32,8 +32,8 @@ static FARPROC winrt_fn(const char *name)
     }
     return NULL;
 }
-/* statics of a real Windows.Storage class, slot 6 = Get{File,Folder}FromPathAsync(HSTRING path, IAsyncOperation<T> **op) */
-/* also used by rt_accesslist.c */
+/* statics of a real Windows.Storage class, slot 6 = Get{File,Folder}FromPathAsync(HSTRING path, IAsyncOperation<T>
+   **op) also used by rt_accesslist.c */
 HRESULT from_path(const WCHAR *cls, const GUID *iid, const WCHAR *path, IUnknown **op)
 {
     PRGAF rgaf = (PRGAF)winrt_fn("RoGetActivationFactory");
@@ -56,8 +56,8 @@ HRESULT from_path(const WCHAR *cls, const GUID *iid, const WCHAR *path, IUnknown
     rt_log("picker: %ls from %ls -> 0x%08lX", cls, path, (unsigned long)hr);
     return hr;
 }
-/* waits (pumping messages: the operation may need this thread) and takes the result of an IAsyncOperation<T> (T an object) */
-/* rt_accesslist.c: Win10's pickers add what the user picked to the app's MostRecentlyUsedList */
+/* waits (pumping messages: the operation may need this thread) and takes the result of an IAsyncOperation<T> (T an
+   object) rt_accesslist.c: Win10's pickers add what the user picked to the app's MostRecentlyUsedList */
 void rt_mru_add_path(const WCHAR *path, int dir);
 IUnknown *await_obj(IUnknown *op)
 {
@@ -235,7 +235,8 @@ HRESULT STDMETHODCALLTYPE S_IFolderPicker_get_CommitButtonText(void *This, void 
     return get_commit(This, a0);
 }
 
-/* the app's types (".mp3", ".flac", ... or "*") -> "*.mp3;*.flac;..." ; NULL when there is no list or it has "*" (then: all files) */
+/* the app's types (".mp3", ".flac", ... or "*") -> "*.mp3;*.flac;..." ; NULL when there is no list or it has "*"
+   (then: all files) */
 static WCHAR *filter_spec(void *picker)
 {
     IUnknown **it = NULL;
@@ -292,8 +293,8 @@ static const KNOWNFOLDERID *start_folder(int id)
         return NULL;
     }
 }
-/* shows the dialog; returns the number of chosen paths (0: cancelled / failed). paths: CoTaskMemFree each. picker: the app's
-   FileOpenPicker / FolderPicker (its settings), or NULL. */
+/* shows the dialog; returns the number of chosen paths (0: cancelled / failed). paths: CoTaskMemFree each. picker:
+   the app's FileOpenPicker / FolderPicker (its settings), or NULL. */
 static int run_picker(void *picker, int folders, int multi, WCHAR **paths, int max)
 {
     IFileOpenDialog *dlg = NULL;
@@ -394,8 +395,9 @@ int run_dialog(int folders, int multi, WCHAR **paths, int max)
 {
     return run_picker(NULL, folders, multi, paths, max);
 }
-/* cancelled: a completed operation whose result is NULL, as on Win10. A plain rt_new_async would hand out an inert stand-in
-   StorageFolder / StorageFile, which the app takes for a real pick (Media Player fail-fast E_POINTER on folder cancel). */
+/* cancelled: a completed operation whose result is NULL, as on Win10. A plain rt_new_async would hand out an inert
+   stand-in StorageFolder / StorageFile, which the app takes for a real pick (Media Player fail-fast E_POINTER on
+   folder cancel). */
 static void *null_op(const char *name)
 {
     void *op = rt_new_async_pending(rt_async_named(name));
@@ -500,7 +502,8 @@ HRESULT STDMETHODCALLTYPE S_IFolderPicker_PickSingleFolderAsync(void *This, void
         }
         CoTaskMemFree(p[0]);
     }
-    /* waited here (the app got E_UNEXPECTED from the real operation's result); the app gets a completed operation with the folder */
+    /* waited here (the app got E_UNEXPECTED from the real operation's result); the app gets a completed operation
+       with the folder */
     if (op) {
         IUnknown *fo = await_obj(op);
         op->lpVtbl->Release(op);

@@ -67,7 +67,8 @@ static HRESULT kf_insert_expr(void *This, float t, HSTRING expr, void *easeIface
     a->nkf++;
     return S_OK;
 }
-/* expression key frames ("this.FinalValue", "this.StartingValue + delta", a parameter ...) are evaluated while the animation runs (comp_anim.c kf_value) */
+/* expression key frames ("this.FinalValue", "this.StartingValue + delta", a parameter ...) are evaluated while the
+   animation runs (comp_anim.c kf_value) */
 HRESULT STDMETHODCALLTYPE CI_(IKeyFrameAnimation, InsertExpressionKeyFrame)(W(IKeyFrameAnimation) * This, float t,
                                                                             HSTRING expr)
 {
@@ -499,8 +500,9 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionObject2, put_ImplicitAnimations)(W(ICo
     return S_OK;
 }
 
-/* the collection is a real map (key -> animation), so code that fills and reads it works (the Windows Community Toolkit's
-   ImplicitAnimationSet: an inert Lookup returning NULL made Media Player's XAML fail to load). Nothing triggers the animations yet. */
+/* the collection is a real map (key -> animation), so code that fills and reads it works (the Windows Community
+   Toolkit's ImplicitAnimationSet: an inert Lookup returning NULL made Media Player's XAML fail to load). Nothing
+   triggers the animations yet. */
 #define IMAP(m) CI_Windows_Foundation_Collections_IMap_2__HSTRING__Windows_UI_Composition_ICompositionAnimationBase_##m
 typedef Windows_Foundation_Collections_IMap_2__HSTRING__Windows_UI_Composition_ICompositionAnimationBase IAMap;
 typedef struct ImplColl {

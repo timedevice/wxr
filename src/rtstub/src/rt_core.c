@@ -32,7 +32,8 @@ struct RObj {
     IUnknown *held;
 };
 /* items: object collections (rt_new_coll_items); result: rt_new_async_result */
-/* pending: an async operation that has not completed yet (rt_new_async_pending) */ /* user: hand-written state (rt_set_user), HeapFree'd with the object */
+/* user: hand-written state (rt_set_user), HeapFree'd with the object */
+/* pending: an async operation that has not completed yet (rt_new_async_pending) */
 #define OBJ(t) (((RView *)(t))->o)
 /* collection items: objects (AddRef/Release) or HSTRINGs (duplicate/delete), by the collection's element kind */
 static int item_str(const RObj *o)
@@ -216,7 +217,8 @@ HRESULT STDMETHODCALLTYPE rt_QI(void *This, REFIID iid, void **out)
         rt_extra_factory_qi(g_rtclass[o->cls].name, iid, out) == S_OK) {
         return S_OK;
     }
-    /* refused: logged once per class + IID (IMarshal & co. are expected; WinRT interfaces mean a stand-in lacks something) */
+    /* refused: logged once per class + IID (IMarshal & co. are expected; WinRT interfaces mean a stand-in lacks
+       something) */
     {
         static struct {
             int cls;
@@ -363,7 +365,8 @@ HRESULT STDMETHODCALLTYPE rt_GetRuntimeClassName(void *This, void **name)
         return E_POINTER;
     }
     *name = NULL;
-    /* factories (statics objects) report no class name, as WRL activation factories do: .NET would otherwise take one for an instance */
+    /* factories (statics objects) report no class name, as WRL activation factories do: .NET would otherwise take
+       one for an instance */
     if (!o->factory && o->cls >= 0 && o->cls < g_nrtclass && hs_init()) {
         return p_create(g_rtclass[o->cls].name, (UINT32)lstrlenW(g_rtclass[o->cls].name), name);
     }
@@ -671,11 +674,9 @@ static const void *const vt_iterator[] = {RT_BASE, (void *)it_current, (void *)i
                                           (void *)it_getmany};
 static const void *const vt_vectorview[] = {RT_BASE, (void *)i_getat, (void *)i_size, (void *)i_indexof,
                                             (void *)i_getmany};
-/* IVector<object>: appended items are kept (in the same o->items an object collection uses) so a caller that fills the vector we
-   hand it - the Store's AccountsSettingsPane.AccountCommandsRequested handler adding provider commands - can be read back with
-   rt_coll_items. Still empty until something appends, so readers that only test for emptiness are unaffected.
-   IVector<String> keeps copies of the strings (FileOpenPicker.FileTypeFilter: Media Player's Append(".mp3") was AddRef'd as an
-   object and killed the app); vectors of plain values ignore Append as before. */
+/* IVector<object>: appended items are kept (in o->items) so a caller that fills the vector we hand it (the Store's
+   AccountCommandsRequested handler) can be read back with rt_coll_items. IVector<String> keeps copies of the strings
+   (FileOpenPicker.FileTypeFilter); vectors of plain values ignore Append. */
 static HRESULT STDMETHODCALLTYPE i_append(void *t, IUnknown *v)
 {
     RObj *o = OBJ(t);
@@ -755,8 +756,9 @@ static HRESULT STDMETHODCALLTYPE c_first(void *t, void **out)
     return *out ? S_OK : E_OUTOFMEMORY;
 }
 
-/* ---- completed async operations: Completed handlers run at once, GetResults gives a zero value or an inert object ----
-   (pending ones, rt_new_async_pending: status Started until rt_async_complete, which then runs the handler on its caller's thread) */
+/* ---- completed async operations: Completed handlers run at once, GetResults gives a zero value or an inert object
+   ---- (pending ones, rt_new_async_pending: status Started until rt_async_complete, which then runs the handler on
+   its caller's thread) */
 static SRWLOCK g_async_lk = SRWLOCK_INIT;
 static HRESULT STDMETHODCALLTYPE a_put_completed(void *t, IUnknown *h)
 {
@@ -778,7 +780,8 @@ static HRESULT STDMETHODCALLTYPE a_put_completed(void *t, IUnknown *h)
     if (pending) {
         return S_OK; /* rt_async_complete invokes it */
     }
-    /* AsyncOperationCompletedHandler::Invoke(asyncInfo, AsyncStatus_Completed = 1 / Error = 3), slot 3 of the delegate */
+    /* AsyncOperationCompletedHandler::Invoke(asyncInfo, AsyncStatus_Completed = 1 / Error = 3), slot 3 of the
+       delegate */
     return winrt_completed_Invoke(h, &o->v[0], FAILED(o->asyncerr) ? 3 : 1);
 }
 static HRESULT STDMETHODCALLTYPE a_get_completed(void *t, IUnknown **h)
@@ -793,9 +796,8 @@ static HRESULT STDMETHODCALLTYPE a_get_completed(void *t, IUnknown **h)
     }
     return S_OK;
 }
-/* An operation whose result type is a collection gives an EMPTY collection, never NULL: the real APIs do not return null
-   lists, and .NET callers dispatch on the result at once (Store: StoreConfiguration.FilterUnsupportedSystemFeaturesAsync before
-   every product page - a null list killed the navigation). Found by the generated type name:
+/* An operation whose result type is a collection gives an empty collection, never NULL: the real APIs do not return
+   null lists, and .NET callers use the result at once. Found by the generated type name:
    "Windows.Foundation.IAsyncOperation`1<X>" -> collection descriptor X. */
 static const RtColl *a_result_coll(const RtAsync *a)
 {
@@ -928,7 +930,8 @@ void *rt_new_coll_items(const RtColl *c, IUnknown **items, int n)
     o->nitems = n;
     return v;
 }
-/* ---- value collections: items are Int32 / enum values (IVectorView<T>, IIterable<T>, IIterator<T> with a 4-byte T) ---- */
+/* ---- value collections: items are Int32 / enum values (IVectorView<T>, IIterable<T>, IIterator<T> with a 4-byte T)
+   ---- */
 static HRESULT STDMETHODCALLTYPE v_getat(void *t, UINT32 i, int *a)
 {
     RObj *o = OBJ(t);
@@ -1132,8 +1135,9 @@ void rt_async_complete(void *op, IUnknown *result, const void *value, int size)
         h->lpVtbl->Release(h);
     }
 }
-/* completes a pending operation as FAILED (AsyncStatus Error, ErrorCode hr). GetResults still gives the result: a failed deployment's
-   DeploymentResult (ErrorText, ExtendedErrorCode) is read from the failed operation, as on Windows. */
+/* completes a pending operation as FAILED (AsyncStatus Error, ErrorCode hr). GetResults still gives the result: a
+   failed deployment's DeploymentResult (ErrorText, ExtendedErrorCode) is read from the failed operation, as on
+   Windows. */
 void rt_async_fail(void *op, HRESULT hr, IUnknown *result)
 {
     if (!op) {

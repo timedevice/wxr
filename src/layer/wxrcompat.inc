@@ -1,10 +1,7 @@
-/* wxrcompat.inc - Win10 behaviour of Win7 APIs: strings, geo ids, system folders, resources, timers, registry query sources. Included by wxrsys.c. */
-/* WindowsDuplicateString: a duplicate must outlive a fast-pass (reference) source, whose buffer belongs to the caller. With KxCom's, XAML's
-   copy of a string handed over by reference (the Community Toolkit's DefaultStyleResourceUri text, from .NET) pointed at freed memory: the
-   style URI arrived as two characters of garbage, failed to parse, and the SettingsCard / SettingsExpander templates never loaded. Here every
-   duplicate is a real copy (an extra allocation for strings that were already heap strings; correct either way). */
-/* WindowsIsStringEmpty: KxCom's is unimplemented and answers FALSE, so Win10 windows.storage took its empty file-type filter for a list,
-   parsed one empty extension and failed every StorageFile.GetFileFromPathAsync with E_INVALIDARG. NULL or zero length = empty. */
+/* wxrcompat.inc - Win10 behaviour of Win7 APIs: strings, geo ids, system folders, resources, timers, registry query
+   sources. WindowsDuplicateString: a duplicate must outlive a fast-pass (reference) source, whose buffer belongs to
+   the caller; KxCom's did not, so every duplicate here is a real copy. WindowsIsStringEmpty: KxCom's always answers
+   FALSE; NULL or zero length = empty. */
 __declspec(dllexport) BOOL WINAPI WindowsIsStringEmpty(void *s)
 {
     UINT32 n = 0;
@@ -34,8 +31,7 @@ __declspec(dllexport) HRESULT WINAPI WindowsDuplicateString(void *s, void **out)
     b = p_raw(s, &n);
     return n ? p_create(b, n, out) : S_OK;
 }
-/* WindowsConcatString: KxCom's copies the first string's length in bytes, not characters ('StandardMode' + 'Text' -> 'Standa' + garbage), so
-   every C++/CX `key + "Text"` resource lookup in Calculator came back empty (menu item names, the mode header). */
+/* WindowsConcatString: KxCom's copies the first string's length in bytes, not characters */
 __declspec(dllexport) HRESULT WINAPI WindowsConcatString(void *s1, void *s2, void **out)
 {
     UINT32 n1 = 0, n2 = 0;
@@ -67,9 +63,8 @@ __declspec(dllexport) HRESULT WINAPI WindowsConcatString(void *s1, void *s2, voi
     HeapFree(GetProcessHeap(), 0, t);
     return hr;
 }
-/* EnumSystemGeoID(GEOCLASS_ALL = 0, ...) is Win10 1709+; Win7 knows GEOCLASS_REGION (14) and GEOCLASS_NATION (16) only.
-   Windows.Globalization's GeographicRegion enumerates class 0 (GlobalizationPreferences.HomeGeographicRegion threw E_INVALIDARG). */
-/* Win7 also requires ParentGeoId = 0: "World" (39070) means everything; other parents are filtered through GetGeoInfoW(GEO_PARENT) ancestry */
+/* EnumSystemGeoID(GEOCLASS_ALL = 0) is Win10 1709+; Win7 knows REGION (14) and NATION (16) only, and requires
+   ParentGeoId 0. "World" (39070) means everything; other parents are filtered through GetGeoInfoW(GEO_PARENT). */
 WXR_THREAD_VAR(GEOID, t_geo_parent)
 WXR_THREAD_VAR(GEO_ENUMPROC, t_geo_proc)
 WXR_THREAD_VAR(BOOL, t_geo_stop)
@@ -140,10 +135,8 @@ __declspec(dllexport) BOOL WINAPI EnumSystemGeoID(GEOCLASS cls, GEOID parent, GE
     }
     return r;
 }
-/* GetSystemDirectoryW: WinTypes (ApiInformation, RoGetMetaDataFile) reads Windows' metadata from <system dir>\WinMetadata\, which Win7
-   does not have, so ApiInformation answered "absent" to every type and contract and WinUI fell back to its pre-RS1 code paths (NavigationView
-   header row: the UI sat 80 px low). For WinTypes only, the system directory is the image's System32, which holds Win10's WinMetadata.
-   Every other caller gets the real one. */
+/* GetSystemDirectoryW: WinTypes (ApiInformation) reads <system dir>\WinMetadata\, which Win7 lacks, and answered
+   every type as absent. For WinTypes only, the system directory is the image's System32. */
 static const WCHAR *wm_root(void)
 {
     static WCHAR root[MAX_PATH];
@@ -203,10 +196,8 @@ __declspec(dllexport) UINT WINAPI GetSystemDirectoryW(LPWSTR buf, UINT cch)
     }
     return real(buf, cch);
 }
-/* GetSystemWindowsDirectoryW: Win10's icu.dll loads its data from <windows dir>\Globalization\ICU\icudtl.dat, which Win7 lacks; without it
-   ucal_getTimeZoneIDForWindowsID finds nothing and Windows.Globalization throws E_INVALIDARG "timeZoneId" for every Calendar /
-   DateTimeFormatter (Date calculation and the converters did nothing). For icu.dll only, the Windows directory is the folder holding
-   Win10's Globalization\ICU: the image's <root>\Windows. */
+/* GetSystemWindowsDirectoryW: Win10's icu.dll loads <windows dir>\Globalization\ICU\icudtl.dat, which Win7 lacks (no
+   time zones, so every Calendar threw). For icu.dll only, the Windows directory is the image's <root>\Windows. */
 __declspec(dllexport) UINT WINAPI GetSystemWindowsDirectoryW(LPWSTR buf, UINT cch)
 {
     typedef UINT(WINAPI * F)(LPWSTR, UINT);
@@ -244,9 +235,9 @@ __declspec(dllexport) UINT WINAPI GetSystemWindowsDirectoryW(LPWSTR buf, UINT cc
     }
     return real(buf, cch);
 }
-/* the .mun resource file of an image module: <root>\Windows\SystemResources\<name>.mun (else its en-US .mui), loaded as an image-resource
-   datafile once per module; NULL for modules that are not the image's or have neither */
-/* the .mun / .mui datafile mappings opened by mun_module (handles carry the datafile flag bits) */
+/* the .mun resource file of an image module: <root>\Windows\SystemResources\<name>.mun (else its en-US .mui), loaded
+   as an image-resource datafile once per module; NULL for modules that are not the image's or have neither the .mun
+   / .mui datafile mappings opened by mun_module (handles carry the datafile flag bits) */
 static HMODULE g_mun[256];
 static HMODULE mun_module(HMODULE mod)
 {
@@ -283,13 +274,10 @@ static HMODULE mun_module(HMODULE mod)
     }
     return mun[i];
 }
-/* Resource lookups of image modules fall back to their .mun (Win10 1903+ keeps strings, XML, ... there): windows.storage's
-   GetSearchFolderName LoadStringW failed -> E_FAIL -> no search item -> folder queries E_NOINTERFACE ("Open folder" crash).
-   LoadResource / SizeofResource take an HRSRC from the .mun with the original module handle, so they map it to the .mun module. */
-/* the module an HRSRC belongs to. Datafile / image-resource mappings (our .mun files) are not in the loader's list, so GetModuleHandleEx
-   does not find them: they are matched by address range against the mappings mun_module opened. Without this, LoadResource got the
-   .mun's HRSRC with the original module handle: ERROR_BAD_EXE_FORMAT - Win10 d2d1 could not read its effect descriptions from
-   d2d1.dll.mun, so EVERY Direct2D effect failed to be created (WinUI 3: rounded fills, nine-grids, masks, acrylic all missing). */
+/* Resource lookups of image modules fall back to their .mun (Win10 1903+ keeps strings and XML there). LoadResource
+   / SizeofResource then get a .mun HRSRC with the original module handle and map it to the .mun module: datafile
+   mappings are not in the loader's list, so they are matched by address range against what mun_module opened.
+   Without this Win10 d2d1 could not read its effect descriptions from d2d1.dll.mun and no Direct2D effect worked. */
 static HMODULE mun_owner_of(const void *p)
 {
     HMODULE m = NULL;
@@ -369,9 +357,8 @@ __declspec(dllexport) int WINAPI WxrLoadStringW(HINSTANCE mod, UINT id, WCHAR *b
     }
     return r;
 }
-/* SHCreateStreamOnModuleResourceW (shcore #109, Win8+): a read-only memory stream over a module resource. Win10 propsys loads its system
-   property schema this way (CSchemaCache::_AddResourceToPropertyCache); the unimplemented thunk left it a NULL stream -> crash in xmllite,
-   no Win10 property schema at all. */
+/* SHCreateStreamOnModuleResourceW (shcore #109, Win8+): a read-only memory stream over a module resource. Win10
+   propsys loads its property schema this way. */
 __declspec(dllexport) HRESULT WINAPI SHCreateStreamOnModuleResourceW(HMODULE mod, const WCHAR *name, const WCHAR *type,
                                                                      IStream **out)
 {
@@ -413,9 +400,9 @@ __declspec(dllexport) HRESULT WINAPI SHCreateStreamOnModuleResourceW(HMODULE mod
     *out = ms ? ms(p, n) : NULL;
     return *out ? S_OK : E_OUTOFMEMORY;
 }
-/* IShellFolder_GetDisplayNameOf (shlwapi helper, unnamed ordinal on Win7): IShellFolder::GetDisplayNameOf, retrying FORADDRESSBAR
-   without that flag as shlwapi does. Reached once Win10 windows.storage serves the shell namespace API set. */
-/* IShellFolder slot 11 */
+/* IShellFolder_GetDisplayNameOf (shlwapi helper, unnamed ordinal on Win7): IShellFolder::GetDisplayNameOf, retrying
+   FORADDRESSBAR without that flag as shlwapi does. Reached once Win10 windows.storage serves the shell namespace API
+   set. IShellFolder slot 11 */
 __declspec(dllexport) HRESULT WINAPI IShellFolder_GetDisplayNameOf(void *sf, const void *pidl, DWORD flags, void *out)
 {
     typedef HRESULT(STDMETHODCALLTYPE * F)(void *, const void *, DWORD, void *);
@@ -429,9 +416,8 @@ __declspec(dllexport) HRESULT WINAPI IShellFolder_GetDisplayNameOf(void *sf, con
     }
     return hr;
 }
-/* SetThreadpoolTimer: Win10 rtworkq arms its timers (MFScheduleWorkItem, the audio renderer's 100 ms refill) with msWindowLength
-   0xFFFFFFFF. Win7 treats the window as coalescing tolerance and postponed those timers indefinitely: the SAR played its 200 ms preroll
-   and never refilled. Windows above 1 s are dropped to 0. */
+/* SetThreadpoolTimer: Win10 rtworkq arms timers with msWindowLength 0xFFFFFFFF, which Win7 takes as coalescing
+   tolerance and postpones indefinitely (the audio renderer never refilled). Windows above 1 s are dropped to 0. */
 __declspec(dllexport) VOID WINAPI SetThreadpoolTimer(PTP_TIMER timer, PFILETIME due, DWORD period, DWORD win)
 {
     typedef VOID(WINAPI * F)(PTP_TIMER, PFILETIME, DWORD, DWORD);
@@ -444,8 +430,8 @@ __declspec(dllexport) VOID WINAPI SetThreadpoolTimer(PTP_TIMER timer, PFILETIME 
     }
     real(timer, due, period, win);
 }
-/* CreateWaitableTimerExW: CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (2, Win10 1803+) is rejected by Win7 (Win10 rtworkq: RtwqStartup failed
-   with E_OUTOFMEMORY, so MFStartup did). Dropped: an ordinary timer, coarser resolution. */
+/* CreateWaitableTimerExW: CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Win10 1803+) is rejected by Win7 and failed
+   MFStartup. Dropped: an ordinary, coarser timer. */
 __declspec(dllexport) HANDLE WINAPI CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD flags,
                                                            DWORD access)
 {
@@ -456,9 +442,9 @@ __declspec(dllexport) HANDLE WINAPI CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES
     }
     return real ? real(sa, name, flags & ~2u, access) : NULL;
 }
-/* QuerySourceCreateFromKey (shcore, Win8+): an IQuerySource over a registry key. Win10 windows.storage's file-association code keeps
-   one per association element and calls it without checking (the stub's NULL crashed StorageFile/shell parsing). Plain registry calls.
-   IQuerySource: EnumValues, EnumSources, QueryValueString, QueryValueDword, QueryValueExists, QueryValueDirect, OpenSource, SetValueDirect. */
+/* QuerySourceCreateFromKey (shcore, Win8+): an IQuerySource over a registry key, used unchecked by windows.storage's
+   file associations. Plain registry calls. IQuerySource: EnumValues, EnumSources, QueryValueString, QueryValueDword,
+   QueryValueExists, QueryValueDirect, OpenSource, SetValueDirect. */
 static const GUID IID_IQuerySource_ = {0xc7478486, 0x7583, 0x49e7, {0xa6, 0xc2, 0xfa, 0xf8, 0xf0, 0x2b, 0xc3, 0x0e}};
 static const GUID IID_IEnumString_ = {0x00000101, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
 static const GUID IID_IUnknown_qs = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
@@ -730,7 +716,8 @@ static const void *const qs_vt[] = {(void *)qs_qi,         (void *)qs_addref,   
                                     (void *)qs_enumvalues, (void *)qs_enumsources, (void *)qs_string,
                                     (void *)qs_dword,      (void *)qs_exists,      (void *)qs_direct,
                                     (void *)qs_open,       (void *)qs_set};
-/* Ex (shcore #127): (hkey, subkey, create, extra REGSAM such as KEY_WOW64_32KEY, riid, ppv) - from windows.storage's call sites */
+/* Ex (shcore #127): (hkey, subkey, create, extra REGSAM such as KEY_WOW64_32KEY, riid, ppv) - from windows.storage's
+   call sites */
 __declspec(dllexport) HRESULT WINAPI QuerySourceCreateFromKeyEx(HKEY hk, LPCWSTR sub, BOOL create, REGSAM sam,
                                                                 REFIID iid, void **out)
 {
@@ -784,10 +771,9 @@ __declspec(dllexport) HRESULT WINAPI QuerySourceCreateFromKey(HKEY hk, LPCWSTR s
     qs_release(q);
     return hr;
 }
-/* SHCoCreateInstance (api-ms-win-shell-shellcom): Win10's worker in windows.storage serves classes registered to shell32.dll /
-   windows.storage.dll from windows.storage itself. Win7's (the host) built Win7 shell32 folders instead, so a path parsed by Win10
-   windows.storage ended in Win7's file-system folder and Win7 shell items, which do not know BHID_RandomAccessStream:
-   StorageFile.OpenAsync failed with MK_E_NOOBJECT (Media Player: "0x800401E5" for every file). Win7's stays the fallback. */
+/* SHCoCreateInstance: Win10 serves classes registered to shell32.dll / windows.storage.dll from windows.storage
+   itself; Win7's built Win7 shell32 folders, whose items lack BHID_RandomAccessStream (StorageFile.OpenAsync
+   MK_E_NOOBJECT). Win7's stays the fallback. */
 __declspec(dllexport) HRESULT WINAPI SHCoCreateInstance(LPCWSTR scls, const CLSID *clsid, IUnknown *outer, REFIID iid,
                                                         void **ppv)
 {
@@ -840,13 +826,14 @@ __declspec(dllexport) HRESULT WINAPI SHCoCreateInstance(LPCWSTR scls, const CLSI
     }
     return hr;
 }
-/* RtlIsMultiUsersInSessionSku (ntdll, Win10 multi-session SKUs): FALSE. The stub's non-zero result sent Win10 windows.storage down its
-   multi-user path (CapturedCallerContext -> a user-manager service: 0x80070426 for every StorageFile.GetFileFromPathAsync). */
+/* RtlIsMultiUsersInSessionSku (Win10 multi-session SKUs): FALSE; anything else sends windows.storage down a
+   multi-user path that needs a user-manager service */
 __declspec(dllexport) BOOLEAN WINAPI RtlIsMultiUsersInSessionSku(void)
 {
     return FALSE;
 }
-/* Win10 helpers on Windows.Storage's StorageFile path (generated thunks returned E_NOTIMPL, whose low byte reads as TRUE / mode 1). */
+/* Win10 helpers on Windows.Storage's StorageFile path (generated thunks returned E_NOTIMPL, whose low byte reads as
+   TRUE / mode 1). */
 __declspec(dllexport) BOOLEAN WINAPI RtlAreLongPathsEnabled(void)
 {
     return FALSE;
@@ -884,9 +871,9 @@ __declspec(dllexport) LONG WINAPI GetPackageFamilyNameFromToken(HANDLE tok, UINT
     (void)tok;
     return GetPackageFamilyName(GetCurrentProcess(), len, out);
 }
-/* CoWaitForMultipleHandles: COWAIT_DISPATCH_CALLS (8) / COWAIT_DISPATCH_WINDOW_MESSAGES (0x10) are Win8+; Win7 answers E_INVALIDARG.
-   Win10 mfplat waits for every WinRT stream read that way (flags 0x18): the FLAC source failed its first read ("E_INVALIDARG" from
-   EndCreateObject, Media Player stuck loading). Win7 knows WAITALL 1, ALERTABLE 2, INPUTAVAILABLE 4; its wait dispatches anyway. */
+/* CoWaitForMultipleHandles: COWAIT_DISPATCH_CALLS (8) and DISPATCH_WINDOW_MESSAGES (0x10) are Win8+ and Win7 answers
+   E_INVALIDARG (Win10 mfplat waits with 0x18). Win7 knows WAITALL 1, ALERTABLE 2, INPUTAVAILABLE 4; its wait
+   dispatches anyway. */
 __declspec(dllexport) HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG n, LPHANDLE h,
                                                               LPDWORD idx)
 {

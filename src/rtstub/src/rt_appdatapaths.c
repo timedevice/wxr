@@ -4,10 +4,11 @@
 #include "rt_core.h"
 #include <shlobj.h>
 
-/* Win10 reads LocalAppData / RoamingAppData as known folders with KF_FLAG_FORCE_APP_DATA_REDIRECTION: in a packaged process they are the
-   package's own state folders. Notepad 11 keeps its tabs and windows in <LocalAppData>\TabState and \WindowState - on Win11
-   ...\Packages\<family>\LocalState\TabState; with the plain shell folder it wrote them into the user's own AppData\Local. The package
-   folders come from wxrsys's appmodel-state GetStateFolder (kind 1 LocalState, 2 RoamingState), as ApplicationData's do. */
+/* Win10 reads LocalAppData / RoamingAppData as known folders with KF_FLAG_FORCE_APP_DATA_REDIRECTION: in a packaged
+   process they are the package's own state folders. Notepad 11 keeps its tabs and windows in <LocalAppData>\TabState
+   and \WindowState - on Win11 ...\Packages\<family>\LocalState\TabState; with the plain shell folder it wrote them
+   into the user's own AppData\Local. The package folders come from wxrsys's appmodel-state GetStateFolder (kind 1
+   LocalState, 2 RoamingState), as ApplicationData's do. */
 static int state_folder(int kind, WCHAR *p, DWORD cap)
 {
     typedef HANDLE(WINAPI * O)(void);

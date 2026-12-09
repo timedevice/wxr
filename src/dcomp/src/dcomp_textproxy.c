@@ -1,13 +1,12 @@
-/* dcomp_textproxy.c - text on Win7.
- * Win10 d2d1 on the Win7 D3D runtime draws no glyphs at all (DrawText / DrawGlyphRun leave the target untouched; shapes work, DWrite's own
- * rasterizer works). XAML draws text both into the context dcomp's BeginDraw hands out and with its own context onto DXGI surfaces (large
- * text), so d2d1's two DrawGlyphRun implementations are inline-hooked (ID2D1RenderTarget slot 29 = d2d1+71790, ID2D1DeviceContext slot 82 =
- * d2d1+718f0, Win10 19041 d2d1; code bytes verified): the run is rasterized on the CPU with DWrite (grayscale, under the context's transform)
- * and the coverage painted with FillOpacityMask. */
+/* dcomp_textproxy.c - text on Win7. Win10 d2d1 on the Win7 D3D runtime draws no glyphs at all (shapes and DWrite's
+   own rasterizer work). XAML draws text into the context dcomp hands out and with its own contexts, so d2d1's
+   DrawGlyphRun implementations are inline-hooked (found through ID2D1RenderTarget slot 29 and ID2D1DeviceContext
+   slot 82): the run is rasterized on the CPU with DWrite (grayscale, under the context's transform) and the coverage
+   painted with FillOpacityMask. */
 #include "dcomp_priv.h"
 
-/* A loaded Win10 DLL by its export-directory name ("DWrite.dll"): Win7's copy of the same name is loaded too, so the module is told apart
-   by its export directory rather than by file name. */
+/* A loaded Win10 DLL by its export-directory name ("DWrite.dll"): Win7's copy of the same name is loaded too, so the
+   module is told apart by its export directory rather than by file name. */
 HMODULE dcomp_module_by_export_name(const char *name)
 {
     typedef BOOL(WINAPI * PEPM)(HANDLE, HMODULE *, DWORD, DWORD *);
@@ -23,7 +22,8 @@ HMODULE dcomp_module_by_export_name(const char *name)
     if (n > 512) {
         n = 512;
     }
-    /* Win7's own DLL of the same name (dwrite, d2d1) may also be loaded: the copy outside Win7's System32 wins (WXR keeps file names) */
+    /* Win7's own DLL of the same name (dwrite, d2d1) may also be loaded: the copy outside Win7's System32 wins (WXR
+       keeps file names) */
     {
         WCHAR sys[MAX_PATH], p[MAX_PATH];
         UINT sl = GetSystemDirectoryW(sys, MAX_PATH);
@@ -57,9 +57,9 @@ typedef struct {
     float m11, m12, m21, m22, dx, dy;
 } DWMatrix_;
 
-/* DWrite and D2D methods called by slot here: the variables are plain pointers, and GetColor returns a struct, which
-   MSVC-built COM returns through a hidden pointer (mingw's C header declares it as a plain return). */
-/* IDWriteFactory2 (dwrite_2.h): 30 CreateGlyphRunAnalysis */
+/* DWrite and D2D methods called by slot: the variables are plain pointers, and GetColor returns a struct, which
+   MSVC-built COM returns through a hidden pointer (mingw's C header declares a plain return). IDWriteFactory2
+   (dwrite_2.h): 30 CreateGlyphRunAnalysis */
 WXR_INLINE HRESULT dw_fac2_CreateGlyphRunAnalysis(void *fac, const void *run, const DWMatrix_ *m, int rendering,
                                                   int measuring, int gridfit, int antialias, float x, float y,
                                                   void **analysis)
@@ -107,8 +107,9 @@ static void *dw_factory2(void)
     static LONG tried;
     static const GUID iid_f2 = {0x0439fc60, 0xca44, 0x4994, {0x8d, 0xee, 0x3a, 0x9a, 0xf7, 0xb7, 0x32, 0xec}};
     if (!f && !InterlockedExchange(&tried, 1)) {
-        /* the DWrite XAML uses (Win10's). Win7's DWrite has the same export-directory name and may be loaded first (WXR loader: both keep
-           their file names), so every module called DWrite.dll is tried until one gives IDWriteFactory2 (Win7's stops at IDWriteFactory1). */
+        /* the DWrite XAML uses (Win10's). Win7's DWrite has the same export-directory name and may be loaded first
+           (WXR loader: both keep their file names), so every module called DWrite.dll is tried until one gives
+           IDWriteFactory2 (Win7's stops at IDWriteFactory1). */
         typedef HRESULT(WINAPI * PDW)(int, REFIID, void **);
         typedef BOOL(WINAPI * PEPM)(HANDLE, HMODULE *, DWORD, DWORD *);
         PEPM epm = (PEPM)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32EnumProcessModules");
@@ -172,7 +173,8 @@ static void cpu_glyph_run(ID2D1DeviceContext *dc, D2D1_POINT_2F org, const void 
     dm.dx = org.x * m._11 + org.y * m._21 + m._31;
     dm.dy = org.x * m._12 + org.y * m._22 + m._32;
     mode = mm == 1 ? 2 : mm == 2 ? 3 : 5; /* GDI_CLASSIC / GDI_NATURAL / NATURAL_SYMMETRIC */
-    /* CreateGlyphRunAnalysis: run, transform, rendering mode, measuring mode, grid fit default, antialias grayscale, origin 0,0 */
+    /* CreateGlyphRunAnalysis: run, transform, rendering mode, measuring mode, grid fit default, antialias grayscale,
+       origin 0,0 */
     hr = dw_fac2_CreateGlyphRunAnalysis(f, run, &dm, mode, mm, 0, 1, 0.0f, 0.0f, &ana);
     /* ALIASED */
     if (FAILED(hr)) {
@@ -220,10 +222,9 @@ static void cpu_glyph_run(ID2D1DeviceContext *dc, D2D1_POINT_2F org, const void 
         memset(&bp, 0, sizeof bp);
         bp.pixelFormat.format = DXGI_FORMAT_A8_UNORM;
         bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
-        /* The masks are allocated at their final scaled pixel size.  Win7's D2D surface path reports
-           the session DPI but resolves explicit destination rectangles in target pixels; turning the
-           bounds back into DIPs here shrinks every mask by 96/DPI (2/3 at 150%).  Keep one pixel of
-           mask at one destination unit so DWrite's transform remains the only scale operation. */
+        /* The masks are allocated at their final scaled pixel size: Win7's D2D surface path resolves explicit
+           destination rectangles in target pixels, and turning the bounds back into DIPs shrank every mask by
+           96/DPI. One mask pixel per destination unit keeps DWrite's transform the only scale. */
         bp.dpiX = bp.dpiY = 96.0f;
         if (SUCCEEDED(DCB_(CreateBitmap, dc, sz, buf, w, &bp, &bmp))) {
             dst.left = (float)b.left;
@@ -233,8 +234,9 @@ static void cpu_glyph_run(ID2D1DeviceContext *dc, D2D1_POINT_2F org, const void 
             aa = DCB_(GetAntialiasMode, dc);
             DCB_SetTransform(dc, &id);
             DCB_SetAntialiasMode(dc, D2D1_ANTIALIAS_MODE_ALIASED);
-            { /* XAML's brush can come from another D2D factory than this context (Clock's A8 text surfaces: EndDraw failed with
-                   D2DERR_WRONG_FACTORY and XAML fail-fast). A solid colour brush is re-made on this context, same colour and opacity. */
+            /* XAML's brush can come from another D2D factory than this context (D2DERR_WRONG_FACTORY at EndDraw): a
+               solid colour brush is re-made on this context, same colour and opacity. */
+            {
                 static const GUID iid_scb = {
                         0x2cd906a9, 0x12e2, 0x11dc, {0x9f, 0xed, 0x00, 0x11, 0x43, 0xa0, 0x55, 0xf9}};
                 void *scb = NULL, *own = NULL;
@@ -271,7 +273,8 @@ static void STDMETHODCALLTYPE hk_dc_drawglyphrun(ID2D1DeviceContext *dc, D2D1_PO
     cpu_glyph_run(dc, org, run, brush, mm);
 }
 
-/* inline hooks: replace the first bytes of each implementation with `mov rax, hook; jmp rax` (the originals are never called again) */
+/* inline hooks: replace the first bytes of each implementation with `mov rax, hook; jmp rax` (the originals are
+   never called again) */
 typedef struct {
     DWORD rva;
     BYTE len;
@@ -282,7 +285,8 @@ static const TextHook_ g_th[2] = {
         {0x71790, 14, {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56}},
         /* DC::DrawGlyphRun */
         {0x718f0, 13, {0x48, 0x8b, 0xc4, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57}}};
-/* hooks the implementation a vtable slot of obj points to (jumps - incremental-link / import thunks - followed); i: 0 = RT, 1 = DC hook */
+/* hooks the implementation a vtable slot of obj points to (jumps - incremental-link / import thunks - followed); i:
+   0 = RT, 1 = DC hook */
 static void text_hook_slot(void *obj, int slot, int i, BYTE *base, DWORD size, const char *what)
 {
     static void *const hooks[2] = {(void *)hk_rt_drawglyphrun, (void *)hk_dc_drawglyphrun};
@@ -325,9 +329,9 @@ static void text_hook_slot(void *obj, int slot, int i, BYTE *base, DWORD size, c
                  (unsigned long)(f - base));
     }
 }
-/* The other render-target classes of the same d2d1 have DrawGlyphRun implementations of their own: Notepad 11's editor (a windowed
-   RichEdit, class RichEditD2DPT, drawing through its own D2D render target) showed its caret and background but no text. A DC render
-   target and an HWND render target (on a hidden window) are made once from that d2d1 to find and hook their implementations. */
+/* The other render-target classes of the same d2d1 have DrawGlyphRun implementations of their own (Notepad 11's
+   RichEdit draws through its own render target). A DC render target and an HWND render target (on a hidden window)
+   are made once to find and hook theirs. */
 static void text_hook_rt_classes(HMODULE hm, BYTE *base, DWORD size)
 {
     typedef HRESULT(WINAPI * PCF)(int, REFIID, const void *, void **);
