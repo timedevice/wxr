@@ -418,10 +418,14 @@ __declspec(dllexport) HRESULT WINAPI IShellFolder_GetDisplayNameOf(void *sf, con
 }
 /* SetThreadpoolTimer: Win10 rtworkq arms timers with msWindowLength 0xFFFFFFFF, which Win7 takes as coalescing
    tolerance and postpones indefinitely (the audio renderer never refilled). Windows above 1 s are dropped to 0. */
+static BOOL tp_wait_skipped(void);
 __declspec(dllexport) VOID WINAPI SetThreadpoolTimer(PTP_TIMER timer, PFILETIME due, DWORD period, DWORD win)
 {
     typedef VOID(WINAPI * F)(PTP_TIMER, PFILETIME, DWORD, DWORD);
     static F real;
+    if (tp_wait_skipped()) {
+        return; /* see WXR_TP_WAIT: WinUI 2 cancels its timer from process-detach cleanup */
+    }
     if (!real) {
         real = (F)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetThreadpoolTimer");
     }
@@ -430,6 +434,65 @@ __declspec(dllexport) VOID WINAPI SetThreadpoolTimer(PTP_TIMER timer, PFILETIME 
     }
     real(timer, due, period, win);
 }
+/* WaitForThreadpool*Callbacks and CloseThreadpool* from a DLL's process-detach cleanup: Win7's thread pool raises
+   STATUS_INVALID_PARAMETER once process shutdown has begun (the Store's microsoft.gameplatform.services.dll, exit
+   code 0xC000000D on every close). Both return at once then: no callback can run, the other threads are gone, and
+   the objects go with the process. */
+static BOOL tp_wait_skipped(void)
+{
+    typedef BOOLEAN(NTAPI * F)(void);
+    static F f;
+    if (!f) {
+        f = (F)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlDllShutdownInProgress");
+    }
+    return f && f();
+}
+#define WXR_TP_WAIT(name, type)                                                \
+    __declspec(dllexport) VOID WINAPI name(type obj, BOOL cancel)              \
+    {                                                                          \
+        typedef VOID(WINAPI * F)(type, BOOL);                                  \
+        static F real;                                                         \
+        if (tp_wait_skipped()) {                                               \
+            return;                                                            \
+        }                                                                      \
+        if (!real) {                                                           \
+            real = (F)GetProcAddress(GetModuleHandleA("kernel32.dll"), #name); \
+        }                                                                      \
+        real(obj, cancel);                                                     \
+    }
+WXR_TP_WAIT(WaitForThreadpoolWorkCallbacks, PTP_WORK)
+WXR_TP_WAIT(WaitForThreadpoolTimerCallbacks, PTP_TIMER)
+WXR_TP_WAIT(WaitForThreadpoolWaitCallbacks, PTP_WAIT)
+WXR_TP_WAIT(WaitForThreadpoolIoCallbacks, PTP_IO)
+#define WXR_TP_CLOSE(name, type)                                               \
+    __declspec(dllexport) VOID WINAPI name(type obj)                           \
+    {                                                                          \
+        typedef VOID(WINAPI * F)(type);                                        \
+        static F real;                                                         \
+        if (tp_wait_skipped()) {                                               \
+            return;                                                            \
+        }                                                                      \
+        if (!real) {                                                           \
+            real = (F)GetProcAddress(GetModuleHandleA("kernel32.dll"), #name); \
+        }                                                                      \
+        real(obj);                                                             \
+    }
+__declspec(dllexport) VOID WINAPI SetThreadpoolWait(PTP_WAIT wait, HANDLE h, PFILETIME timeout)
+{
+    typedef VOID(WINAPI * F)(PTP_WAIT, HANDLE, PFILETIME);
+    static F real;
+    if (tp_wait_skipped()) {
+        return;
+    }
+    if (!real) {
+        real = (F)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetThreadpoolWait");
+    }
+    real(wait, h, timeout);
+}
+WXR_TP_CLOSE(CloseThreadpoolWork, PTP_WORK)
+WXR_TP_CLOSE(CloseThreadpoolTimer, PTP_TIMER)
+WXR_TP_CLOSE(CloseThreadpoolWait, PTP_WAIT)
+WXR_TP_CLOSE(CloseThreadpoolIo, PTP_IO)
 /* CreateWaitableTimerExW: CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Win10 1803+) is rejected by Win7 and failed
    MFStartup. Dropped: an ordinary, coarser timer. */
 __declspec(dllexport) HANDLE WINAPI CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD flags,

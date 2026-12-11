@@ -656,20 +656,18 @@ static HRESULT get_factory(void *hs, void **f)
             return S_OK;
         }
     }
-    for (i = 0; i < g_ncat; i++) {
-        if (!lstrcmpiW(g_cat[i].cls, cls)) {
-            hr = try_dll(g_cat[i].dll, hs, f);
-            if (!(SUCCEEDED(hr) && *f) && (hr != (HRESULT)0x80040111 || wcsstr(cls, L"UIContext"))) {
-                slog("[act] %ls: %ls DllGetActivationFactory -> 0x%08lX (f=%p)", cls, g_dllname[g_cat[i].dll],
-                     (unsigned long)hr, *f);
+    for (i = cat_next_match(cls, -1); i >= 0; i = cat_next_match(cls, i)) {
+        hr = try_dll(g_cat[i].dll, hs, f);
+        if (!(SUCCEEDED(hr) && *f) && (hr != (HRESULT)0x80040111 || wcsstr(cls, L"UIContext"))) {
+            slog("[act] %ls: %ls DllGetActivationFactory -> 0x%08lX (f=%p)", cls, g_dllname[g_cat[i].dll],
+                 (unsigned long)hr, *f);
+        }
+        if (SUCCEEDED(hr) && *f) {
+            slog("[act] %ls -> %ls (0x%08lX)", cls, g_dllname[g_cat[i].dll], (unsigned long)hr);
+            if (!lstrcmpW(cls, L"Windows.Storage.KnownFolders")) {
+                knownfolders_patch(*f);
             }
-            if (SUCCEEDED(hr) && *f) {
-                slog("[act] %ls -> %ls (0x%08lX)", cls, g_dllname[g_cat[i].dll], (unsigned long)hr);
-                if (!lstrcmpW(cls, L"Windows.Storage.KnownFolders")) {
-                    knownfolders_patch(*f);
-                }
-                return hr;
-            }
+            return hr;
         }
     }
     /* Windows.UI.Composition.* classes the catalog does not list (e.g. CompositionEffectSourceParameter): dcomp

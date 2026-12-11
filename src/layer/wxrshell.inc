@@ -2019,9 +2019,22 @@ static HRESULT WINAPI wa_get_display(void *i, void **o)
    Win7's caption buttons, the left inset 0. Other slots succeed and write nothing. */
 static const void *wa_tb_vt[64];
 static const void *wa_tb_obj = wa_tb_vt;
-static BOOL g_sh_title_extended;
+/* g_sh_title_extended is the frame's state, g_sh_title_app what the app set. The app's first setting is remembered
+   per app (window.ini TitleBar=0|1), and an app that extended its title bar last time gets the control-only frame
+   from the start instead of switching to it once the setting arrives; if the app has not set it by its second frame
+   the frame goes back (wxr_titlebar_verify). */
+static BOOL g_sh_title_extended, g_sh_title_app, g_sh_title_set, g_sh_title_pre;
+static int sh_place_file(WCHAR *ini);
 static void wxr_titlebar_set_extended(BOOL extended)
 {
+    g_sh_title_app = extended;
+    if (!g_sh_title_set) {
+        WCHAR ini[MAX_PATH];
+        g_sh_title_set = TRUE;
+        if (sh_place_file(ini)) {
+            WritePrivateProfileStringW(g_aumid, L"TitleBar", extended ? L"1" : L"0", ini);
+        }
+    }
     if (g_sh_title_extended == extended) {
         return;
     }
@@ -2031,12 +2044,30 @@ static void wxr_titlebar_set_extended(BOOL extended)
         PostMessageW(g_hosted_wnd, WM_APP + 0x273, extended, 0);
     }
 }
+/* WxrFramePresented, at the app's second frame: a frame built extended from the last session that the app has not
+   asked for goes back to the full caption, and is not remembered any more */
+static void wxr_titlebar_verify(void)
+{
+    WCHAR ini[MAX_PATH];
+    if (!g_sh_title_pre || g_sh_title_set) {
+        return;
+    }
+    g_sh_title_pre = FALSE;
+    if (sh_place_file(ini)) {
+        WritePrivateProfileStringW(g_aumid, L"TitleBar", L"0", ini);
+    }
+    slog("[caption] title bar remembered as extended, but the app did not extend it: full caption");
+    g_sh_title_extended = FALSE;
+    if (g_hosted_wnd) {
+        PostMessageW(g_hosted_wnd, WM_APP + 0x273, FALSE, 0);
+    }
+}
 static HRESULT WINAPI wa_tb_get_extend(void *instance, unsigned char *value)
 {
     if (!value) {
         return E_POINTER;
     }
-    *value = g_sh_title_extended;
+    *value = g_sh_title_app;
     return S_OK;
 }
 static HRESULT WINAPI wa_tb_put_extend(void *instance, unsigned char value)
@@ -2870,8 +2901,9 @@ static void sh_place_save(HWND h)
     WINDOWPLACEMENT wp;
     WCHAR ini[MAX_PATH], v[96];
     wp.length = sizeof wp;
-    /* a CoreWindow inside the title-bar frame: the frame keeps the placement */
-    if (GetPropW(h, L"WXR.CaptionHost")) {
+    /* a CoreWindow inside the title-bar frame: the frame keeps the placement (the property is gone by the CoreWindow's
+       WM_DESTROY, the child style is not) */
+    if (GetPropW(h, L"WXR.CaptionHost") || (GetWindowLongPtrW(h, GWL_STYLE) & WS_CHILD)) {
         return;
     }
     if (!sh_place_file(ini) || !GetWindowPlacement(h, &wp) ||
@@ -3010,6 +3042,7 @@ static void sh_fit_caption_content(HWND window, HWND content)
             DeleteObject(region);
         }
     }
+    wxr_splash_resize(content); /* takes the new hole */
 }
 static LRESULT CALLBACK sh_caption_host_proc(HWND window, UINT message, WPARAM parameter, LPARAM data)
 {
@@ -3428,23 +3461,39 @@ static HRESULT WINAPI wfa_create_core_window(void *i, void *title, void **window
             SetWindowPos(h, NULL, x, y, rc.right - rc.left, rc.bottom - rc.top,
                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             SetWindowSubclass(h, sh_frame_subclass, 1, 0);
-            if (g_wxr_on && g_sh_title_extended) {
-                sh_apply_titlebar(h, TRUE);
-            }
             /* name, icon, taskbar identity from the shell data (wxr sync); WXR_WINDOW_TITLE overrides the name */
             wxr_window_decorate(h);
             g_hosted_wnd = h;
-            if (g_wxr_on) {
-                wxr_splash_create(h); /* WXR: the manifest's splash screen until the first frame */
+            if (g_wxr_on && !g_sh_title_extended && !g_sh_title_set) {
+                WCHAR ini[MAX_PATH];
+                if (sh_place_file(ini) && GetPrivateProfileIntW(g_aumid, L"TitleBar", 0, ini) == 1) {
+                    g_sh_title_extended = g_sh_title_pre = TRUE;
+                }
             }
             {
+                /* WXR: the last placement of this app (applied hidden), then the frame shown: the control-only one
+                   when the title bar is extended (it takes the CoreWindow's placement), with the manifest's splash
+                   screen over the content until the app's first frames */
                 int sc = g_wxr_on ? sh_place_restore(h) : 0;
-                ShowWindow(h, sc ? sc : SW_SHOW);
+                HWND top = h;
+                if (g_wxr_on) {
+                    wxr_splash_create(h);
+                }
+                if (g_wxr_on && g_sh_title_extended) {
+                    sh_apply_titlebar(h, TRUE);
+                    top = (HWND)GetPropW(h, L"WXR.CaptionHost");
+                    top = top ? top : h;
+                }
+                if (top == h) {
+                    ShowWindow(h, sc ? sc : SW_SHOW);
+                } else if (sc == SW_SHOWMAXIMIZED) {
+                    ShowWindow(top, SW_SHOWMAXIMIZED);
+                }
                 if (g_wxr_on) {
                     wxr_splash_resize(h);
                 }
-            } /* WXR: last placement of this app; splash shown over it */
-            SetForegroundWindow(h);
+                SetForegroundWindow(top);
+            }
             notify_dcomp_window(h);
         }
     }

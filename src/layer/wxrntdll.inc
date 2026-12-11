@@ -1,6 +1,7 @@
 /* wxrntdll.inc - ntdll: wait completion packets (user-mode, after wine-uwp's sync.c) and small Win8+ functions. */
 typedef struct WCP {
     HANDLE ev, wait, iocp, timer;
+    HANDLE target; /* the packet's own duplicate of the waited-on handle (see NtAssociateWaitCompletionPacket) */
     void *key, *apc;
     NTSTATUS st;
     ULONG_PTR info;
@@ -169,6 +170,11 @@ __declspec(dllexport) NTSTATUS NTAPI NtAssociateWaitCompletionPacket(HANDLE h, H
         UnregisterWaitEx(p->wait, NULL);
         p->wait = NULL;
     }
+    /* the last wait fired (one-shot) or was cancelled: its duplicate is no longer waited on */
+    if (p->target) {
+        CloseHandle(p->target);
+        p->target = NULL;
+    }
     p->iocp = iocp;
     p->key = key;
     p->apc = apc;
@@ -234,10 +240,21 @@ __declspec(dllexport) NTSTATUS NTAPI NtAssociateWaitCompletionPacket(HANDLE h, H
         cm_port_wake(iocp);
         return STATUS_SUCCESS;
     }
+    /* A kernel wait packet holds a reference to the target object, so its owner may close the handle while the wait
+       is armed (apps do at exit). The thread pool waits on the handle value instead, and a closed one raises
+       STATUS_THREADPOOL_HANDLE_EXCEPTION in the wait thread (Notepad, exit 0xC000070A). So the wait is on a duplicate
+       this packet owns. */
+    if (!DuplicateHandle(GetCurrentProcess(), target, GetCurrentProcess(), &p->target, SYNCHRONIZE, FALSE, 0)) {
+        p->target = NULL;
+    }
     p->pending = 1;
-    if (!RegisterWaitForSingleObject(&p->wait, target, wcp_cb, p, INFINITE,
+    if (!RegisterWaitForSingleObject(&p->wait, p->target ? p->target : target, wcp_cb, p, INFINITE,
                                      WT_EXECUTEONLYONCE | WT_EXECUTEINWAITTHREAD)) {
         p->pending = 0;
+        if (p->target) {
+            CloseHandle(p->target);
+            p->target = NULL;
+        }
         return STATUS_INVALID_HANDLE;
     }
     return STATUS_SUCCESS;
@@ -263,6 +280,10 @@ __declspec(dllexport) NTSTATUS NTAPI NtCancelWaitCompletionPacket(HANDLE h, BOOL
     if ((w = p->wait)) {
         p->wait = NULL;
         UnregisterWaitEx(w, INVALID_HANDLE_VALUE);
+        if (p->target) {
+            CloseHandle(p->target);
+            p->target = NULL;
+        }
     }
     if (InterlockedExchange(&p->pending, 0)) {
         InterlockedIncrement(&nc[0]);

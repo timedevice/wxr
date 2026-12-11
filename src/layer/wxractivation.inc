@@ -8,6 +8,7 @@ typedef struct {
 static CatEnt *g_cat;
 static int g_ncat, g_capcat;
 static WCHAR g_dllname[256][64], g_dllpath[256][MAX_PATH];
+static ULONGLONG g_dllsize[256], g_dlltime[256]; /* the image DLLs' size and write time (catalog cache) */
 static int g_ndll;
 static HMODULE g_dllmod[256];
 /* WXR loader layer state (wxrldr.inc) */
@@ -43,20 +44,74 @@ static void alock(int on)
         LeaveCriticalSection(&g_acs);
     }
 }
+/* Class names are ASCII: compared and hashed without case. Entries with the same hash are chained in catalog order
+   (head/tail/next hold index + 1), so a lookup still tries the DLLs in the order the catalog lists them. */
+#define CAT_HBITS 13
+static int g_cathead[1 << CAT_HBITS], g_cattail[1 << CAT_HBITS], *g_catnext;
+static unsigned cat_hash(const WCHAR *s)
+{
+    unsigned h = 2166136261u;
+    for (; *s; s++) {
+        WCHAR c = *s;
+        if (c >= 'A' && c <= 'Z') {
+            c += 32;
+        }
+        h = (h ^ c) * 16777619u;
+    }
+    return h & ((1u << CAT_HBITS) - 1);
+}
+static int cat_eq(const WCHAR *a, const WCHAR *b)
+{
+    for (;; a++, b++) {
+        WCHAR x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') {
+            x += 32;
+        }
+        if (y >= 'A' && y <= 'Z') {
+            y += 32;
+        }
+        if (x != y) {
+            return 0;
+        }
+        if (!x) {
+            return 1;
+        }
+    }
+}
+/* the next catalog entry for class c after entry `after` (-1: the first); -1 when there is none */
+static int cat_next_match(const WCHAR *c, int after)
+{
+    int k = after < 0 ? g_cathead[cat_hash(c)] : g_catnext[after];
+    for (; k; k = g_catnext[k - 1]) {
+        if (cat_eq(g_cat[k - 1].cls, c)) {
+            return k - 1;
+        }
+    }
+    return -1;
+}
 static void cat_add(const WCHAR *c, int dll)
 {
-    int i;
-    for (i = 0; i < g_ncat; i++) {
-        if (g_cat[i].dll == dll && !lstrcmpiW(g_cat[i].cls, c)) {
+    unsigned h = cat_hash(c);
+    int k;
+    for (k = g_cathead[h]; k; k = g_catnext[k - 1]) {
+        if (g_cat[k - 1].dll == dll && cat_eq(g_cat[k - 1].cls, c)) {
             return;
         }
     }
     if (g_ncat == g_capcat) {
         g_capcat = g_capcat ? g_capcat * 2 : 2048;
         g_cat = (CatEnt *)realloc(g_cat, g_capcat * sizeof(CatEnt));
+        g_catnext = (int *)realloc(g_catnext, g_capcat * sizeof(int));
     }
     lstrcpynW(g_cat[g_ncat].cls, c, 160);
     g_cat[g_ncat].dll = dll;
+    g_catnext[g_ncat] = 0;
+    if (g_cattail[h]) {
+        g_catnext[g_cattail[h] - 1] = g_ncat + 1;
+    } else {
+        g_cathead[h] = g_ncat + 1;
+    }
+    g_cattail[h] = g_ncat + 1;
     g_ncat++;
 }
 static void scan_file(const WCHAR *path, int dll)
@@ -298,6 +353,114 @@ static void act_manifest(void)
         act_manifest_dir(ep);
     }
 }
+/* Scanning the image's DLLs reads them whole (about 145 MB, most of a second per start), and they change only when the
+   image or the layer is updated. So the class names found per DLL are kept in <root>\Layer\catalog.cache, with each
+   DLL's name, size and write time; a DLL that still matches takes its names from there, any other is scanned and the
+   cache rewritten (to a temporary file, then moved over the old one). Format: "WXRCAT1", then per DLL: name (64
+   WCHARs), size, write time, class count, the names NUL-terminated. */
+typedef struct {
+    WCHAR name[64];
+    ULONGLONG size, time;
+    DWORD ncls;
+} CatCacheDll;
+static const char g_catmagic[8] = "WXRCAT1";
+static void act_scan_image(int n0)
+{
+    WCHAR path[MAX_PATH], tmp[MAX_PATH];
+    BYTE *b = NULL;
+    DWORD sz = 0, got = 0;
+    const BYTE **from = (const BYTE **)calloc(n0 ? n0 : 1, sizeof *from);
+    int i, scanned = 0, cached = 0, total = 0;
+    HANDLE f;
+    _snwprintf(path, MAX_PATH, L"%ls\\Layer\\catalog.cache", g_wxr_root);
+    if (!from) {
+        return;
+    }
+    f = g_wxr_on ? CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL)
+                 : INVALID_HANDLE_VALUE;
+    if (f != INVALID_HANDLE_VALUE) {
+        sz = GetFileSize(f, NULL);
+        b = sz != INVALID_FILE_SIZE && sz > 8 ? (BYTE *)malloc(sz) : NULL;
+        if (!b || !ReadFile(f, b, sz, &got, NULL) || got != sz || memcmp(b, g_catmagic, 8)) {
+            got = 0;
+        }
+        CloseHandle(f);
+    }
+    /* index the cache by DLL: an entry counts only while its name, size and write time match */
+    if (got) {
+        const BYTE *p = b + 8, *e = b + got;
+        while (p + sizeof(CatCacheDll) <= e) {
+            const CatCacheDll *d = (const CatCacheDll *)p;
+            const WCHAR *w = (const WCHAR *)(p + sizeof *d);
+            DWORD k;
+            for (k = 0; k < d->ncls && (const BYTE *)w < e; k++) {
+                while ((const BYTE *)w < e && *w) {
+                    w++;
+                }
+                w++;
+            }
+            if ((const BYTE *)w > e) {
+                break;
+            }
+            total++;
+            for (i = 0; i < n0; i++) {
+                if (!from[i] && g_dllsize[i] == d->size && g_dlltime[i] == d->time &&
+                    !lstrcmpiW(g_dllname[i], d->name)) {
+                    from[i] = p;
+                }
+            }
+            p = (const BYTE *)w;
+        }
+    }
+    for (i = 0; i < n0; i++) {
+        if (from[i]) {
+            const CatCacheDll *d = (const CatCacheDll *)from[i];
+            const WCHAR *w = (const WCHAR *)(from[i] + sizeof *d);
+            DWORD k;
+            for (k = 0; k < d->ncls; k++) {
+                cat_add(w, i);
+                w += wcslen(w) + 1;
+            }
+            cached++;
+        } else {
+            scan_file(g_dllpath[i], i);
+            scanned++;
+        }
+    }
+    if (g_wxr_on && (scanned || cached != total)) {
+        /* rewrite: every image DLL with the names the catalog now holds for it */
+        _snwprintf(tmp, MAX_PATH, L"%ls.%lu", path, GetCurrentProcessId());
+        f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            DWORD w;
+            BOOL ok = WriteFile(f, g_catmagic, 8, &w, NULL);
+            for (i = 0; i < n0 && ok; i++) {
+                CatCacheDll d;
+                int k;
+                memset(&d, 0, sizeof d);
+                lstrcpynW(d.name, g_dllname[i], 64);
+                d.size = g_dllsize[i];
+                d.time = g_dlltime[i];
+                for (k = 0; k < g_ncat; k++) {
+                    d.ncls += g_cat[k].dll == i;
+                }
+                ok = WriteFile(f, &d, sizeof d, &w, NULL);
+                for (k = 0; k < g_ncat && ok; k++) {
+                    if (g_cat[k].dll == i) {
+                        ok = WriteFile(f, g_cat[k].cls, (DWORD)(wcslen(g_cat[k].cls) + 1) * sizeof(WCHAR), &w, NULL);
+                    }
+                }
+            }
+            CloseHandle(f);
+            if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+                DeleteFileW(tmp);
+            }
+        }
+    }
+    slog("[act] image DLLs: %d from catalog.cache, %d scanned", cached, scanned);
+    free(b);
+    free(from);
+}
 static void act_init(void)
 {
     WCHAR p[MAX_PATH];
@@ -344,6 +507,9 @@ static void act_init(void)
                 if (!dup && g_ndll < 256) {
                     lstrcpynW(g_dllname[g_ndll], fd.cFileName, 64);
                     _snwprintf(g_dllpath[g_ndll], MAX_PATH, L"%ls\\%ls", dirs[k], fd.cFileName);
+                    g_dllsize[g_ndll] = (ULONGLONG)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
+                    g_dlltime[g_ndll] =
+                            (ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32 | fd.ftLastWriteTime.dwLowDateTime;
                     g_ndll++;
                 }
             } while (FindNextFileW(h, &fd));
@@ -353,9 +519,7 @@ static void act_init(void)
     {
         int n0 = g_ndll;
         act_sxs_exe();
-        for (i = 0; i < n0; i++) {
-            scan_file(g_dllpath[i], i);
-        }
+        act_scan_image(n0);
     }
     act_manifest();
     slog("[act] catalog: %d dlls, %d class names", g_ndll, g_ncat);

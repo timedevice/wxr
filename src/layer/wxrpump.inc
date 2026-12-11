@@ -62,11 +62,71 @@ static DWORD qs_peek(DWORD mask)
 {
     return GetQueueStatus(mask);
 }
+/* Pacing of the zero-delay dispatch timer (wxr_fix_coremessaging). On Win7 CoreMessaging asks for another round after
+   every round, also when it has nothing to do: posting each one at once kept an idle app at a full core (about 45000
+   rounds a second, 20 us each). Each round started by our post is timed, from the CoMsgWait return to the next call.
+   One that costs up to 4 times the thread's cheapest recent round did nothing (+1 to a score capped at 64), a dearer
+   one did work (-12). From 48 up the timer is left to Win7 (10-16 ms, as before the fast path). New work sets the
+   score to 0: input, a CoreMessaging completion packet, or one of the caller's handles. Win7's own WM_TIMER rounds
+   are not scored: most of them cost more than a posted one, also when idle. Measured on Calculator: idle goes from a
+   full core to none; a mode switch (30-300 us rounds) keeps the fast path and takes 0.5-1 s. */
+typedef struct {
+    LONGLONG ret;         /* QPC at the last return for a round we posted, else 0 */
+    LONGLONG floor, wmin; /* cheapest round: in use, and seen in the current second */
+    DWORD wstart;
+    int idle;   /* the score: 0 (busy) .. 64 (idle) */
+    int posted; /* this call posted the timer */
+} CmPace;
+WXR_THREAD_VAR(CmPace, t_cmpace)
+static void cm_pace_enter(CmPace *p)
+{
+    LARGE_INTEGER q;
+    LONGLONG d;
+    DWORD now;
+    if (!p->ret) {
+        return;
+    }
+    QueryPerformanceCounter(&q);
+    d = q.QuadPart - p->ret;
+    p->ret = 0;
+    if (!p->wmin || d < p->wmin) {
+        p->wmin = d;
+    }
+    if (!p->floor || d < p->floor) {
+        p->floor = d;
+    }
+    now = GetTickCount();
+    if (now - p->wstart >= 1000) {
+        p->floor = p->wmin;
+        p->wmin = 0;
+        p->wstart = now;
+    }
+    if (d <= 4 * p->floor) {
+        p->idle += p->idle < 64;
+    } else {
+        p->idle = p->idle > 12 ? p->idle - 12 : 0;
+    }
+}
+static DWORD cm_wait(CmPace *p, DWORD n, const HANDLE *h, DWORD ms, DWORD mask, DWORD flags);
 __declspec(dllexport) DWORD WINAPI CoMsgWaitInProcessEvents(void *ctx, DWORD n, const HANDLE *h, DWORD ms, DWORD mask,
                                                             DWORD flags)
 {
-    DWORD t0 = GetTickCount(), r;
+    CmPace *p = t_cmpace_ptr();
+    LARGE_INTEGER q;
+    DWORD r;
     (void)ctx;
+    cm_pace_enter(p);
+    p->posted = 0;
+    r = cm_wait(p, n, h, ms, mask, flags);
+    if (p->posted) {
+        QueryPerformanceCounter(&q);
+        p->ret = q.QuadPart;
+    }
+    return r;
+}
+static DWORD cm_wait(CmPace *p, DWORD n, const HANDLE *h, DWORD ms, DWORD mask, DWORD flags)
+{
+    DWORD t0 = GetTickCount(), r;
     {
         static volatile LONG nlog;
         if (InterlockedIncrement(&nlog) <= 6) {
@@ -84,7 +144,9 @@ __declspec(dllexport) DWORD WINAPI CoMsgWaitInProcessEvents(void *ctx, DWORD n, 
         view_call_poll();
         wxr_listener_poll();
         /* CoreMessaging port packets -> 0x60/1 posted to its adapter window, seen below as input */
-        cm_poll();
+        if (cm_poll()) {
+            p->idle = 0;
+        }
         {
             DWORD qs = qs_peek(mask);
             static volatile LONG nret;
@@ -92,15 +154,19 @@ __declspec(dllexport) DWORD WINAPI CoMsgWaitInProcessEvents(void *ctx, DWORD n, 
                 if (InterlockedIncrement(&nret) <= 30) {
                     slog("[pump] CoMsgWait tid %lu: input qs=%08lx -> return %lu", GetCurrentThreadId(), qs, n);
                 }
+                if (HIWORD(qs) & QS_INPUT) {
+                    p->idle = 0;
+                }
                 return WAIT_OBJECT_0 + n;
             }
         }
-        /* see wxr_fix_coremessaging */
-        if (t_cmzero &&
+        /* see wxr_fix_coremessaging and CmPace */
+        if (t_cmzero && p->idle < 48 &&
             !(LOWORD(GetQueueStatus(QS_ALLINPUT)) & (QS_INPUT | QS_POSTMESSAGE | QS_SENDMESSAGE | QS_PAINT))) {
             HWND z = t_cmzero;
             t_cmzero = NULL;
             if (PostMessageW(z, WM_TIMER, 1, 0)) {
+                p->posted = 1;
                 continue;
             }
         }
@@ -108,18 +174,20 @@ __declspec(dllexport) DWORD WINAPI CoMsgWaitInProcessEvents(void *ctx, DWORD n, 
         if (ms != INFINITE && el >= ms) {
             return WAIT_TIMEOUT;
         }
-        slice = 2;
+        /* the slice only bounds how late a packet the queue is not told about is seen (cm_poll); messages end the wait
+           at once. Idle (CmPace): Win7's default tick. */
+        slice = p->idle >= 48 ? 15 : 2;
         if (ms != INFINITE && ms - el < slice) {
             slice = ms - el;
         }
-        if (n) {
-            r = WaitForMultipleObjectsEx(n, h, FALSE, slice, TRUE);
-            if (r != WAIT_TIMEOUT) {
-                return r;
-            }
-        } else {
-            SleepEx(slice, TRUE);
+        r = wxr_wait_or_message(n, h, slice, mask);
+        if (r == n || r == WAIT_TIMEOUT || (!n && r == WAIT_IO_COMPLETION)) {
+            continue;
         }
+        if (r < WAIT_OBJECT_0 + n) {
+            p->idle = 0;
+        }
+        return r;
     }
 }
 __declspec(dllexport) DWORD WINAPI NtUserGetQueueStatusReadonly(DWORD mask)

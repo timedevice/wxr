@@ -30,7 +30,34 @@ static PKGPROP_ g_resprops[7], g_appprops[7];
 static BYTE g_resctx_tag, g_appctx_tag;
 
 /* PublisherId = base32 ("0123456789abcdefghjkmnpqrstvwxyz") of the first 8 bytes of SHA-256(UTF-16LE publisher) */
+/* the ids already worked out: the store holds a few publishers for many packages, and a crypto context per package
+   took about 15 ms of each launch */
+static struct {
+    WCHAR pub[300], id[14];
+    volatile LONG ready;
+} g_pubid[8];
+static volatile LONG g_npubid;
+static int pkg_publisher_id_calc(const WCHAR *pub, WCHAR *out);
 static int pkg_publisher_id(const WCHAR *pub, WCHAR *out)
+{
+    LONG i, n = g_npubid;
+    for (i = 0; i < n && i < 8; i++) {
+        if (g_pubid[i].ready && !wcscmp(g_pubid[i].pub, pub)) {
+            wcscpy(out, g_pubid[i].id);
+            return 1;
+        }
+    }
+    if (!pkg_publisher_id_calc(pub, out)) {
+        return 0;
+    }
+    if (wcslen(pub) < 300 && (i = InterlockedIncrement(&g_npubid) - 1) < 8) {
+        wcscpy(g_pubid[i].pub, pub);
+        wcscpy(g_pubid[i].id, out);
+        InterlockedExchange(&g_pubid[i].ready, 1);
+    }
+    return 1;
+}
+static int pkg_publisher_id_calc(const WCHAR *pub, WCHAR *out)
 {
     HCRYPTPROV p = 0;
     HCRYPTHASH h = 0;
@@ -106,6 +133,32 @@ static char *read_text(const WCHAR *path)
     }
     CloseHandle(f);
     return buf;
+}
+/* the start of a file, enough for a manifest's <Identity> (the first element of <Package>); the whole file if it is
+   not there */
+static char *read_text_head(const WCHAR *path, DWORD cap)
+{
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    char *buf = NULL;
+    DWORD rd = 0;
+    if (f == INVALID_HANDLE_VALUE) {
+        return NULL;
+    }
+    buf = (char *)HeapAlloc(GetProcessHeap(), 0, cap + 1);
+    if (buf && ReadFile(f, buf, cap, &rd, NULL) && rd) {
+        char *id;
+        buf[rd] = 0;
+        id = strstr(buf, "<Identity ");
+        if (rd < cap || (id && strchr(id, '>'))) {
+            CloseHandle(f);
+            return buf;
+        }
+    }
+    if (buf) {
+        HeapFree(GetProcessHeap(), 0, buf);
+    }
+    CloseHandle(f);
+    return read_text(path);
 }
 static const WCHAR *arch_str(USHORT a)
 {
@@ -272,7 +325,7 @@ static void pkg_scan_store(void)
             char *t;
             _snwprintf(d, MAX_PATH, L"%ls\\%ls", g_store, fd.cFileName);
             _snwprintf(m, MAX_PATH + 20, L"%ls\\AppxManifest.xml", d);
-            if ((t = read_text(m))) {
+            if ((t = read_text_head(m, 16384))) {
                 if (ent_from_manifest(&g_pcat[g_npcat], t, d)) {
                     g_npcat++;
                 }

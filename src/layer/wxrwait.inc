@@ -100,3 +100,57 @@ __declspec(dllexport) DWORD WINAPI WaitForMultipleObjectsEx(DWORD n, const HANDL
         }
     }
 }
+/* The UI pump's wait (cm_wait in wxrpump.inc): as above, alertable, but a message of `mask` in the queue also ends it
+   (returns n), so the pump can sleep longer without delaying input. Ports are polled every millisecond. */
+static DWORD wxr_wait_or_message(DWORD n, const HANDLE *h, DWORD ms, DWORD mask)
+{
+    HANDLE oh[63];
+    DWORD map[63], no = 0, i, r, t0 = GetTickCount();
+    char isio[63];
+    int ni = 0;
+    if (n > 63) {
+        return WaitForMultipleObjectsEx(n, h, FALSE, ms, TRUE);
+    }
+    for (i = 0; i < n; i++) {
+        char tn[32];
+        obj_type_name(h[i], tn, sizeof tn);
+        isio[i] = !strcmp(tn, "IoCompletion");
+        if (isio[i]) {
+            ni++;
+        } else {
+            oh[no] = h[i];
+            map[no++] = i;
+        }
+    }
+    for (;;) {
+        DWORD el = GetTickCount() - t0, w;
+        for (i = 0; i < n; i++) {
+            if (isio[i] && depth_of_iocp(h[i])) {
+                return i;
+            }
+        }
+        if (ms != INFINITE && el >= ms) {
+            return WAIT_TIMEOUT;
+        }
+        w = ms == INFINITE ? INFINITE : ms - el;
+        if (ni && w > 1) {
+            w = 1;
+        }
+        r = MsgWaitForMultipleObjectsEx(no, oh, w, mask, MWMO_ALERTABLE | MWMO_INPUTAVAILABLE);
+        if (r < no) {
+            return map[r];
+        }
+        if (r == no) {
+            return n;
+        }
+        if (r >= WAIT_ABANDONED_0 && r < WAIT_ABANDONED_0 + no) {
+            return WAIT_ABANDONED_0 + map[r - WAIT_ABANDONED_0];
+        }
+        if (r != WAIT_TIMEOUT) {
+            return r;
+        }
+        if (!ni) {
+            return WAIT_TIMEOUT;
+        }
+    }
+}

@@ -87,9 +87,11 @@ static const char *const g_wxr_forced[] = {
         "IsMouseInPointerEnabled", "WindowsConcatString", "WindowsDuplicateString", "WindowsIsStringEmpty",
         "CoIncrementMTAUsage", "CreateProcessAsUserW", "CM_Register_Notification", "CM_Unregister_Notification",
         "SHCoCreateInstance", "CoCreateInstanceEx", "CoWaitForMultipleHandles", "MFCreateAudioRenderer",
-        "MFCreateAudioRendererActivate", "SetThreadpoolTimer", "LoadStringW", "FindResourceW", "FindResourceExW",
-        "LoadResource", "SizeofResource", "GetSystemDirectoryW", "GetSystemWindowsDirectoryW",
-        "ConvertStringSecurityDescriptorToSecurityDescriptorW", "CreateWaitableTimerExW",
+        "MFCreateAudioRendererActivate", "SetThreadpoolTimer", "WaitForThreadpoolWorkCallbacks",
+        "WaitForThreadpoolTimerCallbacks", "WaitForThreadpoolWaitCallbacks", "WaitForThreadpoolIoCallbacks",
+        "CloseThreadpoolWork", "CloseThreadpoolTimer", "CloseThreadpoolWait", "CloseThreadpoolIo", "SetThreadpoolWait",
+        "LoadStringW", "FindResourceW", "FindResourceExW", "LoadResource", "SizeofResource", "GetSystemDirectoryW",
+        "GetSystemWindowsDirectoryW", "ConvertStringSecurityDescriptorToSecurityDescriptorW", "CreateWaitableTimerExW",
         "EnumDynamicTimeZoneInformation", "GetDynamicTimeZoneInformationEffectiveYears", "GetCalendarInfoEx",
         "EnumCalendarInfoExEx", "EnumTimeFormatsEx", "RoOriginateError", "RoOriginateErrorW",
         "RoOriginateLanguageException", "GetPointerDevice", "GetPointerDevices", "GetPointerDeviceRects",
@@ -164,11 +166,16 @@ static void wxr_lower(const char *s, char *o, int cap)
     o[i] = 0;
 }
 
-/* RVA -> string read from a file on disk (import DLL names: VxKex may rewrite them in memory) */
+/* RVA -> string read from a file on disk (import DLL names: VxKex may rewrite them in memory). The names sit together,
+   so the file is read in 16 KB windows, not one seek and read per name. */
+#define WXR_FILE_WIN 16384
 typedef struct {
     HANDLE f;
     IMAGE_SECTION_HEADER sec[96];
     int ns;
+    BYTE *win;
+    LONGLONG woff;
+    DWORD wlen;
 } WxrFile_;
 static int wxr_file_open(WxrFile_ *wf, const WCHAR *path)
 {
@@ -176,6 +183,8 @@ static int wxr_file_open(WxrFile_ *wf, const WCHAR *path)
     DWORD n;
     IMAGE_NT_HEADERS64 *nt;
     wf->ns = 0;
+    wf->win = NULL;
+    wf->wlen = 0;
     wf->f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     if (wf->f == INVALID_HANDLE_VALUE) {
         return 0;
@@ -210,7 +219,23 @@ static int wxr_file_str(WxrFile_ *wf, DWORD rva, char *out, int cap)
             LARGE_INTEGER o;
             DWORD n;
             o.QuadPart = wf->sec[i].PointerToRawData + (rva - va);
-            if (!SetFilePointerEx(wf->f, o, NULL, FILE_BEGIN) || !ReadFile(wf->f, out, cap - 1, &n, NULL)) {
+            if (!wf->win) {
+                wf->win = (BYTE *)HeapAlloc(GetProcessHeap(), 0, WXR_FILE_WIN);
+            }
+            if (wf->win && (o.QuadPart < wf->woff || o.QuadPart + cap > wf->woff + wf->wlen)) {
+                wf->wlen = 0;
+                wf->woff = o.QuadPart;
+                if (!SetFilePointerEx(wf->f, o, NULL, FILE_BEGIN) ||
+                    !ReadFile(wf->f, wf->win, WXR_FILE_WIN, &wf->wlen, NULL)) {
+                    wf->wlen = 0;
+                    return 0;
+                }
+            }
+            if (wf->win) {
+                n = (DWORD)(wf->woff + wf->wlen - o.QuadPart);
+                n = n < (DWORD)cap - 1 ? n : (DWORD)cap - 1;
+                memcpy(out, wf->win + (o.QuadPart - wf->woff), n);
+            } else if (!SetFilePointerEx(wf->f, o, NULL, FILE_BEGIN) || !ReadFile(wf->f, out, cap - 1, &n, NULL)) {
                 return 0;
             }
             out[n] = 0;
@@ -225,31 +250,99 @@ static void wxr_file_close(WxrFile_ *wf)
     if (wf->f != INVALID_HANDLE_VALUE) {
         CloseHandle(wf->f);
     }
+    if (wf->win) {
+        HeapFree(GetProcessHeap(), 0, wf->win);
+    }
 }
 
 /* ---- ordinal maps (<root>\Layer\ordmap\<dll>.txt: "ordinal name") ---- */
+/* read once per process: opening the map for every ordinal import (and failing to, for the DLLs without one) took
+   about 25 ms of each launch */
+typedef struct {
+    char base[64];
+    char *text;
+} WxrOrdMap_;
+static WxrOrdMap_ g_om[64];
+static int g_nom;
+static INIT_ONCE g_om_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK wxr_ordmap_load(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    WCHAR pat[MAX_PATH], p[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE f;
+    (void)once;
+    (void)param;
+    (void)ctx;
+    _snwprintf(pat, MAX_PATH, L"%ls\\ordmap\\*.txt", g_wxr_layer);
+    f = FindFirstFileW(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) {
+        return TRUE;
+    }
+    do {
+        HANDLE h;
+        DWORD sz, n = 0;
+        char *t;
+        WCHAR *dot;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || g_nom >= 64 || lstrlenW(fd.cFileName) >= 64) {
+            continue;
+        }
+        _snwprintf(p, MAX_PATH, L"%ls\\ordmap\\%ls", g_wxr_layer, fd.cFileName);
+        h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            continue;
+        }
+        sz = GetFileSize(h, NULL);
+        t = sz < (1u << 20) ? (char *)HeapAlloc(GetProcessHeap(), 0, sz + 1) : NULL;
+        if (t && ReadFile(h, t, sz, &n, NULL)) {
+            t[n] = 0;
+            dot = wcsrchr(fd.cFileName, L'.');
+            if (dot) {
+                *dot = 0;
+            }
+            WideCharToMultiByte(CP_ACP, 0, fd.cFileName, -1, g_om[g_nom].base, 64, NULL, NULL);
+            g_om[g_nom++].text = t;
+        } else if (t) {
+            HeapFree(GetProcessHeap(), 0, t);
+        }
+        CloseHandle(h);
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+    return TRUE;
+}
 static int wxr_ordmap(const char *dll, int ord, char *out, int cap, int *have)
 {
-    WCHAR p[MAX_PATH];
     char base[128], line[600], *dot;
-    FILE *f;
+    const char *t = NULL;
+    int i;
     *have = 0;
     lstrcpynA(base, dll, 127);
     dot = strrchr(base, '.');
     if (dot) {
         *dot = 0;
     }
-    _snwprintf(p, MAX_PATH, L"%ls\\ordmap\\%hs.txt", g_wxr_layer, base);
-    f = _wfopen(p, L"r");
-    if (!f) {
+    InitOnceExecuteOnce(&g_om_once, wxr_ordmap_load, NULL, NULL);
+    for (i = 0; i < g_nom; i++) {
+        if (!_stricmp(g_om[i].base, base)) {
+            t = g_om[i].text;
+            break;
+        }
+    }
+    if (!t) {
         return 0;
     }
     *have = 1;
-    while (fgets(line, sizeof line, f)) {
+    while (*t) {
+        const char *e = strchr(t, '\n');
+        size_t l = e ? (size_t)(e - t) : strlen(t);
         int o;
         char nm[500];
+        if (l >= sizeof line) {
+            l = sizeof line - 1;
+        }
+        memcpy(line, t, l);
+        line[l] = 0;
+        t = e ? e + 1 : t + strlen(t);
         if (sscanf(line, "%d %499s", &o, nm) == 2 && o == ord) {
-            fclose(f);
             if (nm[0] == '?' || nm[0] == '=') {
                 return 0;
             }
@@ -257,7 +350,6 @@ static int wxr_ordmap(const char *dll, int ord, char *out, int cap, int *have)
             return 1;
         }
     }
-    fclose(f);
     return 0;
 }
 
@@ -316,29 +408,131 @@ static int wxr_file_exists(const WCHAR *p)
     DWORD a = GetFileAttributesW(p);
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
+/* The DLLs of the folders an import is looked for in (the override folder, the package graph, the image), listed once
+   per process: probing every folder for every import name took about 90 ms of each launch. A name keeps its first
+   folder in that order. */
+#define WXR_FF_BITS 11
+typedef struct {
+    WCHAR name[64];
+    int dir; /* 0 override, 1..g_nent package graph, g_nent + 1 image */
+} WxrFf_;
+static WxrFf_ *g_ff;
+static int *g_ffslot, g_nff, g_ffcap;
+static INIT_ONCE g_ff_once = INIT_ONCE_STATIC_INIT;
+static unsigned wxr_ff_hash(const WCHAR *n)
+{
+    unsigned h = 2166136261u;
+    for (; *n; n++) {
+        h = (h ^ (WCHAR)(*n >= 'A' && *n <= 'Z' ? *n + 32 : *n)) * 16777619u;
+    }
+    return h & ((1u << WXR_FF_BITS) - 1);
+}
+static int wxr_ff_find(const WCHAR *n)
+{
+    unsigned h = wxr_ff_hash(n);
+    while (g_ffslot[h]) {
+        if (!_wcsicmp(g_ff[g_ffslot[h] - 1].name, n)) {
+            return g_ffslot[h] - 1;
+        }
+        h = (h + 1) & ((1u << WXR_FF_BITS) - 1);
+    }
+    return -1;
+}
+static void wxr_ff_list(const WCHAR *dir, int idx)
+{
+    WCHAR pat[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE f;
+    _snwprintf(pat, MAX_PATH, L"%ls\\*.dll", dir);
+    f = FindFirstFileExW(pat, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 2 /* LARGE_FETCH */);
+    if (f == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        unsigned h;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || lstrlenW(fd.cFileName) >= 64 ||
+            wxr_ff_find(fd.cFileName) >= 0) {
+            continue;
+        }
+        if (g_nff == g_ffcap || g_nff >= (1 << WXR_FF_BITS) / 2) {
+            WxrFf_ *n;
+            if (g_nff >= (1 << WXR_FF_BITS) / 2) {
+                break;
+            }
+            n = (WxrFf_ *)HeapAlloc(GetProcessHeap(), 0, (g_ffcap + 256) * sizeof *n);
+            if (!n) {
+                break;
+            }
+            if (g_ff) {
+                memcpy(n, g_ff, g_nff * sizeof *n);
+                HeapFree(GetProcessHeap(), 0, g_ff);
+            }
+            g_ff = n;
+            g_ffcap += 256;
+        }
+        lstrcpyW(g_ff[g_nff].name, fd.cFileName);
+        g_ff[g_nff].dir = idx;
+        for (h = wxr_ff_hash(fd.cFileName); g_ffslot[h]; h = (h + 1) & ((1u << WXR_FF_BITS) - 1))
+            ;
+        g_ffslot[h] = ++g_nff;
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+}
+static BOOL CALLBACK wxr_ff_build(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    int i;
+    (void)once;
+    (void)param;
+    (void)ctx;
+    g_ffslot = (int *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(int) << WXR_FF_BITS);
+    if (!g_ffslot) {
+        return TRUE;
+    }
+    pkg_load();
+    wxr_ff_list(g_wxr_ovr, 0);
+    for (i = 0; i < g_nent; i++) {
+        if (g_ent[i].path[0]) {
+            wxr_ff_list(g_ent[i].path, i + 1);
+        }
+    }
+    wxr_ff_list(g_wxr_img, g_nent + 1);
+    slog("[ldr] %d DLLs in the override folder, the package graph and the image", g_nff);
+    return TRUE;
+}
 static int wxr_find_file(const char *name, WCHAR *out)
 {
     WCHAR wn[128];
-    int i;
+    const WCHAR *dir;
+    int i, d;
     MultiByteToWideChar(CP_ACP, 0, name, -1, wn, 128);
-    _snwprintf(out, MAX_PATH, L"%ls\\%ls", g_wxr_ovr, wn);
-    if (wxr_file_exists(out)) {
-        return 1;
+    InitOnceExecuteOnce(&g_ff_once, wxr_ff_build, NULL, NULL);
+    if (!g_ffslot || (i = wxr_ff_find(wn)) < 0) {
+        return 0;
     }
-    pkg_load();
-    for (i = 0; i < g_nent; i++) {
-        if (g_ent[i].path[0]) {
-            _snwprintf(out, MAX_PATH, L"%ls\\%ls", g_ent[i].path, wn);
-            if (wxr_file_exists(out)) {
-                return 1;
-            }
-        }
+    d = g_ff[i].dir;
+    dir = !d ? g_wxr_ovr : d <= g_nent ? g_ent[d - 1].path : g_wxr_img;
+    _snwprintf(out, MAX_PATH, L"%ls\\%ls", dir, wn);
+    return 1;
+}
+/* A name for the host (Win7, or VxKex for the contracts it serves) is looked for in System32 and the API set map
+   first. Only a DLL that is not a contract goes on to the full search path, which here is 20 or more folders: walked
+   for each of the many contracts Win7 has no DLL for, it took about 100 ms of each launch. With WXR_LDRLOG the full
+   search also runs for contracts, and a contract it finds is logged. */
+static HMODULE wxr_host_load(const char *name)
+{
+    WCHAR wn[128];
+    HMODULE m;
+    int contract = !_strnicmp(name, "api-", 4) || !_strnicmp(name, "ext-", 4);
+    MultiByteToWideChar(CP_ACP, 0, name, -1, wn, 128);
+    m = r_LoadLibraryExW(wn, NULL, 0x800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */);
+    if (m || (contract && !g_wxr_log)) {
+        return m;
     }
-    _snwprintf(out, MAX_PATH, L"%ls\\%ls", g_wxr_img, wn);
-    if (wxr_file_exists(out)) {
-        return 1;
+    m = r_LoadLibraryA(name);
+    if (m && contract) {
+        slog("[ldr] %s: found only on the full search path", name);
     }
-    return 0;
+    return m;
 }
 /* the module an import name binds to (cached) */
 static WxrDll_ *wxr_dll(const char *name0)
@@ -394,7 +588,7 @@ static WxrDll_ *wxr_dll(const char *name0)
             slog("[ldr] LoadLibrary %ls FAILED %lu", path, GetLastError());
         }
     } else {
-        m = r_LoadLibraryA(name);
+        m = wxr_host_load(name);
     }
     /* pinned as Windows pins static imports: WinUI 3's Windowing frees Windowing.Core after GetModuleHandleW, which
        unloaded it under live objects */
@@ -527,10 +721,21 @@ static FARPROC wxr_proc(WxrDll_ *d, const char *name, int ord, int depth)
         return p;
     }
     if (name) {
+        /* the classic DLLs stay loaded once they are (this load is never freed): their handles are kept */
+        static HMODULE classic[sizeof g_wxr_classic / sizeof g_wxr_classic[0]];
         for (k = 0; g_wxr_classic[k]; k++) {
-            HMODULE hm = GetModuleHandleA(g_wxr_classic[k]);
+            HMODULE hm = classic[k];
             if (!hm) {
-                hm = r_LoadLibraryA(g_wxr_classic[k]);
+                hm = GetModuleHandleA(g_wxr_classic[k]);
+                if (!hm) {
+                    hm = r_LoadLibraryA(g_wxr_classic[k]);
+                }
+                if (hm) {
+                    HMODULE pinned;
+                    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                       (LPCWSTR)hm, &pinned);
+                    classic[k] = hm;
+                }
             }
             if (hm && (p = GetProcAddress(hm, name)) != NULL) {
                 return p;
@@ -1297,12 +1502,19 @@ static LRESULT CALLBACK wxr_splash_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     }
     return DefWindowProcW(h, m, wp, lp);
 }
-/* follows the owner's client area (move, size); shown once the owner is */
+/* follows the owner's client area (move, size) and its window region (in the control-only frame, the hole that keeps
+   the caption buttons visible); shown once the owner is */
 static void wxr_splash_resize(HWND parent)
 {
     RECT rc;
     POINT o = {0, 0};
     if (g_splash && parent == g_splash_parent && GetClientRect(parent, &rc) && ClientToScreen(parent, &o)) {
+        HRGN region = CreateRectRgn(0, 0, 0, 0);
+        if (region && GetWindowRgn(parent, region) == ERROR) {
+            DeleteObject(region);
+            region = NULL;
+        }
+        SetWindowRgn(g_splash, region, FALSE); /* the window owns the region from here */
         SetWindowPos(g_splash, NULL, o.x, o.y, rc.right, rc.bottom,
                      SWP_NOACTIVATE | SWP_NOZORDER |
                              (IsWindowVisible(parent) && !IsIconic(parent) ? SWP_SHOWWINDOW : 0));
@@ -1392,6 +1604,7 @@ static void wxr_splash_create(HWND parent)
     slog("[shell] splash screen %ls (%ux%u @%d%%, colour %ls) -> %p", img[0] ? img : L"(none)", g_splash_iw,
          g_splash_ih, g_splash_scale, col, (void *)g_splash);
 }
+static void wxr_titlebar_verify(void);
 static void wxr_splash_activated(void)
 {
     InterlockedExchange(&g_splash_ready, 1);
@@ -1404,9 +1617,12 @@ __declspec(dllexport) void WINAPI WxrFramePresented(HWND h)
     if (InterlockedIncrement(&nall) <= 3) {
         slog("[shell] frame presented to %p (splash %p, app activated %ld)", (void *)h, (void *)s, g_splash_ready);
     }
-    if (s && g_splash_ready && InterlockedIncrement(&g_splash_frames) == 2) {
-        slog("[shell] app frames arrived: splash screen leaves");
-        PostMessageW(s, WM_CLOSE, 0, 0);
+    if (g_splash_ready && InterlockedIncrement(&g_splash_frames) == 2) {
+        wxr_titlebar_verify();
+        if (s) {
+            slog("[shell] app frames arrived: splash screen leaves");
+            PostMessageW(s, WM_CLOSE, 0, 0);
+        }
     }
 }
 
@@ -1721,6 +1937,73 @@ static void wxr_fix_titlebar(WxrMod_ *r)
     slog("[ldr] twinapi.appcore: CoreApplicationViewTitleBar.Height 0 -> 32");
 }
 
+/* twinapi.appcore 19041: CoreApplication::RunInternal returns the last WIL failure its thread callback saw on the
+   main thread while the app ran (CoreApplication+0x250) in place of the run loop's own result. Here those are logged,
+   handled misses of what Win7 lacks: the token's WIN://SYSAPPID attribute (TokenSecurityAttributes, read by
+   CoreRegisterWindowService: E_INVALIDARG) and the shell's view brokers (Store: full-screen broker, CLSID 228826AF
+   not registered: E_NOINTERFACE). XAML's Application.Start hands it back, and .NET Native fail-fasts on it
+   (0x57422211), the Store __fastfails: on every close. The load of that field at RVA 0x277F3 becomes xor eax, eax,
+   so Run returns the run loop's result. */
+static void wxr_fix_run_result(WxrMod_ *r)
+{
+    static const BYTE was[] = {0x48, 0x8B, 0xCE, 0xE8, 0xD5, 0x37, 0x04, 0x00, 0x8B,
+                               0x86, 0x50, 0x02, 0x00, 0x00, 0x85, 0xC0, 0x0F, 0x88};
+    static const BYTE now[] = {0x31, 0xC0, 0x0F, 0x1F, 0x40, 0x00}; /* xor eax, eax; 4-byte nop */
+    BYTE *f = r->base + 0x277EB;
+    DWORD old;
+    if (r->size < 0x27900 || memcmp(f, was, sizeof was) ||
+        !VirtualProtect(f + 8, sizeof now, PAGE_EXECUTE_READWRITE, &old)) {
+        slog("[ldr] twinapi.appcore: Run result not patched (unknown build)");
+        return;
+    }
+    memcpy(f + 8, now, sizeof now);
+    VirtualProtect(f + 8, sizeof now, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), f + 8, sizeof now);
+    slog("[ldr] twinapi.appcore: CoreApplication.Run returns its run loop's result");
+}
+
+/* threadpoolwinrt: WRL's inlined ActivationFactory::Release calls the module object (Module::module_) when the
+   count falls to 1, NULL-checked on one branch and not on the other. Win7 detaches threadpoolwinrt (loaded later)
+   before Windows.UI.Xaml, ~Module clears the pointer, and XAML's exit-time ~ThreadPoolService then releases its
+   factory into the NULL (Store: access violation on every close). Each unchecked load
+       48 8B 0D <module_>   mov rcx, [module_]   (after: cmp ebx, 1; jne)
+   becomes a jump back to the checked load of the same function: test rcx, rcx; je out. */
+static void wxr_fix_wrl_release(WxrMod_ *r)
+{
+    static const BYTE tail[] = {0x48, 0x85, 0xC9, 0x74}; /* after the checked load: test rcx, rcx; je */
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(r->base + ((IMAGE_DOS_HEADER *)r->base)->e_lfanew);
+    IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
+    int i, n = 0;
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, s++) {
+        BYTE *p, *end;
+        if (!(s->Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
+            continue;
+        }
+        p = r->base + s->VirtualAddress;
+        end = p + s->Misc.VirtualSize - 0x30;
+        for (; p < end; p++) {
+            /* checked: 48 8B 0D d32 | 48 85 C9 74 xx | EB 10 | 85 FF 75 xx | 83 FB 01 75 xx | unchecked: 48 8B 0D d32
+               | 48 8B 01 48 8B 40 10 */
+            BYTE *u = p + 23;
+            DWORD old;
+            if (p[0] != 0x48 || p[1] != 0x8B || p[2] != 0x0D || memcmp(p + 7, tail, sizeof tail) || p[12] != 0xEB ||
+                p[14] != 0x85 || p[15] != 0xFF || p[16] != 0x75 || p[18] != 0x83 || p[19] != 0xFB || p[20] != 0x01 ||
+                p[21] != 0x75 || u[0] != 0x48 || u[1] != 0x8B || u[2] != 0x0D || u[7] != 0x48 || u[8] != 0x8B ||
+                u[9] != 0x01 || (p + 7 + *(LONG *)(p + 3)) != (u + 7 + *(LONG *)(u + 3))) {
+                continue;
+            }
+            if (VirtualProtect(u, 2, PAGE_EXECUTE_READWRITE, &old)) {
+                u[0] = 0xEB;
+                u[1] = (BYTE)(p - (u + 2));
+                VirtualProtect(u, 2, old, &old);
+                FlushInstructionCache(GetCurrentProcess(), u, 2);
+                n++;
+            }
+        }
+    }
+    slog("[ldr] threadpoolwinrt: %d factory Release sites NULL-check the WRL module", n);
+}
+
 /* Microsoft.UI.Input: InputSiteWinRT::IsPointerInputOnUIThread is asked before the input site is attached and
    answers false, which picks input-thread mode; that needs Win10's composition input sinks, so clicks were ignored.
    Forced true: the observer then emulates pointer input from the mouse messages wxrinput.inc forwards. Exact
@@ -1959,7 +2242,7 @@ static void wxr_fix_customdevice(WxrMod_ *r)
 /* CoreMessaging 19041 schedules its lowest-priority work with SetTimer(adapter, 1, 0) (helper at RVA 0x137C4). Win7
    delivers it at the next timer tick, 10-16 ms later, one item per round (Calculator's mode switch took 4-5 s). The
    zero-elapse request is noted here and the pump (CoMsgWaitInProcessEvents) posts the WM_TIMER as soon as nothing
-   else is queued; the real timer stays as the fallback. */
+   else is queued, paced so that rounds with nothing to do go back to the real timer (CmPace in wxrpump.inc). */
 WXR_THREAD_VAR(HWND, t_cmzero)
 #define t_cmzero (*t_cmzero_ptr())
 typedef UINT_PTR (*PCMST_)(HWND, UINT);
@@ -1992,6 +2275,9 @@ static void wxr_fixups(WxrMod_ *r)
         wxr_hook_xaml_failures(r);
     } else if (!lstrcmpiW(n, L"twinapi.appcore.dll")) {
         wxr_fix_titlebar(r);
+        wxr_fix_run_result(r);
+    } else if (!lstrcmpiW(n, L"threadpoolwinrt.dll")) {
+        wxr_fix_wrl_release(r);
     } else if (!lstrcmpiW(n, L"CoreMessaging.dll") || !lstrcmpiW(n, L"CoreMessagingXP.dll")) {
         wxr_fix_coremessaging(r);
     } else if (!lstrcmpiW(n, L"Microsoft.UI.Input.dll")) {
