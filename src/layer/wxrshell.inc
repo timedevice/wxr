@@ -2980,6 +2980,7 @@ static BOOL CALLBACK sh_notify_accent_window(HWND window, LPARAM process)
     return TRUE;
 }
 static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref);
+static void sh_quiet_show(HWND h);
 static void sh_fit_caption_content(HWND window, HWND content)
 {
     RECT client, frame, buttons;
@@ -3123,6 +3124,7 @@ static HWND sh_caption_host(HWND content)
                       GetWindowLongPtrW(content, GWL_EXSTYLE) & ~(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_LAYERED));
     SetParent(content, window);
     wxr_window_decorate(window);
+    sh_quiet_show(window);
     ShowWindow(window, (style & WS_MAXIMIZE) ? SW_MAXIMIZE : SW_SHOW);
     return window;
 }
@@ -3347,7 +3349,7 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
             return hit;
         }
     }
-    if (g_wxr_on) {
+    if (g_wxr_on && !GetPropW(h, L"WXR.EarlyFrame")) { /* the early frame keeps no placement */
         if (msg == WM_DWMCOLORIZATIONCOLORCHANGED) {
             EnumWindows(sh_notify_accent_window, (LPARAM)GetCurrentProcessId());
         }
@@ -3379,6 +3381,353 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
         RemoveWindowSubclass(h, sh_frame_subclass, 1);
     }
     return DefSubclassProc(h, msg, wp, lp);
+}
+/* creation rect of an app window with the given styles: the launch size (DIPs), centred on the work area */
+static void sh_launch_rect(DWORD style, DWORD exstyle, RECT *out)
+{
+    float s = wa_scale(NULL);
+    UINT lw, lh;
+    RECT rc, wk;
+    int x = 0, y = 0;
+    sh_launch_size(&lw, &lh);
+    SetRect(&rc, 0, 0, (LONG)(lw * s), (LONG)(lh * s));
+    AdjustWindowRectEx(&rc, style, FALSE, exstyle);
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wk, 0)) {
+        if (rc.right - rc.left > wk.right - wk.left) {
+            rc.left = 0;
+            rc.right = wk.right - wk.left;
+        }
+        if (rc.bottom - rc.top > wk.bottom - wk.top) {
+            rc.top = 0;
+            rc.bottom = wk.bottom - wk.top;
+        }
+        x = wk.left + ((wk.right - wk.left) - (rc.right - rc.left)) / 2;
+        y = wk.top + ((wk.bottom - wk.top) - (rc.bottom - rc.top)) / 2;
+        if (x < wk.left) {
+            x = wk.left;
+        }
+        if (y < wk.top) {
+            y = wk.top;
+        }
+    }
+    SetRect(out, x, y, x + rc.right - rc.left, y + rc.bottom - rc.top);
+}
+
+/* ---- Early frame. Win10's shell (ApplicationFrameHost, a process of its own) shows an activated app's frame and
+   splash screen at once; the app's CoreWindow comes ~300 ms later. The broker (wxrsvc), which starts every app, does
+   the same through WxrEarlyFrame: a stand-in from what the shell data and window.ini already know - placement,
+   title-bar style, title, icon, taskbar identity and the manifest's splash screen. Never-opened apps get the
+   first-launch size and the standard frame. When the app's CoreWindow is about to show, it takes the stand-in's
+   placement (moved, maximized or minimized meanwhile); once the CoreWindow and its own splash have painted, the
+   stand-in goes. Closing the stand-in ends the app, as closing a splash screen does on Win10. The stand-in is found
+   by class and process id (GWLP_USERDATA). */
+#define SH_EARLY_HANDOVER (WM_APP + 0x277)
+typedef struct {
+    WxrSplash_ splash;
+    HANDLE process;
+    int extended;
+} EarlyFrame_;
+static HWND g_early; /* in the app: the broker's stand-in, from sh_early_adopt to the handover */
+/* The app's window replaces the stand-in in place: shown without DWM's open animation (it would open the window a
+   second time over the stand-in), animations back on when the splash leaves (minimize, restore). */
+static int g_sh_quiet_pending;
+static HWND g_sh_quiet;
+static void sh_transitions(HWND h, BOOL disabled)
+{
+    typedef HRESULT(WINAPI * SetAttribute)(HWND, DWORD, const void *, DWORD);
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    SetAttribute set = dwm ? (SetAttribute)GetProcAddress(dwm, "DwmSetWindowAttribute") : NULL;
+    if (set) {
+        set(h, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &disabled, sizeof disabled);
+    }
+    if (dwm) {
+        FreeLibrary(dwm);
+    }
+}
+static void sh_quiet_show(HWND h) /* before the app's top window is first shown */
+{
+    if (g_sh_quiet_pending) {
+        g_sh_quiet_pending = 0;
+        g_sh_quiet = h;
+        sh_transitions(h, TRUE);
+    }
+}
+static void sh_quiet_end(void) /* wxrldr.inc WxrFramePresented */
+{
+    HWND h = g_sh_quiet;
+    g_sh_quiet = NULL;
+    if (h && IsWindow(h)) {
+        sh_transitions(h, FALSE);
+    }
+}
+static void sh_early_paint(HWND h, HDC dc, const EarlyFrame_ *e)
+{
+    RECT client, area;
+    GetClientRect(h, &client);
+    area = client;
+    if (e->extended) {
+        /* as the app's window looks under its splash: opaque splash up to the top edge, buttons clear. The whole client
+           is DWM frame here, where GDI's alpha 0 shows as glass: paint into a 32-bit buffer and set alpha ourselves */
+        RECT clear[3], frame;
+        POINT origin = {0, 0};
+        int i, x, y, n = 0, w = client.right, ht = client.bottom;
+        BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), w, -ht, 1, 32, BI_RGB}};
+        DWORD *px = NULL;
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bmp = w > 0 && ht > 0 ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0) : NULL;
+        if (sh_own_buttons(h, clear)) {
+            n = 3;
+        } else if (sh_caption_buttons(h, &clear[0]) && GetWindowRect(h, &frame) && ClientToScreen(h, &origin)) {
+            OffsetRect(&clear[0], frame.left - origin.x, frame.top - origin.y);
+            n = 1;
+        }
+        if (mem && bmp && px) {
+            HGDIOBJ old = SelectObject(mem, bmp);
+            wxr_splash_paint(mem, &area, &e->splash);
+            GdiFlush();
+            for (i = 0; i < w * ht; i++) {
+                px[i] |= 0xFF000000;
+            }
+            for (i = 0; i < n; i++) {
+                for (y = max(clear[i].top, 0); y < min(clear[i].bottom, ht); y++) {
+                    for (x = max(clear[i].left, 0); x < min(clear[i].right, w); x++) {
+                        px[y * w + x] = 0;
+                    }
+                }
+            }
+            BitBlt(dc, 0, 0, w, ht, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+        } else {
+            wxr_splash_paint(dc, &area, &e->splash);
+        }
+        if (bmp) {
+            DeleteObject(bmp);
+        }
+        if (mem) {
+            DeleteDC(mem);
+        }
+        sh_paint_own_buttons(h, dc);
+    } else {
+        wxr_splash_paint(dc, &area, &e->splash);
+    }
+}
+static LRESULT CALLBACK sh_early_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    EarlyFrame_ *e = (EarlyFrame_ *)GetPropW(h, L"WXR.EarlyState");
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(h, &paint);
+        if (dc && e) {
+            sh_early_paint(h, dc, e);
+        }
+        EndPaint(h, &paint);
+        return 0;
+    }
+    case WM_SIZE:
+        InvalidateRect(h, NULL, FALSE);
+        break;
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+        g_splash_wallpaper_generation++;
+        InvalidateRect(h, NULL, FALSE);
+        break;
+    case WM_CLOSE:
+        slog("[shell] early frame closed before the app's window came: app ended");
+        if (e && e->process) {
+            TerminateProcess(e->process, 0);
+        }
+        DestroyWindow(h);
+        return 0;
+    case SH_EARLY_HANDOVER: /* the app's window has painted: one composition pass so it is on screen first */
+        if (sh_composited()) {
+            typedef HRESULT(WINAPI * Flush)(void);
+            HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+            Flush flush = dwm ? (Flush)GetProcAddress(dwm, "DwmFlush") : NULL;
+            if (flush) {
+                flush();
+            }
+        }
+        slog("[shell] early frame handed over to the app's window");
+        DestroyWindow(h);
+        return 0;
+    case WM_TIMER:
+        slog("[shell] early frame: no app window after 20 s, removed");
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        RemovePropW(h, L"WXR.EarlyState");
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+/* the broker, after starting a UWP app (pid, process): shows the stand-in and runs it on this thread until the app's
+   window takes over, the app ends, or 20 s pass */
+__declspec(dllexport) void WINAPI WxrEarlyFrame(const WCHAR *aumid, DWORD pid, HANDLE process)
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    WCHAR ini[MAX_PATH], v[96], user[128];
+    const WCHAR *bang = wcschr(aumid, L'!');
+    DWORD user_size = 128;
+    WNDCLASSW window_class;
+    WINDOWPLACEMENT placement;
+    RECT rect;
+    int maximized = 0, restored = 0;
+    DWORD style = WS_OVERLAPPEDWINDOW, exstyle = WS_EX_APPWINDOW;
+    EarlyFrame_ e;
+    HWND h;
+    BOOL pending = FALSE;
+    if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) { /* the broker is not under the loader layer */
+        WCHAR *s;
+        if (!g_wxr_self) {
+            g_wxr_self = g_self;
+        }
+        if (!g_wxr_layer[0]) {
+            GetModuleFileNameW(g_self, g_wxr_layer, MAX_PATH);
+            if ((s = wcsrchr(g_wxr_layer, L'\\'))) {
+                *s = 0;
+            }
+        }
+        if (!g_wxr_root[0]) {
+            lstrcpyW(g_wxr_root, g_wxr_layer);
+            if ((s = wcsrchr(g_wxr_root, L'\\'))) {
+                *s = 0;
+            }
+        }
+        SetProcessDPIAware(); /* as the apps are (wxr_configure_dpi_awareness): same pixels for placements */
+        memset(&window_class, 0, sizeof window_class);
+        window_class.lpfnWndProc = sh_early_proc;
+        window_class.hInstance = g_wxr_self;
+        window_class.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_APPSTARTING);
+        window_class.lpszClassName = L"WXR.EarlyFrame";
+        RegisterClassW(&window_class);
+        InitOnceComplete(&once, 0, NULL);
+    }
+    memset(&e, 0, sizeof e);
+    e.process = process;
+    if (!wxr_splash_read(&e.splash, aumid)) {
+        return;
+    }
+    if (GetUserNameW(user, &user_size)) {
+        _snwprintf(ini, MAX_PATH, L"%ls\\Users\\%ls\\window.ini", g_wxr_root, user);
+        if (GetPrivateProfileStringW(aumid, L"Rect", L"", v, 96, ini) &&
+            swscanf(v, L"%ld,%ld,%ld,%ld", &rect.left, &rect.top, &rect.right, &rect.bottom) == 4 &&
+            rect.right - rect.left >= 100 && rect.bottom - rect.top >= 100 &&
+            MonitorFromRect(&rect, MONITOR_DEFAULTTONULL)) {
+            restored = 1;
+            maximized = GetPrivateProfileIntW(aumid, L"Max", 0, ini);
+        }
+        e.extended = GetPrivateProfileIntW(aumid, L"TitleBar", 0, ini) == 1;
+    }
+    if (!restored) {
+        sh_launch_rect(style, exstyle, &rect);
+    }
+    h = CreateWindowExW(exstyle, L"WXR.EarlyFrame", bang ? bang + 1 : aumid, style, rect.left, rect.top,
+                        rect.right - rect.left, rect.bottom - rect.top, NULL, NULL, g_wxr_self, NULL);
+    if (!h) {
+        wxr_splash_free(&e.splash);
+        return;
+    }
+    SetPropW(h, L"WXR.EarlyFrame", (HANDLE)1);
+    SetPropW(h, L"WXR.EarlyState", &e);
+    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)pid);
+    memset(&placement, 0, sizeof placement);
+    placement.length = sizeof placement;
+    placement.showCmd = SW_HIDE;
+    placement.rcNormalPosition = rect;
+    SetWindowPlacement(h, &placement); /* a placement (workspace coordinates), as sh_place_restore applies it */
+    if (e.extended) {
+        typedef HRESULT(WINAPI * ThemeAttr)(HWND, int, void *, DWORD);
+        HMODULE theme = GetModuleHandleW(L"uxtheme.dll");
+        ThemeAttr attr;
+        DWORD options[2] = {3, 3};
+        if (!theme) {
+            theme = LoadLibraryW(L"uxtheme.dll");
+        }
+        attr = theme ? (ThemeAttr)GetProcAddress(theme, "SetWindowThemeAttribute") : NULL;
+        if (attr) {
+            attr(h, 1, options, sizeof options);
+        }
+        SetPropW(h, L"WXR.NativeCaptionOverlay", (HANDLE)1);
+        SetWindowSubclass(h, sh_frame_subclass, 1, 1);
+        sh_refresh_caption(h);
+    }
+    wxr_window_identity(h, aumid, bang ? bang + 1 : aumid);
+    ShowWindow(h, maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+    UpdateWindow(h);
+    SetForegroundWindow(h);
+    AllowSetForegroundWindow(pid); /* the app's window takes the foreground from this one */
+    SetTimer(h, 1, 20000, NULL);
+    slog("[shell] early frame %p for %ls (pid %lu): %ls, %ls frame", (void *)h, aumid, (unsigned long)pid,
+         restored ? L"remembered placement" : L"first-launch size", e.extended ? L"control-only" : L"standard");
+    for (;;) {
+        MSG m;
+        DWORD wait = MsgWaitForMultipleObjects(process ? 1 : 0, &process, FALSE, INFINITE, QS_ALLINPUT);
+        if (process && wait == WAIT_OBJECT_0) { /* the app ended first */
+            if (IsWindow(h)) {
+                DestroyWindow(h);
+            }
+            process = NULL;
+        }
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+            if (m.message == WM_QUIT) {
+                wxr_splash_free(&e.splash);
+                return;
+            }
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
+static BOOL CALLBACK sh_early_find(HWND h, LPARAM found)
+{
+    WCHAR name[32];
+    if (GetWindowLongPtrW(h, GWLP_USERDATA) == (LONG_PTR)GetCurrentProcessId() && GetClassNameW(h, name, 32) &&
+        !lstrcmpW(name, L"WXR.EarlyFrame")) {
+        *(HWND *)found = h;
+        return FALSE;
+    }
+    return TRUE;
+}
+/* the CoreWindow h, not shown yet, takes the stand-in's placement; returns how to show it (0: no stand-in) */
+static int sh_early_adopt(HWND h)
+{
+    WINDOWPLACEMENT placement;
+    HWND early = NULL;
+    int show;
+    EnumWindows(sh_early_find, (LPARAM)&early);
+    memset(&placement, 0, sizeof placement);
+    placement.length = sizeof placement;
+    if (!early || !GetWindowPlacement(early, &placement)) {
+        return 0;
+    }
+    show = IsIconic(early) ? SW_SHOWMINNOACTIVE : IsZoomed(early) ? SW_SHOWMAXIMIZED : SW_SHOW;
+    placement.showCmd = SW_HIDE;
+    placement.flags = 0;
+    SetWindowPlacement(h, &placement);
+    g_early = early;
+    g_sh_quiet_pending = 1;
+    slog("[shell] the app's window takes the early frame's placement (%ld,%ld,%ld,%ld)",
+         placement.rcNormalPosition.left, placement.rcNormalPosition.top, placement.rcNormalPosition.right,
+         placement.rcNormalPosition.bottom);
+    return show;
+}
+/* the app's window and its splash have been shown: paint them now, then the stand-in goes */
+static void sh_early_handover(HWND top)
+{
+    if (!g_early) {
+        return;
+    }
+    UpdateWindow(top);
+    if (g_splash) {
+        UpdateWindow(g_splash);
+    }
+    PostMessageW(g_early, SH_EARLY_HANDOVER, 0, 0);
+    g_early = NULL;
 }
 typedef HRESULT(WINAPI *PPrivateCreateCoreWindow)(DWORD type, const WCHAR *title, int x, int y, UINT w, UINT h,
                                                   DWORD flags, HWND parent, const GUID *iid, void **out);
@@ -3431,34 +3780,11 @@ static HRESULT WINAPI wfa_create_core_window(void *i, void *title, void **window
         HWND h = g_lastwnd_created;
         if (h) {
             LONG_PTR st = GetWindowLongPtrW(h, GWL_STYLE);
-            float s = wa_scale(h);
-            UINT lw, lh;
-            RECT rc, wk;
-            int x = 0, y = 0;
-            sh_launch_size(&lw, &lh);
-            SetRect(&rc, 0, 0, (LONG)(lw * s), (LONG)(lh * s));
+            RECT rc;
             st = (st & ~(WS_POPUP | WS_CHILD)) | WS_OVERLAPPEDWINDOW;
             SetWindowLongPtrW(h, GWL_STYLE, st);
-            AdjustWindowRectEx(&rc, (DWORD)st, FALSE, (DWORD)GetWindowLongPtrW(h, GWL_EXSTYLE));
-            if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wk, 0)) {
-                if (rc.right - rc.left > wk.right - wk.left) {
-                    rc.left = 0;
-                    rc.right = wk.right - wk.left;
-                }
-                if (rc.bottom - rc.top > wk.bottom - wk.top) {
-                    rc.top = 0;
-                    rc.bottom = wk.bottom - wk.top;
-                }
-                x = wk.left + ((wk.right - wk.left) - (rc.right - rc.left)) / 2;
-                y = wk.top + ((wk.bottom - wk.top) - (rc.bottom - rc.top)) / 2;
-                if (x < wk.left) {
-                    x = wk.left;
-                }
-                if (y < wk.top) {
-                    y = wk.top;
-                }
-            }
-            SetWindowPos(h, NULL, x, y, rc.right - rc.left, rc.bottom - rc.top,
+            sh_launch_rect((DWORD)st, (DWORD)GetWindowLongPtrW(h, GWL_EXSTYLE), &rc);
+            SetWindowPos(h, NULL, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             SetWindowSubclass(h, sh_frame_subclass, 1, 0);
             /* name, icon, taskbar identity from the shell data (wxr sync); WXR_WINDOW_TITLE overrides the name */
@@ -3474,8 +3800,11 @@ static HRESULT WINAPI wfa_create_core_window(void *i, void *title, void **window
                 /* WXR: the last placement of this app (applied hidden), then the frame shown: the control-only one
                    when the title bar is extended (it takes the CoreWindow's placement), with the manifest's splash
                    screen over the content until the app's first frames */
-                int sc = g_wxr_on ? sh_place_restore(h) : 0;
+                int sc = g_wxr_on ? sh_place_restore(h) : 0, early = g_wxr_on ? sh_early_adopt(h) : 0;
                 HWND top = h;
+                if (early) {
+                    sc = early;
+                }
                 if (g_wxr_on) {
                     wxr_splash_create(h);
                 }
@@ -3485,14 +3814,20 @@ static HRESULT WINAPI wfa_create_core_window(void *i, void *title, void **window
                     top = top ? top : h;
                 }
                 if (top == h) {
+                    sh_quiet_show(h);
                     ShowWindow(h, sc ? sc : SW_SHOW);
-                } else if (sc == SW_SHOWMAXIMIZED) {
-                    ShowWindow(top, SW_SHOWMAXIMIZED);
+                } else if (sc == SW_SHOWMAXIMIZED || sc == SW_SHOWMINNOACTIVE) {
+                    ShowWindow(top, sc);
                 }
                 if (g_wxr_on) {
                     wxr_splash_resize(h);
                 }
-                SetForegroundWindow(top);
+                if (sc != SW_SHOWMINNOACTIVE) {
+                    SetForegroundWindow(top);
+                }
+                if (early) {
+                    sh_early_handover(top);
+                }
             }
             notify_dcomp_window(h);
         }

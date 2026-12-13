@@ -14,7 +14,7 @@
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Targets)   # every name on the command line (with -File, a plain [string[]] takes only the first)
 if (-not $Targets) { $Targets = @('layer','launcher','broker','dcomp','rtstub','wxrpkg','wxrsetup','msa','tools') }
 $ErrorActionPreference = 'Stop'
-$Version = '0.4.0'   # the release version: setup's Programs and Features entry and Layer\layer.txt (bump before each release)
+$Version = '0.5.0'   # the release version: setup's Programs and Features entry and Layer\layer.txt (bump before each release)
 $W = $PSScriptRoot; $src = "$W\src"; $out = "$W\out"; $deps = "$W\deps"
 $tc = "$deps\toolchain\x\mingw64\bin"; $wim = "$deps\toolchain\wimlib\bin"
 if (-not (Test-Path "$tc\gcc.exe")) { throw "toolchain missing: $tc (see README.md, 'Dependencies')" }

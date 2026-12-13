@@ -15,10 +15,62 @@ static void broker_pipe_name(char *out, size_t cap)
     ProcessIdToSessionId(GetCurrentProcessId(), &sid);
     _snprintf(out, cap, "\\\\.\\pipe\\wxr.broker.%lu", (unsigned long)sid);
 }
+/* The stand-in frame and splash screen of a starting UWP app (wxrsys WxrEarlyFrame, one thread per app). wxrsys is
+   loaded with WXR_LOADER cleared, so the loader layer stays off in the broker. */
+typedef void(WINAPI *PEarlyFrame)(const WCHAR *, DWORD, HANDLE);
+typedef struct {
+    WCHAR aumid[400];
+    DWORD pid;
+    HANDLE process;
+} BrokerEarly;
+static PEarlyFrame g_early_frame;
+static void broker_load_layer(void)
+{
+    char path[MAX_PATH], loader[8];
+    DWORD had = GetEnvironmentVariableA("WXR_LOADER", loader, sizeof loader);
+    HMODULE layer;
+    _snprintf(path, MAX_PATH, "%s\\Layer\\wxrsys.dll", g_broker_root);
+    SetEnvironmentVariableA("WXR_LOADER", NULL);
+    layer = LoadLibraryA(path);
+    if (had && had < sizeof loader) {
+        SetEnvironmentVariableA("WXR_LOADER", loader);
+    }
+    g_early_frame = layer ? (PEarlyFrame)GetProcAddress(layer, "WxrEarlyFrame") : NULL;
+    if (!g_early_frame) {
+        L("%s: no WxrEarlyFrame (%lu): apps show their frame when their window comes", path, GetLastError());
+    }
+}
+static DWORD WINAPI broker_early_thread(LPVOID x)
+{
+    BrokerEarly *e = (BrokerEarly *)x;
+    g_early_frame(e->aumid, e->pid, e->process);
+    CloseHandle(e->process);
+    free(e);
+    return 0;
+}
+static int broker_early_frame(const char *aumid, DWORD pid, HANDLE process)
+{
+    BrokerEarly *e;
+    HANDLE thread;
+    if (!g_early_frame || !(e = (BrokerEarly *)calloc(1, sizeof *e))) {
+        return 0;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, aumid, -1, e->aumid, 400);
+    e->pid = pid;
+    e->process = process;
+    thread = CreateThread(NULL, 0, broker_early_thread, e, 0, NULL);
+    if (!thread) {
+        free(e);
+        return 0;
+    }
+    CloseHandle(thread);
+    return 1;
+}
 static void broker_request(const char *req, char *reply, int cap)
 {
     char aumid[400] = "", args[2000] = "", exe[MAX_PATH], server[200], err[600], full[2300];
     const char *t1, *t2;
+    PROCESS_INFORMATION pi;
     DWORD pid;
     if (strncmp(req, "activate\t", 9)) {
         _snprintf(reply, cap, "error unknown request");
@@ -43,11 +95,19 @@ static void broker_request(const char *req, char *reply, int cap)
         return;
     }
     _snprintf(full, sizeof full, "%s%s%s", server, server[0] && args[0] ? " " : "", args);
-    pid = wxr_start_exe(g_broker_root, exe, full, 0, NULL, err, sizeof err);
+    pid = wxr_start_exe(g_broker_root, exe, full, 0, &pi, err, sizeof err);
     if (!pid) {
         L("activate %s: %s", aumid, err);
         _snprintf(reply, cap, "error %s", err);
         return;
+    }
+    CloseHandle(pi.hThread);
+    /* a UWP (CoreApplication) app: its frame and splash screen at once, as Win10's shell shows them */
+    if (server[0] && broker_early_frame(aumid, pid, pi.hProcess)) {
+        pi.hProcess = NULL;
+    }
+    if (pi.hProcess) {
+        CloseHandle(pi.hProcess);
     }
     L("activate %s -> %s (pid %lu)", aumid, exe, (unsigned long)pid);
     _snprintf(reply, cap, "ok %lu", (unsigned long)pid);
@@ -56,6 +116,7 @@ static DWORD WINAPI broker_thread(LPVOID x)
 {
     char name[100];
     (void)x;
+    broker_load_layer();
     broker_pipe_name(name, sizeof name);
     L("activation endpoint %s", name);
     for (;;) {

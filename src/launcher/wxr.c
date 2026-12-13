@@ -412,7 +412,8 @@ static int do_sync(const char *root8, const char *self8)
             WritePrivateProfileStringW(L"app", L"Icon", ico, ini);
             WritePrivateProfileStringW(L"app", L"Package", k, ini);
             { /* splash screen (drawn by wxrsys until the app's first frame, as Win10's shell does): <uap:SplashScreen Image BackgroundColor>,
-             colour falling back to the tile's BackgroundColor; "transparent" = the accent colour (Win10's default #0078D4) */
+             colour falling back to the tile's BackgroundColor; "transparent" (Win10: the accent colour) is kept, and wxrsys
+             paints it in Win7's Window Color */
                 char img[400] = "", bg[40] = "", vbg[40] = "";
                 WCHAR sp[MAX_PATH] = L"", bgw[40], scw[16];
                 int scale = 100;
@@ -431,7 +432,7 @@ static int do_sync(const char *root8, const char *self8)
                     lstrcpyA(bg, vbg);
                 }
                 if (!bg[0] || !_stricmp(bg, "transparent")) {
-                    lstrcpyA(bg, "#0078D4");
+                    lstrcpyA(bg, "transparent");
                 }
                 if (img[0]) {
                     WCHAR bd[8][MAX_PATH], sub[MAX_PATH] = L"", leaf[MAX_PATH], relw[MAX_PATH], *sl;
@@ -621,6 +622,9 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int show)
         strncat(req, "\"", sizeof req - strlen(req) - 1);
     }
     pipe_name(pn, sizeof pn);
+    /* the app's frame comes from the broker (its early frame) and then the app: this foreground launch passes on
+       (until the next input), as Explorer's activation does on Win10 */
+    AllowSetForegroundWindow(ASFW_ANY);
     for (tries = 0; tries < 2; tries++) {
         if (CallNamedPipeA(pn, req, (DWORD)strlen(req), reply, sizeof reply - 1, &n, 3000)) {
             break;

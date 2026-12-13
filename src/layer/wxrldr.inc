@@ -1360,26 +1360,25 @@ static void wxr_pv_set(void *ps, DWORD pid, const WCHAR *s)
     /* IPropertyStore::SetValue */
     wxr_propstore_SetValue(ps, &key, &v);
 }
-static void wxr_window_decorate(HWND h)
+static void wxr_shell_ini(const WCHAR *aumid, WCHAR *ini)
 {
-    WCHAR fn[400], ini[MAX_PATH], title[260] = L"", ico[MAX_PATH] = L"", *c;
-    HICON big, small;
-    if (!g_wxr_on || !h) {
-        return;
-    }
-    pkg_load();
-    if (!g_aumid[0]) {
-        return;
-    }
-    lstrcpynW(fn, g_aumid, 400);
+    WCHAR fn[400], *c;
+    lstrcpynW(fn, aumid, 400);
     for (c = fn; *c; c++) {
         if (wcschr(L"\\/:*?\"<>|", *c)) {
             *c = L'_';
         }
     }
     _snwprintf(ini, MAX_PATH, L"%ls\\ProgramData\\Shell\\%ls.ini", g_wxr_root, fn);
+}
+/* also the early frame's (wxrshell.inc), before the package is loaded */
+static void wxr_window_identity(HWND h, const WCHAR *aumid, const WCHAR *fallback_title)
+{
+    WCHAR ini[MAX_PATH], title[260] = L"", ico[MAX_PATH] = L"";
+    HICON big, small;
+    wxr_shell_ini(aumid, ini);
     if (!GetEnvironmentVariableW(L"WXR_WINDOW_TITLE", title, 260)) {
-        GetPrivateProfileStringW(L"app", L"DisplayName", HEAD_->name, title, 260, ini);
+        GetPrivateProfileStringW(L"app", L"DisplayName", fallback_title, title, 260, ini);
     }
     SetWindowTextW(h, title);
     GetPrivateProfileStringW(L"app", L"Icon", L"", ico, MAX_PATH, ini);
@@ -1404,14 +1403,14 @@ static void wxr_window_decorate(HWND h)
         PSAI sai = s32 ? (PSAI)GetProcAddress(s32, "SetCurrentProcessExplicitAppUserModelID") : NULL;
         void *ps = NULL;
         if (sai) {
-            sai(g_aumid);
+            sai(aumid);
         }
         if (gps && SUCCEEDED(gps(h, &iid_ps, &ps)) && ps) {
             WCHAR cmd[MAX_PATH + 450], icr[MAX_PATH + 4];
-            _snwprintf(cmd, MAX_PATH + 450, L"\"%ls\\wxr.exe\" activate %ls", g_wxr_layer, g_aumid);
-            wxr_pv_set(ps, 5, g_aumid); /* System.AppUserModel.ID */
-            wxr_pv_set(ps, 2, cmd);     /* RelaunchCommand */
-            wxr_pv_set(ps, 4, title);   /* RelaunchDisplayNameResource */
+            _snwprintf(cmd, MAX_PATH + 450, L"\"%ls\\wxr.exe\" activate %ls", g_wxr_layer, aumid);
+            wxr_pv_set(ps, 5, aumid); /* System.AppUserModel.ID */
+            wxr_pv_set(ps, 2, cmd);   /* RelaunchCommand */
+            wxr_pv_set(ps, 4, title); /* RelaunchDisplayNameResource */
             /* RelaunchIconResource */
             if (ico[0]) {
                 _snwprintf(icr, MAX_PATH + 4, L"%ls,0", ico);
@@ -1420,21 +1419,36 @@ static void wxr_window_decorate(HWND h)
             wxr_Release(ps);
         }
     }
-    slog("[shell] window %p: \"%ls\", icon %ls, AUMID %ls", (void *)h, title, ico[0] ? ico : L"(none)", g_aumid);
+    slog("[shell] window %p: \"%ls\", icon %ls, AUMID %ls", (void *)h, title, ico[0] ? ico : L"(none)", aumid);
+}
+static void wxr_window_decorate(HWND h)
+{
+    if (!g_wxr_on || !h) {
+        return;
+    }
+    pkg_load();
+    if (g_aumid[0]) {
+        wxr_window_identity(h, g_aumid, HEAD_->name);
+    }
 }
 
 #include "../common/wxr_mica.h"
 /* Splash screen until the app's first frame: an owned popup over the CoreWindow's client area paints SplashColor and
-   SplashImage. It goes at the second frame dcomp presents after activation, or after 20 s. "transparent" means the
-   accent colour; no colour gives a light tint of the wallpaper. */
+   SplashImage, centred, as Win10's shell does. It goes at the second frame dcomp presents after activation, or after
+   20 s. "transparent" (Win10: the accent colour) is Win7's Window Color, read at each paint so a change in
+   Personalization shows at once; no colour at all gives a light tint of the wallpaper. The broker's early frame
+   (wxrshell.inc) paints the same through wxr_splash_paint, with a WxrSplash_ of its own per app. */
+typedef struct {
+    void *img;
+    UINT iw, ih;
+    int scale, tint, accent;
+    COLORREF bg;
+} WxrSplash_;
+static WxrSplash_ g_splash_data;
 static HWND g_splash, g_splash_parent;
 static volatile LONG g_splash_ready, g_splash_frames;
-static void *g_splash_img;
-static UINT g_splash_iw, g_splash_ih;
-static int g_splash_scale = 100;
 static LONG g_splash_wallpaper_generation;
-static COLORREF g_splash_bg;
-static int g_splash_tint;
+static SRWLOCK g_splash_lock = SRWLOCK_INIT; /* GDI+ is set up once, and an image is not for two threads at once */
 typedef struct {
     UINT32 ver;
     void *cb;
@@ -1444,11 +1458,132 @@ static int(WINAPI *p_GdipCreateFromHDC)(HDC, void **);
 static int(WINAPI *p_GdipDrawImageRectI)(void *, void *, int, int, int, int);
 static int(WINAPI *p_GdipDeleteGraphics)(void *);
 static int(WINAPI *p_GdipSetInterpolationMode)(void *, int);
+static int(WINAPI *p_GdipLoadImageFromFile)(const WCHAR *, void **);
+static int(WINAPI *p_GdipGetImageWidth)(void *, UINT *);
+static int(WINAPI *p_GdipGetImageHeight)(void *, UINT *);
+static int(WINAPI *p_GdipDisposeImage)(void *);
+static BOOL wxr_gdiplus(void) /* Win7's GDI+, which decodes the PNG; under g_splash_lock */
+{
+    static int state; /* 1 ready, -1 not available */
+    if (!state) {
+        HMODULE gp = LoadLibraryA("gdiplus.dll");
+        int(WINAPI * start)(ULONG_PTR *, const WxrGdipIn_ *, void *) = NULL;
+        ULONG_PTR token;
+        WxrGdipIn_ in = {1, NULL, FALSE, FALSE};
+        state = -1;
+        if (gp) {
+            start = (void *)GetProcAddress(gp, "GdiplusStartup");
+            p_GdipLoadImageFromFile = (void *)GetProcAddress(gp, "GdipLoadImageFromFile");
+            p_GdipGetImageWidth = (void *)GetProcAddress(gp, "GdipGetImageWidth");
+            p_GdipGetImageHeight = (void *)GetProcAddress(gp, "GdipGetImageHeight");
+            p_GdipDisposeImage = (void *)GetProcAddress(gp, "GdipDisposeImage");
+            p_GdipCreateFromHDC = (void *)GetProcAddress(gp, "GdipCreateFromHDC");
+            p_GdipDrawImageRectI = (void *)GetProcAddress(gp, "GdipDrawImageRectI");
+            p_GdipDeleteGraphics = (void *)GetProcAddress(gp, "GdipDeleteGraphics");
+            p_GdipSetInterpolationMode = (void *)GetProcAddress(gp, "GdipSetInterpolationMode");
+        }
+        if (start && p_GdipLoadImageFromFile && p_GdipGetImageWidth && p_GdipGetImageHeight && p_GdipDisposeImage &&
+            p_GdipCreateFromHDC && p_GdipDrawImageRectI && p_GdipDeleteGraphics && p_GdipSetInterpolationMode &&
+            !start(&token, &in, NULL)) {
+            state = 1;
+        }
+    }
+    return state > 0;
+}
+/* the manifest's splash screen of aumid (wxr sync wrote it to the shell data); FALSE when it has none */
+static BOOL wxr_splash_read(WxrSplash_ *sd, const WCHAR *aumid)
+{
+    WCHAR ini[MAX_PATH], img[MAX_PATH] = L"", col[40] = L"";
+    memset(sd, 0, sizeof *sd);
+    wxr_shell_ini(aumid, ini);
+    GetPrivateProfileStringW(L"app", L"SplashImage", L"", img, MAX_PATH, ini);
+    GetPrivateProfileStringW(L"app", L"SplashColor", L"", col, 40, ini);
+    sd->scale = GetPrivateProfileIntW(L"app", L"SplashScale", 100, ini);
+    if (sd->scale < 25) {
+        sd->scale = 100;
+    }
+    if (!img[0] && !col[0]) {
+        return FALSE;
+    }
+    if (col[0] == L'#' && lstrlenW(col) >= 7) {
+        unsigned v = (unsigned)wcstoul(col + 1, NULL, 16);
+        if (lstrlenW(col) >= 9) {
+            v &= 0xFFFFFF;
+        }
+        sd->bg = RGB((v >> 16) & 255, (v >> 8) & 255, v & 255);
+    } else if (!_wcsicmp(col, L"transparent")) {
+        sd->accent = 1;
+    } else {
+        sd->tint = 1;
+    }
+    if (img[0]) {
+        AcquireSRWLockExclusive(&g_splash_lock);
+        if (!wxr_gdiplus() || p_GdipLoadImageFromFile(img, &sd->img) || !sd->img) {
+            sd->img = NULL;
+        } else {
+            p_GdipGetImageWidth(sd->img, &sd->iw);
+            p_GdipGetImageHeight(sd->img, &sd->ih);
+        }
+        ReleaseSRWLockExclusive(&g_splash_lock);
+    }
+    slog("[shell] splash screen of %ls: %ls (%ux%u @%d%%), colour %ls", aumid, img[0] ? img : L"(none)", sd->iw, sd->ih,
+         sd->scale, col[0] ? col : L"(none)");
+    return TRUE;
+}
+static void wxr_splash_free(WxrSplash_ *sd)
+{
+    AcquireSRWLockExclusive(&g_splash_lock);
+    if (sd->img) {
+        p_GdipDisposeImage(sd->img);
+        sd->img = NULL;
+    }
+    ReleaseSRWLockExclusive(&g_splash_lock);
+}
+static COLORREF wxr_splash_color(const WxrSplash_ *sd)
+{
+    if (sd->accent) { /* Window Color (wxrwin8.inc) */
+        DWORD pref[2];
+        if (SUCCEEDED(GetUserColorPreference(pref, FALSE))) {
+            return (COLORREF)pref[1];
+        }
+        return GetSysColor(COLOR_ACTIVECAPTION);
+    }
+    if (sd->tint) {
+        DWORD rgb = wxr_mica_rgb(0xF9F9F9, g_splash_wallpaper_generation);
+        return RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    }
+    return sd->bg;
+}
+/* the colour over area, the image centred in it (shrunk to fit narrow windows such as Calculator's) */
+static void wxr_splash_paint(HDC dc, const RECT *area, const WxrSplash_ *sd)
+{
+    HBRUSH background = CreateSolidBrush(wxr_splash_color(sd));
+    void *g = NULL;
+    int aw = area->right - area->left, ah = area->bottom - area->top;
+    FillRect(dc, area, background ? background : GetSysColorBrush(COLOR_WINDOW));
+    if (background) {
+        DeleteObject(background);
+    }
+    AcquireSRWLockExclusive(&g_splash_lock);
+    if (sd->img && !p_GdipCreateFromHDC(dc, &g) && g) {
+        float s = (float)GetDeviceCaps(dc, LOGPIXELSX) / 96.0f;
+        int w = (int)(sd->iw * 100.0f / sd->scale * s), h = (int)(sd->ih * 100.0f / sd->scale * s);
+        if (w > aw && w > 0) {
+            h = h * aw / w;
+            w = aw;
+        }
+        p_GdipSetInterpolationMode(g, 7 /* HighQualityBicubic */);
+        p_GdipDrawImageRectI(g, sd->img, area->left + (aw - w) / 2, area->top + (ah - h) / 2, w, h);
+        p_GdipDeleteGraphics(g);
+    }
+    ReleaseSRWLockExclusive(&g_splash_lock);
+}
 static LRESULT CALLBACK wxr_splash_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     switch (m) {
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
         g_splash_wallpaper_generation++;
         InvalidateRect(h, NULL, FALSE);
         return 0;
@@ -1458,31 +1593,9 @@ static LRESULT CALLBACK wxr_splash_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
         RECT rc;
-        void *g = NULL;
-        COLORREF bg = g_splash_bg;
-        HBRUSH background;
-        if (g_splash_tint) {
-            DWORD rgb = wxr_mica_rgb(0xF9F9F9, g_splash_wallpaper_generation);
-            bg = RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
-        }
-        background = CreateSolidBrush(bg);
         GetClientRect(h, &rc);
-        FillRect(dc, &rc, background ? background : GetSysColorBrush(COLOR_WINDOW));
-        if (background) {
-            DeleteObject(background);
-        }
-        if (g_splash_img && p_GdipCreateFromHDC && !p_GdipCreateFromHDC(dc, &g) && g) {
-            float s = (float)GetDeviceCaps(dc, LOGPIXELSX) / 96.0f;
-            int w = (int)(g_splash_iw * 100.0f / g_splash_scale * s),
-                hh = (int)(g_splash_ih * 100.0f / g_splash_scale * s);
-            /* narrow windows (Calculator): shrink to fit, keep the aspect */
-            if (w > rc.right) {
-                hh = hh * rc.right / w;
-                w = rc.right;
-            }
-            p_GdipSetInterpolationMode(g, 7 /* HighQualityBicubic */);
-            p_GdipDrawImageRectI(g, g_splash_img, (rc.right - w) / 2, (rc.bottom - hh) / 2, w, hh);
-            p_GdipDeleteGraphics(g);
+        if (dc) {
+            wxr_splash_paint(dc, &rc, &g_splash_data);
         }
         EndPaint(h, &ps);
         return 0;
@@ -1522,70 +1635,14 @@ static void wxr_splash_resize(HWND parent)
 }
 static void wxr_splash_create(HWND parent)
 {
-    WCHAR fn[400], ini[MAX_PATH], img[MAX_PATH] = L"", col[40] = L"", *c;
     WNDCLASSW wc;
     RECT rc;
     if (!g_wxr_on || !parent || g_splash) {
         return;
     }
     pkg_load();
-    if (!g_aumid[0]) {
+    if (!g_aumid[0] || !wxr_splash_read(&g_splash_data, g_aumid)) {
         return;
-    }
-    lstrcpynW(fn, g_aumid, 400);
-    for (c = fn; *c; c++) {
-        if (wcschr(L"\\/:*?\"<>|", *c)) {
-            *c = L'_';
-        }
-    }
-    _snwprintf(ini, MAX_PATH, L"%ls\\ProgramData\\Shell\\%ls.ini", g_wxr_root, fn);
-    GetPrivateProfileStringW(L"app", L"SplashImage", L"", img, MAX_PATH, ini);
-    GetPrivateProfileStringW(L"app", L"SplashColor", L"", col, 40, ini);
-    g_splash_scale = GetPrivateProfileIntW(L"app", L"SplashScale", 100, ini);
-    if (g_splash_scale < 25) {
-        g_splash_scale = 100;
-    }
-    if (!img[0] && !col[0]) {
-        return;
-    }
-    g_splash_tint = 0;
-    if (col[0] == L'#' && lstrlenW(col) >= 7) {
-        unsigned v = (unsigned)wcstoul(col + 1, NULL, 16);
-        if (lstrlenW(col) >= 9) {
-            v &= 0xFFFFFF;
-        }
-        g_splash_bg = RGB((v >> 16) & 255, (v >> 8) & 255, v & 255);
-    } else if (!_wcsicmp(col, L"transparent")) {
-        DWORD pref[2];
-        g_splash_bg = SUCCEEDED(GetUserColorPreference(pref, FALSE)) ? (COLORREF)pref[1] : RGB(0, 0x78, 0xD4);
-    } else {
-        g_splash_tint = 1;
-    }
-    if (img[0]) { /* GDI+ (Win7's) decodes the PNG */
-        HMODULE gp = LoadLibraryA("gdiplus.dll");
-        int(WINAPI * start)(ULONG_PTR *, const WxrGdipIn_ *, void *);
-        int(WINAPI * load)(const WCHAR *, void **);
-        int(WINAPI * gw)(void *, UINT *);
-        int(WINAPI * gh)(void *, UINT *);
-        ULONG_PTR tok;
-        WxrGdipIn_ in = {1, NULL, FALSE, FALSE};
-        if (gp) {
-            start = (void *)GetProcAddress(gp, "GdiplusStartup");
-            load = (void *)GetProcAddress(gp, "GdipLoadImageFromFile");
-            gw = (void *)GetProcAddress(gp, "GdipGetImageWidth");
-            gh = (void *)GetProcAddress(gp, "GdipGetImageHeight");
-            p_GdipCreateFromHDC = (void *)GetProcAddress(gp, "GdipCreateFromHDC");
-            p_GdipDrawImageRectI = (void *)GetProcAddress(gp, "GdipDrawImageRectI");
-            p_GdipDeleteGraphics = (void *)GetProcAddress(gp, "GdipDeleteGraphics");
-            p_GdipSetInterpolationMode = (void *)GetProcAddress(gp, "GdipSetInterpolationMode");
-            if (start && load && gw && gh && p_GdipCreateFromHDC && p_GdipDrawImageRectI && p_GdipDeleteGraphics &&
-                p_GdipSetInterpolationMode && !start(&tok, &in, NULL) && !load(img, &g_splash_img) && g_splash_img) {
-                gw(g_splash_img, &g_splash_iw);
-                gh(g_splash_img, &g_splash_ih);
-            } else {
-                g_splash_img = NULL;
-            }
-        }
     }
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = wxr_splash_proc;
@@ -1601,10 +1658,10 @@ static void wxr_splash_create(HWND parent)
         wxr_splash_resize(parent);
         SetTimer(g_splash, 1, 20000, NULL);
     }
-    slog("[shell] splash screen %ls (%ux%u @%d%%, colour %ls) -> %p", img[0] ? img : L"(none)", g_splash_iw,
-         g_splash_ih, g_splash_scale, col, (void *)g_splash);
+    slog("[shell] splash screen over %p -> %p", (void *)parent, (void *)g_splash);
 }
 static void wxr_titlebar_verify(void);
+static void sh_quiet_end(void); /* wxrshell.inc */
 static void wxr_splash_activated(void)
 {
     InterlockedExchange(&g_splash_ready, 1);
@@ -1619,6 +1676,7 @@ __declspec(dllexport) void WINAPI WxrFramePresented(HWND h)
     }
     if (g_splash_ready && InterlockedIncrement(&g_splash_frames) == 2) {
         wxr_titlebar_verify();
+        sh_quiet_end();
         if (s) {
             slog("[shell] app frames arrived: splash screen leaves");
             PostMessageW(s, WM_CLOSE, 0, 0);
