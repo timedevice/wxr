@@ -395,6 +395,43 @@ static DWORD WINAPI tp_worker(void *task)
     }
     return 0;
 }
+/* Flag 0x4 (apt = the queuing thread): the task runs later in the caller's apartment. DataTransfer's GetTextAsync
+   reads the OLE clipboard's data object, which only answers on the UI thread (elsewhere RPC_E_WRONG_THREAD, and .NET
+   Native Calculator fail-fasts on paste). A worker calls back into the caller's COM context. */
+typedef struct {
+    void *task;
+    IUnknown *ctx; /* IContextCallback of the caller */
+} TpCtx;
+typedef struct {
+    DWORD id, res;
+    void *user;
+} TpComCallData;
+static HRESULT STDMETHODCALLTYPE tp_ctx_call(TpComCallData *d)
+{
+    void *task = d->user;
+    ((void(STDMETHODCALLTYPE *)(void *))WXR_VTBL(task)[3])(task);
+    return S_OK;
+}
+static DWORD WINAPI tp_ctx_worker(void *p)
+{
+    /* IID_ICallbackWithNoReentrancyToApplicationSTA */
+    static const GUID cb = {0x0A299774, 0x3E4E, 0xFC42, {0x1D, 0x9D, 0x72, 0xCE, 0xE1, 0x05, 0xCA, 0x57}};
+    typedef HRESULT(STDMETHODCALLTYPE * CTXCALL)(void *, void *, TpComCallData *, REFIID, int, IUnknown *);
+    TpCtx *c = (TpCtx *)p;
+    TpComCallData d = {0, 0, c->task};
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED), r;
+    r = ((CTXCALL)WXR_VTBL(c->ctx)[3])(c->ctx, (void *)tp_ctx_call, &d, &cb, 5, NULL);
+    if (FAILED(r)) {
+        slog("[tpool] task for the caller's apartment: ContextCallback -> 0x%08lx", (unsigned long)r);
+    }
+    c->ctx->lpVtbl->Release(c->ctx);
+    ((ULONG(STDMETHODCALLTYPE *)(void *))WXR_VTBL(c->task)[2])(c->task);
+    HeapFree(GetProcessHeap(), 0, c);
+    if (SUCCEEDED(hr)) {
+        CoUninitialize();
+    }
+    return 0;
+}
 __declspec(dllexport) HRESULT WINAPI SHTaskPoolQueueTask(DWORD pool, DWORD flags, DWORD apt, void *r9, void *task,
                                                          void **out)
 {
@@ -437,6 +474,21 @@ __declspec(dllexport) HRESULT WINAPI SHTaskPoolQueueTask(DWORD pool, DWORD flags
     }
     slog("[tpool] SHTaskPoolQueueTask pool=%lu flags=0x%lx apt=0x%lx (worker)", pool, flags, apt);
     ((ADD)vt[1])(task);
+    if (flags & 4) {
+        /* IID_IContextCallback */
+        static const GUID icc = {0x000001DA, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+        TpCtx *c = (TpCtx *)HeapAlloc(GetProcessHeap(), 0, sizeof *c);
+        if (c && SUCCEEDED(CoGetObjectContext(&icc, (void **)&c->ctx))) {
+            c->task = task;
+            if (QueueUserWorkItem(tp_ctx_worker, c, WT_EXECUTEDEFAULT)) {
+                return S_OK;
+            }
+            c->ctx->lpVtbl->Release(c->ctx);
+        }
+        if (c) {
+            HeapFree(GetProcessHeap(), 0, c);
+        }
+    }
     if (!QueueUserWorkItem(tp_worker, task, WT_EXECUTEDEFAULT)) {
         tp_worker(task);
     }

@@ -1436,6 +1436,92 @@ static int resource_fits(const Pkg *p)
     }
     return p->scales[0] && _wtoi(p->scales) == scale;
 }
+/* store.inc: HTTP GET into a file */
+static int st_http(const WCHAR *url, const char *post, const WCHAR *ctype, char **body, DWORD *blen, HANDLE out,
+                   ULONGLONG expect, WCHAR *why);
+/* downloads url into dir under the URL's last path segment; out = the file */
+static int fetch_url(const WCHAR *url, const WCHAR *dir, WCHAR *out, WCHAR *why)
+{
+    const WCHAR *q = wcschr(url, '?'), *e = q ? q : url + wcslen(url), *s = e;
+    HANDLE h;
+    int ok;
+    while (s > url && s[-1] != '/') {
+        s--;
+    }
+    if (s == e || e - s > 200) {
+        _snwprintf(why, 256, L"no file name in %.120ls", url);
+        return 0;
+    }
+    _snwprintf(out, MAX_PATH, L"%ls\%.*ls", dir, (int)(e - s), s);
+    if ((h = CreateFileW(out, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL)) ==
+        INVALID_HANDLE_VALUE) {
+        _snwprintf(why, 256, L"cannot create %ls (error %lu)", out, GetLastError());
+        return 0;
+    }
+    info(L"Downloading %ls", url);
+    ok = st_http(url, NULL, NULL, NULL, NULL, h, 0, why);
+    CloseHandle(h);
+    if (!ok) {
+        DeleteFileW(out);
+    }
+    return ok;
+}
+static int load_input(const WCHAR *full, DWORD a, int dep, const WCHAR *tmp, Pkg *b, int *nb, WCHAR *why);
+/* an App Installer file (.appinstaller, schema appx/appinstaller/2017..2021): its MainBundle or MainPackage and its
+   Dependencies are downloaded from their Uri and installed like local files. As on Windows 10, where
+   PackageManager.AddPackageByUriAsync takes one (App Installer passes it as is). Update settings are not kept. */
+static int load_appinstaller(const WCHAR *full, const WCHAR *tmp, Pkg *b, int *nb, WCHAR *why)
+{
+    HANDLE h = CreateFileW(full, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD n = 0, got = 0;
+    char *data;
+    XNode *root, *main = NULL, *deps, *d;
+    WCHAR err256[256], file[MAX_PATH];
+    int ok = 0;
+    if (h == INVALID_HANDLE_VALUE) {
+        _snwprintf(why, 256, L"cannot open %ls (error %lu)", full, GetLastError());
+        return 0;
+    }
+    n = GetFileSize(h, NULL);
+    data = (char *)malloc(n + 1);
+    if (!data || n > (16u << 20) || !ReadFile(h, data, n, &got, NULL) || got != n) {
+        CloseHandle(h);
+        free(data);
+        _snwprintf(why, 256, L"cannot read %ls", full);
+        return 0;
+    }
+    CloseHandle(h);
+    root = xml_parse(data, n, err256);
+    free(data);
+    /* the document element */
+    main = root;
+    if (!root || !root->name || wcscmp(root->name, L"AppInstaller")) {
+        _snwprintf(why, 256, L"%ls is not an App Installer file%ls%ls", full, root ? L"" : L": ", root ? L"" : err256);
+        xml_free(root);
+        return 0;
+    }
+    deps = xchild(main, L"Dependencies");
+    main = xchild(main, L"MainBundle") ? xchild(main, L"MainBundle") : xchild(main, L"MainPackage");
+    if (!main || !xattr(main, L"Uri")) {
+        _snwprintf(why, 256, L"%ls names no MainBundle or MainPackage with a Uri", full);
+        xml_free(root);
+        return 0;
+    }
+    /* dependencies for this machine (x64 and neutral; x86 frameworks too, as Windows installs them) */
+    for (d = deps ? deps->first : NULL; d; d = d->next) {
+        const WCHAR *u = xattr(d, L"Uri"), *arch = xattr(d, L"ProcessorArchitecture");
+        if (!u || (arch && (!_wcsicmp(arch, L"arm") || !_wcsicmp(arch, L"arm64")))) {
+            continue;
+        }
+        if (!fetch_url(u, tmp, file, why) ||
+            !load_input(file, GetFileAttributesW(file), 1, tmp, b, nb, why)) {
+            info(L"  skipped dependency %ls: %ls", xattr(d, L"Name") ? xattr(d, L"Name") : u, why);
+        }
+    }
+    ok = fetch_url(xattr(main, L"Uri"), tmp, file, why) && load_input(file, GetFileAttributesW(file), 0, tmp, b, nb, why);
+    xml_free(root);
+    return ok;
+}
 /* loads one input into the batch. dep = from -DependencyPath: problems there skip the file instead of failing the
    install */
 static int load_input(const WCHAR *full, DWORD a, int dep, const WCHAR *tmp, Pkg *b, int *nb, WCHAR *why)
@@ -1453,6 +1539,8 @@ static int load_input(const WCHAR *full, DWORD a, int dep, const WCHAR *tmp, Pkg
         }
     } else if (ext && (!_wcsicmp(ext, L".appxbundle") || !_wcsicmp(ext, L".msixbundle"))) {
         ok = load_bundle(full, tmp, b, nb, MAXB, why);
+    } else if (ext && !_wcsicmp(ext, L".appinstaller")) {
+        ok = load_appinstaller(full, tmp, b, nb, why);
     } else if (ext && (!_wcsicmp(ext, L".appx") || !_wcsicmp(ext, L".msix"))) {
         ok = load_zip_pkg(full, &b[*nb], why);
         if (ok) {
@@ -1466,7 +1554,7 @@ static int load_input(const WCHAR *full, DWORD a, int dep, const WCHAR *tmp, Pkg
         ok = 0;
     } else {
         _snwprintf(why, 256,
-                   L"%ls is not a package (.appx, .msix, .appxbundle, .msixbundle, a package folder or its "
+                   L"%ls is not a package (.appx, .msix, .appxbundle, .msixbundle, .appinstaller, a package folder or its "
                    L"AppxManifest.xml)",
                    full);
         ok = 0;

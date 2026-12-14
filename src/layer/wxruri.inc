@@ -204,13 +204,33 @@ URI_PROP(path, Uri_PROPERTY_PATH)
 URI_PROP(query, Uri_PROPERTY_QUERY)
 URI_PROP(scheme, Uri_PROPERTY_SCHEME_NAME)
 URI_PROP(user, Uri_PROPERTY_USER_NAME)
+/* QueryParsed: Win10's own WwwFormUrlDecoder (w10_iertutil) over Query, as Win10's Uri does (App Installer reads an
+   .appinstaller's bundle URI through it) */
 static HRESULT WINAPI wfuur_queryparsed(void *t, void **o)
 {
-    (void)t;
-    if (o) {
-        *o = NULL;
+    static const GUID iid_factory = {0x5B8C6B3D, 0x24AE, 0x41B5, {0xA1, 0xBF, 0xF0, 0xC3, 0xD5, 0x44, 0x84, 0x5B}};
+    void *query = NULL, *cls = NULL, *f = NULL;
+    HRESULT hr;
+    if (!o) {
+        return E_POINTER;
     }
-    return E_NOTIMPL;
+    *o = NULL;
+    /* an empty Query is a NULL HSTRING, which the factory refuses (E_POINTER): "?" parses to no entries */
+    if (FAILED(hr = wfuur_query(t, &query)) || (!query && FAILED(hr = uri_hs(L"?", 1, &query))) ||
+        FAILED(hr = uri_hs(L"Windows.Foundation.WwwFormUrlDecoder", 36, &cls)) ||
+        FAILED(hr = RoGetActivationFactory(cls, &iid_factory, &f))) {
+        slog("[uri] QueryParsed: WwwFormUrlDecoder factory 0x%08lX", (unsigned long)hr);
+    } else {
+        /* IWwwFormUrlDecoderRuntimeClassFactory::CreateWwwFormUrlDecoder(query) */
+        hr = WXR_SLOT(f, 6, HRESULT(WINAPI *)(void *, void *, void **))(f, query, o);
+        wxr_Release(f);
+        if (FAILED(hr)) {
+            slog("[uri] QueryParsed: CreateWwwFormUrlDecoder 0x%08lX", (unsigned long)hr);
+        }
+    }
+    uri_free_hs(cls);
+    uri_free_hs(query);
+    return hr;
 }
 static HRESULT WINAPI wfuur_raw(void *t, void **o)
 {

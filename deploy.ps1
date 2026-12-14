@@ -1,4 +1,4 @@
-# deploy.ps1 - copies the built runtime (out\) into <root>\Layer. Usage: .\deploy.ps1 [-Root C:\WXR] [-Only sys,dcomp,rtstub,launcher,ordmap]
+# deploy.ps1 - copies the built runtime (out\) into <root>\Layer. Usage: .\deploy.ps1 [-Root C:\WXR] [-Only sys,dcomp,rtstub,launcher,ordmap,pkg]
 #   Layer\wxrsys.dll        loader layer + Win8/10 API implementations
 #   Layer\wxrstub.dll     generated WinRT stand-in classes
 #   Layer\override\dcomp.dll our DirectComposition; WXR modules importing dcomp.dll bind to it
@@ -20,5 +20,6 @@ if ($Only -contains 'sys')      { Copy-Item "$out\sysdll\wxrsys.dll" $L -Force; 
 if ($Only -contains 'rtstub')   { Copy-Item "$out\wxrstub.dll" $L -Force }
 if ($Only -contains 'dcomp')    { Copy-Item "$out\dcomp\dcomp.dll" "$L\override\dcomp.dll" -Force }
 if ($Only -contains 'launcher') { Copy-Item "$out\wxr.exe", "$out\wxrsvc.exe", "$out\wxruninstall.exe", "$out\wxrhandler.exe", "$out\wxrps.dll" $L -Force }
+if ($Only -contains 'pkg')      { Copy-Item "$out\layer\wxrpkg.exe" $L -Force }
 if ($Only -contains 'ordmap')   { Copy-Item "$W\data\ordmap\*.txt" "$L\ordmap" -Force }
 "deployed ($($Only -join ', ')) to $L"

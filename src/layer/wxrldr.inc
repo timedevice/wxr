@@ -2067,22 +2067,31 @@ static void wxr_fix_wrl_release(WxrMod_ *r)
    answers false, which picks input-thread mode; that needs Win10's composition input sinks, so clicks were ignored.
    Forced true: the observer then emulates pointer input from the mouse messages wxrinput.inc forwards. Exact
    prologue match per build: WinAppSDK 2.5 experimental (Gallery) RVA 0x216D0, Windows App Runtime 2.7 (Notepad,
-   Paint) 0x1CB00. Runtime 1.8 (App Installer) has no such method (not handled yet). */
+   Paint) 0x1CB00. Runtime 1.8 (App Installer) decides inline in PointerInputObserverWinRT::RuntimeClassInitialize
+   from the site's input-thread object (+0xD8): the load reads NULL instead (UI-thread mode, emulation on). */
 static void wxr_fix_winui_input(WxrMod_ *r)
 {
     static const BYTE pro_gallery[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0xC7, 0x44, 0x24, 0x20, 0xFE,
                                        0xFF, 0xFF, 0xFF, 0x48, 0x8B, 0xD9, 0xE8, 0x8D, 0xD7, 0xFF, 0xFF, 0x84};
     static const BYTE pro_war27[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9,
                                      0xE8, 0x82, 0x14, 0x00, 0x00, 0x84, 0xC0, 0x74, 0x4B};
+    /* mov rcx, [r15+0xD8]; mov eax, r13d; test rcx, rcx; sete al; mov [rdi+0x328], eax */
+    static const BYTE pro_war18[] = {0x49, 0x8B, 0x8F, 0xD8, 0x00, 0x00, 0x00, 0x41, 0x8B, 0xC5, 0x48,
+                                     0x85, 0xC9, 0x0F, 0x94, 0xC0, 0x89, 0x87, 0x28, 0x03, 0x00, 0x00};
+    /* mov al, 1; ret */
+    static const BYTE ret1[] = {0xB0, 0x01, 0xC3};
+    /* xor ecx, ecx; nop dword [rax+rax] */
+    static const BYTE null_rcx[] = {0x31, 0xC9, 0x0F, 0x1F, 0x44, 0x00, 0x00};
     static const struct {
         DWORD rva;
         const BYTE *pro;
         DWORD len;
+        const BYTE *patch;
+        DWORD plen;
         const char *what;
-    } builds[] = {{0x216D0, pro_gallery, sizeof pro_gallery, "WinUI Gallery build"},
-                  {0x1CB00, pro_war27, sizeof pro_war27, "Windows App Runtime 2.7"}};
-    /* mov al, 1; ret */
-    static const BYTE ret1[] = {0xB0, 0x01, 0xC3};
+    } builds[] = {{0x216D0, pro_gallery, sizeof pro_gallery, ret1, sizeof ret1, "WinUI Gallery build"},
+                  {0x1CB00, pro_war27, sizeof pro_war27, ret1, sizeof ret1, "Windows App Runtime 2.7"},
+                  {0x4CEC4, pro_war18, sizeof pro_war18, null_rcx, sizeof null_rcx, "Windows App Runtime 1.8"}};
     unsigned i;
     DWORD old;
     for (i = 0; i < sizeof builds / sizeof builds[0]; i++) {
@@ -2090,14 +2099,13 @@ static void wxr_fix_winui_input(WxrMod_ *r)
         if (r->size < builds[i].rva + 0x40 || memcmp(f, builds[i].pro, builds[i].len)) {
             continue;
         }
-        if (!VirtualProtect(f, sizeof ret1, PAGE_EXECUTE_READWRITE, &old)) {
+        if (!VirtualProtect(f, builds[i].plen, PAGE_EXECUTE_READWRITE, &old)) {
             return;
         }
-        memcpy(f, ret1, sizeof ret1);
-        VirtualProtect(f, sizeof ret1, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), f, sizeof ret1);
-        slog("[ldr] Microsoft.UI.Input (%s): IsPointerInputOnUIThread -> true (mouse input emulated on the UI thread)",
-             builds[i].what);
+        memcpy(f, builds[i].patch, builds[i].plen);
+        VirtualProtect(f, builds[i].plen, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), f, builds[i].plen);
+        slog("[ldr] Microsoft.UI.Input (%s): pointer input on the UI thread (mouse input emulated)", builds[i].what);
         return;
     }
     slog("[ldr] Microsoft.UI.Input: unknown build, pointer input stays on the input thread (clicks will not work)");
@@ -2305,20 +2313,75 @@ static void wxr_fix_customdevice(WxrMod_ *r)
 WXR_THREAD_VAR(HWND, t_cmzero)
 #define t_cmzero (*t_cmzero_ptr())
 typedef UINT_PTR (*PCMST_)(HWND, UINT);
-static PCMST_ g_cm_settimer;
+/* the one place in a module's executable sections where pro occurs, or NULL (none, or more than one) */
+static BYTE *wxr_find_unique(WxrMod_ *r, const BYTE *pro, DWORD n)
+{
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(r->base + ((IMAGE_DOS_HEADER *)r->base)->e_lfanew);
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    BYTE *hit = NULL;
+    WORD i;
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, sec++) {
+        BYTE *p, *end;
+        if (!(sec->Characteristics & IMAGE_SCN_MEM_EXECUTE) || sec->VirtualAddress + sec->Misc.VirtualSize > r->size ||
+            sec->Misc.VirtualSize < n) {
+            continue;
+        }
+        end = r->base + sec->VirtualAddress + sec->Misc.VirtualSize - n;
+        for (p = r->base + sec->VirtualAddress; p <= end; p++) {
+            if (*p == pro[0] && !memcmp(p, pro, n)) {
+                if (hit) {
+                    return NULL;
+                }
+                hit = p;
+            }
+        }
+    }
+    return hit;
+}
+/* the same SetTimer(hwnd, 1, elapse) wrapper in Windows 10's CoreMessaging (UWP) and in the Windows App SDK's
+   CoreMessagingXP (WinUI 3: App Installer stayed on "Loading..." and redrew only on input or a move without it); found
+   by its prologue, as its place differs per build. Each module has its own trampoline. */
+static PCMST_ g_cm_settimer, g_cmxp_settimer;
 static UINT_PTR wxr_cm_settimer(HWND h, UINT el)
 {
     t_cmzero = el ? NULL : h;
     return g_cm_settimer(h, el);
 }
-static void wxr_fix_coremessaging(WxrMod_ *r)
+static UINT_PTR wxr_cmxp_settimer(HWND h, UINT el)
 {
+    t_cmzero = el ? NULL : h;
+    return g_cmxp_settimer(h, el);
+}
+static void wxr_fix_coremessaging(WxrMod_ *r, int xp)
+{
+    /* sub rsp, 28h; xor r9d, r9d; mov r8d, edx; lea edx, [r9+1] (then call SetTimer) */
     static const BYTE pro[] = {0x48, 0x83, 0xEC, 0x28, 0x45, 0x33, 0xC9, 0x44, 0x8B, 0xC2, 0x41, 0x8D, 0x51, 0x01};
-    if (r->size > 0x13800 && !g_cm_settimer) {
-        g_cm_settimer = (PCMST_)wxr_hook(r->base + 0x137C4, pro, sizeof pro, (void *)wxr_cm_settimer);
+    PCMST_ *tramp = xp ? &g_cmxp_settimer : &g_cm_settimer;
+    BYTE *f;
+    if (!*tramp && (f = wxr_find_unique(r, pro, sizeof pro))) {
+        *tramp = (PCMST_)wxr_hook(f, pro, sizeof pro, xp ? (void *)wxr_cmxp_settimer : (void *)wxr_cm_settimer);
     }
-    slog("[ldr] CoreMessaging: zero-delay dispatch timer %s",
-         g_cm_settimer ? "run by the pump" : "not hooked (unknown build)");
+    slog("[ldr] %s: zero-delay dispatch timer %s", xp ? "CoreMessagingXP" : "CoreMessaging",
+         *tramp ? "run by the pump" : "not hooked (unknown build)");
+}
+/* Windows.UI's CKeyEventArgs::Initialize starts every key event with Handled = true. On the CoreWindow's own key path
+   (no input redirection object from Windows 10's input host, as here) nothing clears it, so CoreWindow.KeyDown/KeyUp
+   handlers that check args.Handled first ignored every key: Calculator's Backspace, Enter, Ctrl+C/V. Found by the
+   function's whole body; the patch makes Handled start false. */
+static void wxr_fix_key_handled(WxrMod_ *r)
+{
+    /* mov eax,[r8+8]; movsd xmm0,[r8]; movsd [rcx+2Ch],xmm0; mov [rcx+34h],eax; xor eax,eax;
+       mov byte [rcx+38h],1; mov [rcx+28h],edx; ret */
+    static const BYTE body[] = {0x41, 0x8B, 0x40, 0x08, 0xF2, 0x41, 0x0F, 0x10, 0x00, 0xF2, 0x0F, 0x11, 0x41, 0x2C,
+                                0x89, 0x41, 0x34, 0x33, 0xC0, 0xC6, 0x41, 0x38, 0x01, 0x89, 0x51, 0x28, 0xC3};
+    BYTE *f = wxr_find_unique(r, body, sizeof body);
+    DWORD old;
+    if (f && VirtualProtect(f + 22, 1, PAGE_EXECUTE_READWRITE, &old)) {
+        f[22] = 0;
+        VirtualProtect(f + 22, 1, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), f + 22, 1);
+    }
+    slog("[ldr] Windows.UI: key events start unhandled %s", f ? "(patched)" : "- not patched (unknown build)");
 }
 /* module fixups that used to be file patches or fixed-address code elsewhere */
 static void wxr_fixups(WxrMod_ *r)
@@ -2335,10 +2398,12 @@ static void wxr_fixups(WxrMod_ *r)
     } else if (!lstrcmpiW(n, L"twinapi.appcore.dll")) {
         wxr_fix_titlebar(r);
         wxr_fix_run_result(r);
+    } else if (!lstrcmpiW(n, L"Windows.UI.dll")) {
+        wxr_fix_key_handled(r);
     } else if (!lstrcmpiW(n, L"threadpoolwinrt.dll")) {
         wxr_fix_wrl_release(r);
     } else if (!lstrcmpiW(n, L"CoreMessaging.dll") || !lstrcmpiW(n, L"CoreMessagingXP.dll")) {
-        wxr_fix_coremessaging(r);
+        wxr_fix_coremessaging(r, !lstrcmpiW(n, L"CoreMessagingXP.dll"));
     } else if (!lstrcmpiW(n, L"Microsoft.UI.Input.dll")) {
         wxr_fix_winui_input(r);
     } else if (!lstrcmpiW(n, L"propsys.dll")) {

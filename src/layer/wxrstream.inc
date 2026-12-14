@@ -741,9 +741,329 @@ __declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOnFileWithOptions(L
 {
     return CreateRandomAccessStreamOnFile(path, opts ? opts[0] : 0, iid, o);
 }
+/* A COM IStream over a foreign WinRT IRandomAccessStream (App Installer's HTTP range stream for a remote bundle,
+   handed to AppxPackaging): Read is IInputStream::ReadAsync at the stream's position, waited for with COM pumping; Seek,
+   Stat and SetSize go to the stream; Clone wraps CloneStream. Buffers are Win10's Windows.Storage.Streams.Buffer.
+   Read-only: Write is refused. Each adapter keeps its own position and seeks the stream to it before reading (OPC
+   clones the stream per range and relies on the clone keeping the position it was cloned at). */
+__declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID *iid, void **out);
+static const GUID FS_IID_IStream = {0x0000000C, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+static const GUID FS_IID_ISequentialStream = {0x0C733A30, 0x2A1C, 0x11CE, {0xAD, 0xE5, 0x00, 0xAA, 0x00, 0x44, 0x77, 0x3D}};
+static const GUID FS_IID_IBufferFactory = {0x71AF914D, 0xC10F, 0x484B, {0xBC, 0x50, 0x14, 0xBC, 0x62, 0x3B, 0x3A, 0x27}};
+typedef struct {
+    IStreamVtbl *lpVtbl;
+    LONG ref;
+    IUnknown *ras; /* IRandomAccessStream */
+    IUnknown *in;  /* its IInputStream */
+    IUnknown *bf;  /* IBufferFactory */
+    UINT64 pos;    /* this IStream's own seek pointer: App Installer's CloneStream shares the position */
+    SRWLOCK lk;
+} FsStream;
+static HRESULT fs_wrap(IUnknown *ras, REFIID iid, void **o);
+/* waits for a WinRT async operation; COM calls are pumped meanwhile (the stream may complete on this apartment) */
+static HRESULT fs_wait(void *op)
+{
+    void *info = NULL;
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HRESULT hr = wxr_QueryInterface(op, &RS_IID_IAsyncInfo, &info);
+    int status = 0;
+    DWORD idx, t0 = GetTickCount();
+    if (FAILED(hr)) {
+        if (ev) {
+            CloseHandle(ev);
+        }
+        return hr;
+    }
+    for (;;) {
+        /* IAsyncInfo::get_Status: 0 started, 1 completed, 2 canceled, 3 error */
+        if (FAILED(hr = WXR_SLOT(info, 7, HRESULT(WINAPI *)(void *, int *))(info, &status)) || status) {
+            break;
+        }
+        if (ev) {
+            CoWaitForMultipleHandles(0, GetTickCount() - t0 < 50 ? 0 : 1, 1, &ev, &idx);
+        } else {
+            Sleep(1);
+        }
+    }
+    if (SUCCEEDED(hr) && status != 1) {
+        HRESULT e = E_FAIL;
+        WXR_SLOT(info, 8, HRESULT(WINAPI *)(void *, HRESULT *))(info, &e);
+        hr = status == 2 ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : (FAILED(e) ? e : E_FAIL);
+    }
+    wxr_Release(info);
+    if (ev) {
+        CloseHandle(ev);
+    }
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE fs_qi(IStream *t, REFIID iid, void **o)
+{
+    if (!o) {
+        return E_POINTER;
+    }
+    if (IsEqualGUID(iid, &RS_IID_IUnknown) || IsEqualGUID(iid, &FS_IID_IStream) ||
+        IsEqualGUID(iid, &FS_IID_ISequentialStream)) {
+        *o = t;
+        t->lpVtbl->AddRef(t);
+        return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE fs_ar(IStream *t)
+{
+    return (ULONG)InterlockedIncrement(&((FsStream *)t)->ref);
+}
+static ULONG STDMETHODCALLTYPE fs_rl(IStream *t)
+{
+    FsStream *f = (FsStream *)t;
+    LONG r = InterlockedDecrement(&f->ref);
+    if (!r) {
+        f->bf->lpVtbl->Release(f->bf);
+        f->in->lpVtbl->Release(f->in);
+        f->ras->lpVtbl->Release(f->ras);
+        free(f);
+    }
+    return (ULONG)r;
+}
+static HRESULT STDMETHODCALLTYPE fs_read(IStream *t, void *pv, ULONG cb, ULONG *pcb)
+{
+    FsStream *f = (FsStream *)t;
+    ULONG done = 0;
+    HRESULT hr = S_OK;
+    if (!pv && cb) {
+        return STG_E_INVALIDPOINTER;
+    }
+    AcquireSRWLockExclusive(&f->lk);
+    /* IRandomAccessStream::Seek */
+    hr = WXR_SLOT(f->ras, 11, HRESULT(WINAPI *)(void *, UINT64))(f->ras, f->pos);
+    while (SUCCEEDED(hr) && done < cb) {
+        UINT32 want = cb - done > 0x100000 ? 0x100000 : cb - done, len = 0;
+        void *buf = NULL, *op = NULL, *res = NULL, *acc = NULL;
+        BYTE *data = NULL;
+        /* IBufferFactory::Create(capacity) */
+        if (FAILED(hr = WXR_SLOT(f->bf, 6, HRESULT(WINAPI *)(void *, UINT32, void **))(f->bf, want, &buf))) {
+            break;
+        }
+        /* IInputStream::ReadAsync(buffer, count, InputStreamOptions.None) */
+        hr = WXR_SLOT(f->in, 6, HRESULT(WINAPI *)(void *, void *, UINT32, int, void **))(f->in, buf, want, 0, &op);
+        if (SUCCEEDED(hr) && SUCCEEDED(hr = fs_wait(op))) {
+            /* IAsyncOperationWithProgress<IBuffer, UINT32>::GetResults */
+            hr = WXR_SLOT(op, 10, HRESULT(WINAPI *)(void *, void **))(op, &res);
+        }
+        if (SUCCEEDED(hr) && res && SUCCEEDED(hr = buffer_get_Length(res, &len)) && len &&
+            SUCCEEDED(hr = wxr_QueryInterface(res, &RS_IID_IBufferByteAccess, &acc)) &&
+            SUCCEEDED(hr = buffer_access_Buffer(acc, &data))) {
+            memcpy((BYTE *)pv + done, data, len > want ? want : len);
+            done += len > want ? want : len;
+        }
+        if (acc) {
+            wxr_Release(acc);
+        }
+        if (res) {
+            wxr_Release(res);
+        }
+        if (op) {
+            wxr_Release(op);
+        }
+        wxr_Release(buf);
+        if (FAILED(hr) || !len) {
+            break;
+        }
+    }
+    f->pos += done;
+    ReleaseSRWLockExclusive(&f->lk);
+    if (pcb) {
+        *pcb = done;
+    }
+    if (FAILED(hr)) {
+        slog("[stream] foreign stream Read(%lu) -> %lu bytes 0x%08lX, now at %llu", cb, done, (unsigned long)hr,
+             (unsigned long long)f->pos);
+    }
+    if (FAILED(hr)) {
+        return done ? S_OK : hr;
+    }
+    return done < cb ? S_FALSE : S_OK;
+}
+static HRESULT STDMETHODCALLTYPE fs_write(IStream *t, const void *pv, ULONG cb, ULONG *pcb)
+{
+    (void)t, (void)pv, (void)cb;
+    if (pcb) {
+        *pcb = 0;
+    }
+    return STG_E_ACCESSDENIED;
+}
+static HRESULT STDMETHODCALLTYPE fs_seek(IStream *t, LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *np)
+{
+    FsStream *f = (FsStream *)t;
+    UINT64 base = 0, size = 0;
+    LONGLONG to;
+    HRESULT hr = S_OK;
+    AcquireSRWLockExclusive(&f->lk);
+    if (origin == STREAM_SEEK_CUR) {
+        base = f->pos;
+    } else if (origin == STREAM_SEEK_END) {
+        /* get_Size */
+        hr = WXR_SLOT(f->ras, 6, HRESULT(WINAPI *)(void *, UINT64 *))(f->ras, &size);
+        base = size;
+    } else if (origin != STREAM_SEEK_SET) {
+        hr = STG_E_INVALIDFUNCTION;
+    }
+    to = (LONGLONG)base + move.QuadPart;
+    if (SUCCEEDED(hr) && to < 0) {
+        hr = STG_E_INVALIDFUNCTION;
+    }
+    if (SUCCEEDED(hr)) {
+        f->pos = (UINT64)to;
+    }
+    ReleaseSRWLockExclusive(&f->lk);
+    if (FAILED(hr)) {
+        slog("[stream] foreign stream Seek(%lld, origin %lu) base %llu -> %lld 0x%08lX", move.QuadPart, origin,
+             (unsigned long long)base, to, (unsigned long)hr);
+    }
+    if (SUCCEEDED(hr) && np) {
+        np->QuadPart = (ULONGLONG)to;
+    }
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE fs_setsize(IStream *t, ULARGE_INTEGER size)
+{
+    FsStream *f = (FsStream *)t;
+    return WXR_SLOT(f->ras, 7, HRESULT(WINAPI *)(void *, UINT64))(f->ras, size.QuadPart);
+}
+static HRESULT STDMETHODCALLTYPE fs_copyto(IStream *t, IStream *dst, ULARGE_INTEGER cb, ULARGE_INTEGER *pr,
+                                           ULARGE_INTEGER *pw)
+{
+    BYTE buf[65536];
+    ULONGLONG total = 0, written = 0;
+    HRESULT hr = S_OK;
+    while (total < cb.QuadPart) {
+        ULONG want = (ULONG)(cb.QuadPart - total < sizeof buf ? cb.QuadPart - total : sizeof buf), got = 0, put = 0;
+        if (FAILED(hr = fs_read(t, buf, want, &got)) || !got) {
+            break;
+        }
+        total += got;
+        if (FAILED(hr = dst->lpVtbl->Write(dst, buf, got, &put))) {
+            break;
+        }
+        written += put;
+    }
+    if (pr) {
+        pr->QuadPart = total;
+    }
+    if (pw) {
+        pw->QuadPart = written;
+    }
+    return FAILED(hr) ? hr : S_OK;
+}
+static HRESULT STDMETHODCALLTYPE fs_commit(IStream *t, DWORD flags)
+{
+    (void)t, (void)flags;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE fs_revert(IStream *t)
+{
+    (void)t;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE fs_lock(IStream *t, ULARGE_INTEGER o, ULARGE_INTEGER cb, DWORD type)
+{
+    (void)t, (void)o, (void)cb, (void)type;
+    return STG_E_INVALIDFUNCTION;
+}
+static HRESULT STDMETHODCALLTYPE fs_stat(IStream *t, STATSTG *st, DWORD flags)
+{
+    FsStream *f = (FsStream *)t;
+    UINT64 size = 0;
+    HRESULT hr;
+    (void)flags;
+    if (!st) {
+        return STG_E_INVALIDPOINTER;
+    }
+    memset(st, 0, sizeof *st);
+    hr = WXR_SLOT(f->ras, 6, HRESULT(WINAPI *)(void *, UINT64 *))(f->ras, &size);
+    st->type = STGTY_STREAM;
+    st->cbSize.QuadPart = size;
+    st->grfMode = STGM_READ;
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE fs_clone(IStream *t, IStream **o)
+{
+    FsStream *f = (FsStream *)t;
+    IUnknown *c = NULL;
+    HRESULT hr;
+    if (!o) {
+        return STG_E_INVALIDPOINTER;
+    }
+    *o = NULL;
+    /* IRandomAccessStream::CloneStream; the new IStream starts at this one's position */
+    if (FAILED(hr = WXR_SLOT(f->ras, 12, HRESULT(WINAPI *)(void *, IUnknown **))(f->ras, &c))) {
+        return hr;
+    }
+    hr = fs_wrap(c, &FS_IID_IStream, (void **)o);
+    c->lpVtbl->Release(c);
+    if (SUCCEEDED(hr)) {
+        ((FsStream *)*o)->pos = f->pos;
+    }
+    return hr;
+}
+static IStreamVtbl fs_vt = {fs_qi,   fs_ar,     fs_rl,   fs_read, fs_write, fs_seek, fs_setsize,
+                            fs_copyto, fs_commit, fs_revert, fs_lock, fs_lock,  fs_stat, fs_clone};
+static HRESULT fs_wrap(IUnknown *ras, REFIID iid, void **o)
+{
+    typedef HRESULT(WINAPI * PCreate)(const WCHAR *, UINT32, void **);
+    typedef HRESULT(WINAPI * PDelete)(void *);
+    static PCreate cs;
+    static PDelete ds;
+    static const WCHAR cls[] = L"Windows.Storage.Streams.Buffer";
+    FsStream *f;
+    IUnknown *r = NULL, *in = NULL, *bf = NULL;
+    void *hs = NULL;
+    HRESULT hr;
+    if (!cs) {
+        HMODULE m = LoadLibraryA("api-ms-win-core-winrt-string-l1-1-0.dll");
+        ds = m ? (PDelete)GetProcAddress(m, "WindowsDeleteString") : NULL;
+        cs = m ? (PCreate)GetProcAddress(m, "WindowsCreateString") : NULL;
+    }
+    if (!cs || !ds) {
+        return E_NOTIMPL;
+    }
+    if (FAILED(hr = ras->lpVtbl->QueryInterface(ras, &RS_IID_IRandomAccessStream, (void **)&r)) ||
+        FAILED(hr = ras->lpVtbl->QueryInterface(ras, &RS_IID_IInputStream, (void **)&in)) ||
+        FAILED(hr = cs(cls, (UINT32)(sizeof cls / sizeof cls[0] - 1), &hs)) ||
+        FAILED(hr = RoGetActivationFactory(hs, &FS_IID_IBufferFactory, (void **)&bf)) ||
+        !(f = (FsStream *)calloc(1, sizeof *f))) {
+        hr = FAILED(hr) ? hr : E_OUTOFMEMORY;
+        if (bf) {
+            bf->lpVtbl->Release(bf);
+        }
+        if (in) {
+            in->lpVtbl->Release(in);
+        }
+        if (r) {
+            r->lpVtbl->Release(r);
+        }
+        if (hs) {
+            ds(hs);
+        }
+        return hr;
+    }
+    ds(hs);
+    f->lpVtbl = &fs_vt;
+    f->ref = 1;
+    f->ras = r;
+    f->in = in;
+    f->bf = bf;
+    /* IRandomAccessStream::get_Position: the IStream starts where the stream is */
+    WXR_SLOT(r, 10, HRESULT(WINAPI *)(void *, UINT64 *))(r, &f->pos);
+    InitializeSRWLock(&f->lk);
+    hr = fs_qi((IStream *)f, iid, o);
+    fs_rl((IStream *)f);
+    return hr;
+}
 /* CreateStreamOverRandomAccessStream(IUnknown *ras, REFIID, void **): the reverse, a COM IStream over a WinRT
    IRandomAccessStream (App Installer hands one to AppxPackaging's bundle reader). Our streams carry the IStream they
-   were made over: that one is returned, at the stream's current position. Foreign streams are refused. */
+   were made over: that one is returned, at the stream's current position. Foreign streams get the adapter above. */
 __declspec(dllexport) HRESULT WINAPI CreateStreamOverRandomAccessStream(IUnknown *ras, REFIID iid, void **o)
 {
     IStream *s = NULL;
@@ -773,10 +1093,18 @@ __declspec(dllexport) HRESULT WINAPI CreateStreamOverRandomAccessStream(IUnknown
         hr = s->lpVtbl->QueryInterface(s, iid, o);
         s->lpVtbl->Release(s);
     } else {
-        hr = E_NOTIMPL;
+        hr = fs_wrap(ras, iid, o);
     }
-    slog("[stream] CreateStreamOverRandomAccessStream(%s) -> 0x%08lX",
-         *(const void **)ras == (const void *)rs_vt_ras ? "WXR stream" : "foreign stream", (unsigned long)hr);
+    {
+        HMODULE vm = NULL;
+        char mn[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               *(const char **)ras, &vm)) {
+            GetModuleFileNameA(vm, mn, MAX_PATH);
+        }
+        slog("[stream] CreateStreamOverRandomAccessStream(%s, vtable in %s) -> 0x%08lX",
+             *(const void **)ras == (const void *)rs_vt_ras ? "WXR stream" : "foreign stream", mn, (unsigned long)hr);
+    }
     return hr;
 }
 /* the WXR stream behind any of its interface pointers (IRandomAccessStream, IInputStream, IOutputStream, IClosable,

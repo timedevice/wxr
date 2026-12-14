@@ -23,6 +23,7 @@
 \Windows\System32\icu.dll
 \Windows\System32\icuin.dll
 \Windows\System32\icuuc.dll
+\Windows\System32\iertutil.dll
 \Windows\System32\InputHost.dll
 \Windows\System32\KernelBase.dll
 \Windows\System32\mfcore.dll
@@ -68,6 +69,7 @@
 \Windows\System32\WindowManagementAPI.dll
 \Windows\System32\windows.applicationmodel.background.timebroker.dll
 \Windows\System32\Windows.ApplicationModel.dll
+\Windows\System32\windows.applicationmodel.datatransfer.dll
 \Windows\System32\Windows.Devices.Custom.dll
 \Windows\System32\Windows.Devices.Enumeration.dll
 \Windows\System32\Windows.Globalization.dll
@@ -112,6 +114,7 @@
 \Windows\System32\en-US\twinapi.appcore.dll.mui
 \Windows\System32\en-US\twinapi.dll.mui
 \Windows\System32\en-US\Windows.ApplicationModel.dll.mui
+\Windows\System32\en-US\windows.applicationmodel.datatransfer.dll.mui
 \Windows\System32\en-US\Windows.Globalization.dll.mui
 \Windows\System32\en-US\Windows.Graphics.dll.mui
 \Windows\System32\en-US\Windows.Media.dll.mui
