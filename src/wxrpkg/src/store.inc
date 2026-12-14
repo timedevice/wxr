@@ -398,12 +398,39 @@ typedef struct {
     ULONGLONG size;
     int encrypted, bundle;
     long rank;
+    ULONGLONG minos; /* lowest Windows version among its desktop/universal targets; 0 = none stated */
+    int desktop;     /* has a desktop or universal target, or states no targets */
 } StEnt;
 typedef struct {
     StEnt *e;
     int n;
     WCHAR title[200], family[300], product[32];
 } StList;
+/* the ApplicabilityBlob's "content.targetPlatforms": [{..."platform.minVersion":N,"platform.target":T}...], N packed
+   like a package version. Targets 0 (Windows.Universal) and 3 (Windows.Desktop) are the ones a PC runs; the Store on
+   Windows skips a version whose minimum is newer than the OS, so Win11-only releases do not replace the Win10 one. */
+static void st_targets(const char *p, const char *end, StEnt *e)
+{
+    const char *a = strstr(p, "\"content.targetPlatforms\":["), *ae;
+    e->minos = 0;
+    e->desktop = 1;
+    if (!a || a > end || !(ae = strchr(a, ']')) || ae > end) {
+        return;
+    }
+    e->desktop = 0;
+    while ((a = strstr(a, "\"platform.minVersion\":")) && a < ae) {
+        ULONGLONG mv = _strtoui64(a + 22, NULL, 10);
+        const char *tg = strstr(a, "\"platform.target\":");
+        int target = tg && tg < ae ? atoi(tg + 18) : -1;
+        if (target == 0 || target == 3) {
+            if (!e->desktop || mv < e->minos) {
+                e->minos = mv;
+            }
+            e->desktop = 1;
+        }
+        a += 22;
+    }
+}
 static void st_split(StEnt *e)
 { /* Name_Version_Arch_ResourceId_PublisherId */
     WCHAR t[400], *p1, *p2, *p3;
@@ -534,6 +561,7 @@ static int st_list(const WCHAR *what, StList *L, WCHAR *why)
                     e->rank = atol(rk);
                 }
             }
+            st_targets(p, end, e);
             /* its file: <Update><ID>id</ID> ... <File FileName= Digest= Size= > (the Abm_*.cab beside it is the
                block map) */
             sprintf(tag, "<Update><ID>%s</ID>", id);
@@ -645,13 +673,20 @@ static int st_fetch(const StEnt *e, const WCHAR *dir, WCHAR *out, WCHAR *why)
 /* newest unencrypted entry called `name` that x64 can use (bundles are "neutral"); minver 0 = any. Newest = highest
    PackageRank, then highest version: version numbers are not comparable across a product's history (Media Player's
    old Groove Music is 2019.22031.x). */
+static int g_st_any_os; /* --any-os: also versions that need a newer Windows */
 static const StEnt *st_pick(const StList *L, const WCHAR *name, ULONGLONG minver)
 {
     const StEnt *best = NULL;
+    ULONGLONG osv = 0;
     int i;
+    parse_ver(g_osver, &osv);
     for (i = 0; i < L->n; i++) {
         const StEnt *e = &L->e[i];
         if (_wcsicmp(e->name, name) || e->encrypted || !arch_ok(e->arch) || e->ver < minver) {
+            continue;
+        }
+        if (!g_st_any_os && (!e->desktop || e->minos > osv)) {
+            dbg(L"store: %ls left out: needs a newer Windows or another device family", e->moniker);
             continue;
         }
         if (!best || e->rank > best->rank || (e->rank == best->rank && e->ver > best->ver)) {
@@ -718,6 +753,7 @@ static int cmd_store(const WCHAR *what, int download_only, int force_update, int
     Pkg *b;
     int nb = 0, i, j, rc = 1, nfw = 0;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    g_st_any_os = any_os;
     if (!st_list(what, &L, why)) {
         err(L"%ls", why);
         st_state("failed");
@@ -729,6 +765,18 @@ static int cmd_store(const WCHAR *what, int download_only, int force_update, int
         *us = 0;
     }
     if (!(m = st_pick(&L, name, 0))) {
+        if (!any_os) {
+            g_st_any_os = 1;
+            if ((m = st_pick(&L, name, 0))) {
+                err(L"\"%ls\": every version the Store offers needs a newer Windows than %ls; the newest needs "
+                    L"%u.%u.%u (--any-os installs it anyway)",
+                    L.title, g_osver, (unsigned)(m->minos >> 48), (unsigned)(m->minos >> 32 & 0xFFFF),
+                    (unsigned)(m->minos >> 16 & 0xFFFF));
+                st_state("failed");
+                free(L.e);
+                return 1;
+            }
+        }
         err(L"\"%ls\" has no package this environment can install (only encrypted or other-architecture packages are "
             L"offered)",
             L.title);

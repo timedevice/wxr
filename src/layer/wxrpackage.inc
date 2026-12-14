@@ -544,6 +544,52 @@ __declspec(dllexport) LONG WINAPI GetCurrentPackagePath2(int type, UINT32 *len, 
     (void)type;
     return GetCurrentPackagePath(len, out);
 }
+/* LoadPackagedLibrary (forced: VxKex's always fails with APPMODEL_ERROR_NO_PACKAGE, so Unity cannot load
+   GameAssembly.dll or its plugins): a relative name without "..", looked up in the package graph in order (main
+   package, then frameworks; resource packages hold no code) and loaded by full path */
+__declspec(dllexport) HMODULE WINAPI LoadPackagedLibrary(LPCWSTR name, DWORD reserved)
+{
+    WCHAR p[MAX_PATH];
+    const WCHAR *s;
+    int i, ext;
+    if (reserved || !name || !name[0] || name[0] == L'\\' || name[0] == L'/' || (name[0] && name[1] == L':')) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    for (s = name; *s; s++) {
+        if (s[0] == L'.' && s[1] == L'.' && (s == name || s[-1] == L'\\' || s[-1] == L'/') &&
+            (!s[2] || s[2] == L'\\' || s[2] == L'/')) {
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return NULL;
+        }
+    }
+    pkg_load();
+    if (!g_nent) {
+        SetLastError(15700); /* APPMODEL_ERROR_NO_PACKAGE */
+        return NULL;
+    }
+    s = wcsrchr(name, L'\\');
+    if (!s || (wcsrchr(name, L'/') && wcsrchr(name, L'/') > s)) {
+        s = wcsrchr(name, L'/');
+    }
+    ext = wcschr(s ? s : name, L'.') != NULL;
+    for (i = 0; i < g_nent; i++) {
+        if (g_ent[i].flags & PKGF_RESOURCE) {
+            continue;
+        }
+        if (_snwprintf(p, MAX_PATH, L"%ls\\%ls%ls", g_ent[i].path, name, ext ? L"" : L".dll") < 0) {
+            continue;
+        }
+        if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) {
+            HMODULE m = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+            slog("[pkg] LoadPackagedLibrary(%ls) -> %ls %p", name, p, (void *)m);
+            return m;
+        }
+    }
+    slog("[pkg] LoadPackagedLibrary(%ls): not in the package graph", name);
+    SetLastError(ERROR_MOD_NOT_FOUND);
+    return NULL;
+}
 __declspec(dllexport) LONG WINAPI GetCurrentApplicationUserModelId(UINT32 *len, PWSTR out)
 {
     PKG_OR_NONE(pkg_str(g_aumid, len, out));

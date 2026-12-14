@@ -630,6 +630,113 @@ static HRESULT STDMETHODCALLTYPE mmdev_activate(void *dev, REFIID iid, DWORD ctx
          IsEqualGUID(iid, &IID_IAudioClient3_) ? 3 : 2);
     return S_OK;
 }
+/* Win10's endpoints also answer a private IMMDevice extension {C537EE8D-5574-454A-9354-AAA4E421D31E}; Win10
+   Windows.Media.Devices (MediaDevice.GetDefaultAudioRenderId/CaptureId, and its device watcher) asks for it and calls
+   slot 12 for the endpoint's device interface path (CoTaskMem string). Win7's have none: E_NOINTERFACE there made
+   GetDefaultAudioRenderId fail, which is FMOD's "failed to get number of drivers" (Unity games, Minecraft). A tear-off:
+   slots 3-6 are the endpoint's IMMDevice methods, 12 the path as Win10 builds it, the rest E_NOTIMPL. */
+static const GUID IID_MMDevicePriv_ = {0xC537EE8D, 0x5574, 0x454A, {0x93, 0x54, 0xAA, 0xA4, 0xE4, 0x21, 0xD3, 0x1E}};
+static const GUID IID_IMMEndpoint_ = {0x1BE09788, 0x6894, 0x4089, {0x85, 0x86, 0x9A, 0x2A, 0x6C, 0x26, 0x5A, 0xC5}};
+typedef struct {
+    const void *const *vt;
+    volatile LONG ref;
+    void *dev;
+} MmPriv;
+static HRESULT STDMETHODCALLTYPE mmp_qi(MmPriv *p, REFIID iid, void **o)
+{
+    if (o && (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_MMDevicePriv_))) {
+        InterlockedIncrement(&p->ref);
+        *o = p;
+        return S_OK;
+    }
+    return wxr_QueryInterface(p->dev, iid, o);
+}
+static ULONG STDMETHODCALLTYPE mmp_ar(MmPriv *p)
+{
+    return (ULONG)InterlockedIncrement(&p->ref);
+}
+static ULONG STDMETHODCALLTYPE mmp_rl(MmPriv *p)
+{
+    LONG n = InterlockedDecrement(&p->ref);
+    if (!n) {
+        wxr_Release(p->dev);
+        HeapFree(GetProcessHeap(), 0, p);
+    }
+    return (ULONG)n;
+}
+static HRESULT STDMETHODCALLTYPE mmp_activate(MmPriv *p, REFIID iid, DWORD ctx, void *params, void **out)
+{
+    return WXR_SLOT(p->dev, 3, PMMACT)(p->dev, iid, ctx, params, out);
+}
+static HRESULT STDMETHODCALLTYPE mmp_openps(MmPriv *p, DWORD mode, void **ps)
+{
+    return WXR_SLOT(p->dev, 4, HRESULT(STDMETHODCALLTYPE *)(void *, DWORD, void **))(p->dev, mode, ps);
+}
+static HRESULT STDMETHODCALLTYPE mmp_getid(MmPriv *p, LPWSTR *id)
+{
+    return mmdev_GetId(p->dev, id);
+}
+static HRESULT STDMETHODCALLTYPE mmp_getstate(MmPriv *p, DWORD *st)
+{
+    return WXR_SLOT(p->dev, 6, HRESULT(STDMETHODCALLTYPE *)(void *, DWORD *))(p->dev, st);
+}
+static HRESULT STDMETHODCALLTYPE mmp_path(MmPriv *p, LPWSTR *out)
+{
+    LPWSTR id = NULL;
+    void *ep = NULL;
+    int flow = 0;
+    size_t n;
+    HRESULT hr;
+    if (!out) {
+        return E_POINTER;
+    }
+    *out = NULL;
+    if (FAILED(hr = mmdev_GetId(p->dev, &id)) || !id) {
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+    /* IMMEndpoint::GetDataFlow (3) */
+    if (SUCCEEDED(wxr_QueryInterface(p->dev, &IID_IMMEndpoint_, &ep)) && ep) {
+        WXR_SLOT(ep, 3, HRESULT(STDMETHODCALLTYPE *)(void *, int *))(ep, &flow);
+        wxr_Release(ep);
+    }
+    n = wcslen(id) + 80;
+    if ((*out = (LPWSTR)CoTaskMemAlloc(n * sizeof(WCHAR))) != NULL) {
+        _snwprintf(*out, n, L"\\\\?\\SWD#MMDEVAPI#%ls#%ls", id,
+                   flow == 1 ? L"{2eef81be-33fa-4800-9670-1cd474972c3f}" : L"{e6327cad-dcec-4949-ae8a-991e976a79d2}");
+        (*out)[n - 1] = 0;
+    }
+    CoTaskMemFree(id);
+    return *out ? S_OK : E_OUTOFMEMORY;
+}
+static HRESULT STDMETHODCALLTYPE mmp_notimpl(MmPriv *p)
+{
+    (void)p;
+    return E_NOTIMPL;
+}
+static const void *const g_mmp_vt[20] = {
+        (void *)mmp_qi,       (void *)mmp_ar,      (void *)mmp_rl,      (void *)mmp_activate, (void *)mmp_openps,
+        (void *)mmp_getid,    (void *)mmp_getstate, (void *)mmp_notimpl, (void *)mmp_notimpl, (void *)mmp_notimpl,
+        (void *)mmp_notimpl,  (void *)mmp_notimpl, (void *)mmp_path,    (void *)mmp_notimpl,  (void *)mmp_notimpl,
+        (void *)mmp_notimpl,  (void *)mmp_notimpl, (void *)mmp_notimpl, (void *)mmp_notimpl,  (void *)mmp_notimpl};
+typedef HRESULT(STDMETHODCALLTYPE *PMMQI)(void *, REFIID, void **);
+static PMMQI g_mm_qi;
+static HRESULT STDMETHODCALLTYPE mmdev_qi(void *dev, REFIID iid, void **out)
+{
+    HRESULT hr = g_mm_qi(dev, iid, out);
+    MmPriv *p;
+    if (hr != E_NOINTERFACE || !out || !IsEqualGUID(iid, &IID_MMDevicePriv_)) {
+        return hr;
+    }
+    if (!(p = (MmPriv *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *p))) {
+        return E_OUTOFMEMORY;
+    }
+    p->vt = g_mmp_vt;
+    p->ref = 1;
+    p->dev = dev;
+    wxr_AddRef(dev);
+    *out = p;
+    return S_OK;
+}
 static void mmdev_patch(void)
 {
     static LONG done;
@@ -639,18 +746,181 @@ static void mmdev_patch(void)
     if (InterlockedExchange(&done, 1) || !(e = mm_enum())) {
         return;
     }
-    /* default render endpoint */
+    /* default render endpoint: all of Win7's endpoints share its vtable */
     if (SUCCEEDED(mmdev_enum_GetDefaultAudioEndpoint(e, 0, 1, &d)) && d) {
         vt = WXR_VTBL(d);
-        if (VirtualProtect(&vt[3], sizeof(void *), PAGE_READWRITE, &old)) {
+        if (VirtualProtect(vt, 4 * sizeof(void *), PAGE_READWRITE, &old)) {
+            g_mm_qi = (PMMQI)vt[0];
+            vt[0] = (void *)mmdev_qi;
             g_mm_activate = (PMMACT)vt[3];
             vt[3] = (void *)mmdev_activate;
-            VirtualProtect(&vt[3], sizeof(void *), old, &old);
-            slog("[audio] Win7 endpoint device vtable patched: IAudioClient2/3 wrapped");
+            VirtualProtect(vt, 4 * sizeof(void *), old, &old);
+            slog("[audio] Win7 endpoint device vtable patched: IAudioClient2/3 wrapped, Win10 device-path extension");
         }
         wxr_Release(d);
     }
     wxr_Release(e);
+}
+/* an MMDeviceEnumerator was created (CoCreateInstance): Win10 code may ask its endpoints for Win10 interfaces */
+static void mmdev_patch_(void)
+{
+    mmdev_patch();
+}
+/* ---- ActivateAudioInterfaceAsync (mmdevapi #17, Win8+) ----
+   How UWP code (FMOD in Unity and in Minecraft) opens WASAPI. Win7's mmdevapi has no such export; the loader used to
+   bind it to a stub that returned S_OK and never called back, so the app saw no audio device. Done here over Win7's
+   IMMDevice::Activate (through mmdev_patch, which gives IAudioClient2/3), on an MTA worker thread, then the app's
+   IActivateAudioInterfaceCompletionHandler::ActivateCompleted (slot 3) is called there, as Win10 does.
+   The path is a device interface path (\\?\SWD#MMDEVAPI#{id}#{class}), an MMDevice id, or DEVINTERFACE_AUDIO_RENDER /
+   _CAPTURE as a GUID string, which means the default device of that flow.
+   IActivateAudioInterfaceAsyncOperation: 3 GetActivateResult(HRESULT *, IUnknown **). */
+static const GUID IID_IActivateAudioOp_ = {0x72A22D78, 0xCDE4, 0x431D, {0xB8, 0xCC, 0x84, 0x3A, 0x71, 0x19, 0x9B, 0x6D}};
+static const GUID IID_AaAgile_ = {0x94EA2B94, 0xE9CC, 0x49E0, {0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90}};
+typedef struct {
+    const void *const *vt;
+    volatile LONG ref;
+    WCHAR *path;
+    GUID iid;
+    PROPVARIANT params;
+    int has_params;
+    IUnknown *handler;
+    volatile LONG done;
+    HRESULT hr;
+    IUnknown *result;
+} AaOp;
+static ULONG STDMETHODCALLTYPE aao_ar(AaOp *o)
+{
+    return (ULONG)InterlockedIncrement(&o->ref);
+}
+static ULONG STDMETHODCALLTYPE aao_rl(AaOp *o)
+{
+    LONG n = InterlockedDecrement(&o->ref);
+    if (!n) {
+        if (o->result) {
+            o->result->lpVtbl->Release(o->result);
+        }
+        if (o->handler) {
+            o->handler->lpVtbl->Release(o->handler);
+        }
+        if (o->has_params) {
+            PropVariantClear(&o->params);
+        }
+        HeapFree(GetProcessHeap(), 0, o->path);
+        HeapFree(GetProcessHeap(), 0, o);
+    }
+    return (ULONG)n;
+}
+static HRESULT STDMETHODCALLTYPE aao_qi(AaOp *o, REFIID iid, void **out)
+{
+    if (!out) {
+        return E_POINTER;
+    }
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IActivateAudioOp_) ||
+        IsEqualGUID(iid, &IID_AaAgile_)) {
+        aao_ar(o);
+        *out = o;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT STDMETHODCALLTYPE aao_result(AaOp *o, HRESULT *hr, IUnknown **itf)
+{
+    if (!hr || !itf) {
+        return E_POINTER;
+    }
+    *itf = NULL;
+    if (!o->done) {
+        return (HRESULT)0x8000000EL; /* E_ILLEGAL_METHOD_CALL */
+    }
+    *hr = o->hr;
+    if (SUCCEEDED(o->hr) && o->result) {
+        o->result->lpVtbl->AddRef(o->result);
+        *itf = o->result;
+    }
+    return S_OK;
+}
+static const void *const g_aao_vt[4] = {(void *)aao_qi, (void *)aao_ar, (void *)aao_rl, (void *)aao_result};
+static DWORD WINAPI aao_run(void *p)
+{
+    AaOp *o = (AaOp *)p;
+    HRESULT ci = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    void *e = NULL, *dev = NULL;
+    HRESULT hr;
+    char g[48];
+    const WCHAR *path = o->path;
+    mmdev_patch();
+    if (!(e = mm_enum())) {
+        hr = E_FAIL;
+    } else if (!_wcsicmp(path, L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}")) {
+        hr = mmdev_enum_GetDefaultAudioEndpoint(e, 0 /* eRender */, 0 /* eConsole */, &dev);
+    } else if (!_wcsicmp(path, L"{2EEF81BE-33FA-4800-9670-1CD474972C3F}")) {
+        hr = mmdev_enum_GetDefaultAudioEndpoint(e, 1 /* eCapture */, 0, &dev);
+    } else {
+        WCHAR id[512];
+        mm_id_from_iface(path, id, 512);
+        hr = mmdev_enum_GetDevice(e, id, &dev);
+    }
+    if (e) {
+        wxr_Release(e);
+    }
+    if (SUCCEEDED(hr) && dev) {
+        /* IMMDevice::Activate (slot 3) */
+        hr = WXR_SLOT(dev, 3, HRESULT(STDMETHODCALLTYPE *)(void *, REFIID, DWORD, void *, void **))(
+                dev, &o->iid, CLSCTX_ALL, o->has_params ? &o->params : NULL, (void **)&o->result);
+        wxr_Release(dev);
+    } else if (SUCCEEDED(hr)) {
+        hr = E_FAIL;
+    }
+    o->hr = hr;
+    guid_str(&o->iid, g);
+    slog("[audio] ActivateAudioInterfaceAsync(%ls, %s) -> 0x%08lX", path, g, (unsigned long)hr);
+    InterlockedExchange(&o->done, 1);
+    /* IActivateAudioInterfaceCompletionHandler::ActivateCompleted */
+    WXR_SLOT(o->handler, 3, HRESULT(STDMETHODCALLTYPE *)(void *, void *))(o->handler, o);
+    aao_rl(o);
+    if (SUCCEEDED(ci)) {
+        CoUninitialize();
+    }
+    return 0;
+}
+__declspec(dllexport) HRESULT WINAPI ActivateAudioInterfaceAsync(LPCWSTR path, REFIID iid, PROPVARIANT *params,
+                                                                 IUnknown *handler, void **op)
+{
+    AaOp *o;
+    size_t n;
+    if (!op) {
+        return E_POINTER;
+    }
+    *op = NULL;
+    if (!path || !iid || !handler) {
+        return E_INVALIDARG;
+    }
+    if (!(o = (AaOp *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *o))) {
+        return E_OUTOFMEMORY;
+    }
+    n = (wcslen(path) + 1) * sizeof(WCHAR);
+    if (!(o->path = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, n))) {
+        HeapFree(GetProcessHeap(), 0, o);
+        return E_OUTOFMEMORY;
+    }
+    memcpy(o->path, path, n);
+    o->vt = g_aao_vt;
+    o->ref = 2; /* the caller's and the worker's */
+    o->iid = *iid;
+    if (params && SUCCEEDED(PropVariantCopy(&o->params, params))) {
+        o->has_params = 1;
+    }
+    handler->lpVtbl->AddRef(handler);
+    o->handler = handler;
+    if (!QueueUserWorkItem(aao_run, o, WT_EXECUTEDEFAULT)) {
+        HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
+        aao_rl(o);
+        aao_rl(o);
+        return hr;
+    }
+    *op = o;
+    return S_OK;
 }
 /* AvCreateTaskIndex (avrt, Win8+): rtworkq's MMCSS work queues ((task name, 0, &index) -> handle checked for NULL
    only). A token handle and index 0; the threads still register with Win7's AvSetMmThreadCharacteristicsW. The task

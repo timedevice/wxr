@@ -49,3 +49,4 @@ SizeofResource = WxrSizeofResource
 LoadStringW = WxrLoadStringW
 SHGetKnownFolderPath = shell32.SHGetKnownFolderPath
 WxrGetActivatedEventArgs
+CoGetApartmentType = WxrCoGetApartmentType

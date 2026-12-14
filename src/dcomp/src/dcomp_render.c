@@ -1505,6 +1505,13 @@ static BOOL draw_graph(DTarget *t, const EffGraph *g, CObj **srcs, int ns, float
         }
         DCB_PopAxisAlignedClip(t->rt);
     }
+    if (!img || r.failed) {
+        static LONG nl;
+        if (InterlockedIncrement(&nl) <= 20) {
+            comp_log("effect graph %p: not drawn (%s), %gx%g\n", (const void *)g,
+                     img ? "a backdrop source failed" : "no image", w, h);
+        }
+    }
     for (i = r.nkeep - 1; i >= 0; i--) {
         r.keep[i]->lpVtbl->Release(r.keep[i]);
     }
@@ -2236,7 +2243,16 @@ static void draw_visual(DTarget *t, Visual *v, float pw, float ph, Mat pm, float
     }
     pushed = push_clip(t, v, world, ew, eh, &layer, &geo);
     if (v->backdrop) {
+        static Visual *last;
+        static LONG nl;
+        CObj *bb = comp_is_a(v->o.cls, CLS_SpriteVisual) ? ((Sprite *)v)->brush : NULL;
         t->bd++;
+        if (last != v && InterlockedIncrement(&nl) <= 40) {
+            last = v;
+            comp_log("backdrop visual %p (%s) in target hwnd %p%s: brush %s, %gx%g\n", (void *)v,
+                     g_cd[v->o.cls].sname, (void *)t->hwnd, t->popup ? " (popup)" : "",
+                     bb ? g_cd[bb->cls].sname : "none", ew, eh);
+        }
     }
     if (t->popup) { /* the clips' device box (and corner radius), for the backdrop's blur region */
         D2D1_RECT_F gb;
@@ -3148,6 +3164,30 @@ static void repaint_targets(Compositor *c)
         LONG n = g_dc_nall;
         for (i = 0; i < n && i < 32; i++) {
             if (g_dc_all_hwnd[i] && IsWindow(g_dc_all_hwnd[i])) {
+                dc_request_paint(g_dc_all_hwnd[i]);
+            }
+        }
+    }
+}
+/* a swap chain shown as content presented a frame (dcomp_surface.c; the app's render thread): repaint requests only,
+   no timers (those belong to the window's thread) */
+void dc_repaint_comp(CObj *co)
+{
+    Compositor *c = (Compositor *)co;
+    int i;
+    if (!c) {
+        return;
+    }
+    for (i = 0; i < c->ntargets; i++) {
+        DTarget *t = c->targets[i];
+        if (t && t->hwnd) {
+            dc_request_paint(t->hwnd);
+        }
+    }
+    if (!c->ntargets) {
+        LONG n = g_dc_nall;
+        for (i = 0; i < n && i < 32; i++) {
+            if (g_dc_all_hwnd[i]) {
                 dc_request_paint(g_dc_all_hwnd[i]);
             }
         }

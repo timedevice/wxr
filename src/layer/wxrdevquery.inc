@@ -116,12 +116,20 @@ typedef struct {
     DqIfData ifd;
     DqDevData dev;
     const WCHAR *path;
+    /* an audio endpoint (dq_enum_mm): its IPropertyStore, interface class and MMDevice id; set is unused */
+    void *ps;
+    const GUID *mmcls;
+    const WCHAR *mmid;
 } DqIfc;
+static ULONG dq_get_mm(DqIfc *x, const DqKey *k, BYTE *buf, DWORD cap, DWORD *len);
 static ULONG dq_get(DqIfc *x, const DqKey *k, BYTE *buf, DWORD cap, DWORD *len)
 {
     ULONG t = 0;
     DWORD need = 0;
     *len = 0;
+    if (x->ps) {
+        return dq_get_mm(x, k, buf, cap, len);
+    }
     if (g_dq.ifprop(x->set, &x->ifd, k, &t, buf, cap, &need, 0) || GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
         *len = need;
         return t;
@@ -338,8 +346,171 @@ static DqObj *dq_make_obj(DqIfc *x, int type, ULONG np, const DqCompKey *keys)
    that interface only */
 typedef void (*DqEmit)(void *ctx, DqObj *o);
 static void devq_free_obj_cb(void *ctx, DqObj *o);
+
+/* ---- audio endpoints ---- Win10 publishes each MMDevice endpoint as a software device interface
+   (\\?\SWD#MMDEVAPI#{endpoint id}#{class}, class DEVINTERFACE_AUDIO_RENDER / _CAPTURE), which is how UWP code
+   (MediaDevice.GetAudioRenderSelector + DeviceInformation.FindAllAsync, FMOD's device count) finds them. Win7's
+   endpoints exist only inside MMDevAPI: listed from there. Their property stores use the same keys (PROPERTYKEY =
+   DEVPROPKEY), so other properties are read from the endpoint's own store. */
+static const GUID dq_cls_render = {0xE6327CAD, 0xDCEC, 0x4949, {0xAE, 0x8A, 0x99, 0x1E, 0x97, 0x6A, 0x79, 0xD2}};
+static const GUID dq_cls_capture = {0x2EEF81BE, 0x33FA, 0x4800, {0x96, 0x70, 0x1C, 0xD4, 0x74, 0x97, 0x2C, 0x3F}};
+static void *mm_enum(void); /* wxraudio.inc */
+static ULONG dq_put(BYTE *buf, DWORD cap, DWORD *len, const void *v, DWORD n, ULONG type)
+{
+    *len = n;
+    if (cap >= n) {
+        memcpy(buf, v, n);
+    }
+    return type;
+}
+static ULONG dq_get_mm(DqIfc *x, const DqKey *k, BYTE *buf, DWORD cap, DWORD *len)
+{
+    PROPVARIANT pv;
+    ULONG t = DQ_TYPE_EMPTY;
+    *len = 0;
+    if (IsEqualGUID(&k->fmtid, &dq_fmt_ifc) && k->pid == 4) {
+        return dq_put(buf, cap, len, x->mmcls, sizeof(GUID), DQ_TYPE_GUID);
+    }
+    if (IsEqualGUID(&k->fmtid, &dq_fmt_ifc) && k->pid == 3) {
+        BYTE on = 0xFF; /* only active endpoints are listed */
+        return dq_put(buf, cap, len, &on, 1, DQ_TYPE_BOOLEAN);
+    }
+    if (IsEqualGUID(&k->fmtid, &dq_fmt_inst) && k->pid == 256) {
+        WCHAR inst[300];
+        _snwprintf(inst, 300, L"SWD\\MMDEVAPI\\%ls", x->mmid);
+        inst[299] = 0;
+        return dq_put(buf, cap, len, inst, (DWORD)(wcslen(inst) + 1) * 2, DQ_TYPE_STRING);
+    }
+    /* System.ItemNameDisplay and the interface's FriendlyName: the endpoint's FriendlyName */
+    if ((IsEqualGUID(&k->fmtid, &dq_fmt_name) && k->pid == 10) || (IsEqualGUID(&k->fmtid, &dq_fmt_ifc) && k->pid == 2)) {
+        static const DqKey fn = {{0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14};
+        return dq_get_mm(x, &fn, buf, cap, len);
+    }
+    PropVariantInit(&pv);
+    /* IPropertyStore::GetValue (slot 5) */
+    if (FAILED(WXR_SLOT(x->ps, 5, HRESULT(STDMETHODCALLTYPE *)(void *, const DqKey *, PROPVARIANT *))(x->ps, k, &pv))) {
+        return DQ_TYPE_EMPTY;
+    }
+    switch (pv.vt) {
+    case VT_LPWSTR:
+        if (pv.pwszVal) {
+            t = dq_put(buf, cap, len, pv.pwszVal, (DWORD)(wcslen(pv.pwszVal) + 1) * 2, DQ_TYPE_STRING);
+        }
+        break;
+    case VT_BOOL: {
+        BYTE b = pv.boolVal ? 0xFF : 0;
+        t = dq_put(buf, cap, len, &b, 1, DQ_TYPE_BOOLEAN);
+        break;
+    }
+    case VT_UI4:
+        t = dq_put(buf, cap, len, &pv.ulVal, 4, 0x07 /* DEVPROP_TYPE_UINT32 */);
+        break;
+    case VT_CLSID:
+        if (pv.puuid) {
+            t = dq_put(buf, cap, len, pv.puuid, sizeof(GUID), DQ_TYPE_GUID);
+        }
+        break;
+    case VT_BLOB:
+        t = dq_put(buf, cap, len, pv.blob.pBlobData, pv.blob.cbSize, 0x1003 /* DEVPROP_TYPE_BINARY */);
+        break;
+    default:
+        break;
+    }
+    PropVariantClear(&pv);
+    return t;
+}
+/* the active endpoints of the class the filter names (render, capture, or both when it names none), or the one id */
+static int dq_enum_mm(int type, const WCHAR *id, ULONG np, const DqCompKey *keys, ULONG nf, const DqFilter *f,
+                      DqEmit emit, void *ctx)
+{
+    GUID cls;
+    int one, flow, count = 0;
+    HRESULT ci;
+    void *e;
+    if (!dq_is_ifc(type)) {
+        return 0;
+    }
+    if (id && !wcsstr(id, L"MMDEVAPI#") && !wcsstr(id, L"mmdevapi#")) {
+        return 0;
+    }
+    one = !id && dq_filter_class(f, nf, &cls);
+    if (one && !IsEqualGUID(&cls, &dq_cls_render) && !IsEqualGUID(&cls, &dq_cls_capture)) {
+        return 0;
+    }
+    /* the device queries' worker threads have no COM; an STA caller keeps its apartment (RPC_E_CHANGED_MODE) */
+    ci = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if ((e = mm_enum()) != NULL) {
+        for (flow = 0; flow < 2; flow++) {
+            const GUID *fc = flow ? &dq_cls_capture : &dq_cls_render;
+            void *col = NULL;
+            UINT n = 0, i;
+            if (one && !IsEqualGUID(&cls, fc)) {
+                continue;
+            }
+            /* IMMDeviceEnumerator::EnumAudioEndpoints (3), DEVICE_STATE_ACTIVE; IMMDeviceCollection 3 GetCount, 4 Item */
+            if (FAILED(WXR_SLOT(e, 3, HRESULT(STDMETHODCALLTYPE *)(void *, int, DWORD, void **))(e, flow, 1, &col)) ||
+                !col) {
+                continue;
+            }
+            WXR_SLOT(col, 3, HRESULT(STDMETHODCALLTYPE *)(void *, UINT *))(col, &n);
+            for (i = 0; i < n; i++) {
+                void *dev = NULL, *ps = NULL;
+                LPWSTR mid = NULL;
+                WCHAR path[400];
+                if (FAILED(WXR_SLOT(col, 4, HRESULT(STDMETHODCALLTYPE *)(void *, UINT, void **))(col, i, &dev)) ||
+                    !dev) {
+                    continue;
+                }
+                /* IMMDevice 4 OpenPropertyStore(STGM_READ), 5 GetId */
+                if (SUCCEEDED(WXR_SLOT(dev, 5, HRESULT(STDMETHODCALLTYPE *)(void *, LPWSTR *))(dev, &mid)) && mid &&
+                    SUCCEEDED(WXR_SLOT(dev, 4, HRESULT(STDMETHODCALLTYPE *)(void *, DWORD, void **))(dev, 0, &ps)) &&
+                    ps) {
+                    DqIfc x;
+                    WCHAR cs[40];
+                    StringFromGUID2(fc, cs, 40);
+                    CharLowerW(cs);
+                    _snwprintf(path, 400, L"\\\\?\\SWD#MMDEVAPI#%ls#%ls", mid, cs);
+                    path[399] = 0;
+                    memset(&x, 0, sizeof x);
+                    x.path = path;
+                    x.ps = ps;
+                    x.mmcls = fc;
+                    x.mmid = mid;
+                    if ((!id || !_wcsicmp(id, path)) && dq_match(&x, f, nf)) {
+                        DqObj *o = dq_make_obj(&x, type, np, keys);
+                        if (o) {
+                            emit(ctx, o);
+                            count++;
+                        }
+                    }
+                }
+                if (ps) {
+                    wxr_Release(ps);
+                }
+                if (mid) {
+                    CoTaskMemFree(mid);
+                }
+                wxr_Release(dev);
+            }
+            wxr_Release(col);
+        }
+        wxr_Release(e);
+    }
+    if (SUCCEEDED(ci)) {
+        CoUninitialize();
+    }
+    return count;
+}
+static int dq_enum_setupapi(int type, const WCHAR *id, ULONG np, const DqCompKey *keys, ULONG nf, const DqFilter *f,
+                            DqEmit emit, void *ctx);
 static int dq_enum(int type, const WCHAR *id, ULONG np, const DqCompKey *keys, ULONG nf, const DqFilter *f, DqEmit emit,
                    void *ctx)
+{
+    int n = dq_enum_setupapi(type, id, np, keys, nf, f, emit, ctx);
+    return n + dq_enum_mm(type, id, np, keys, nf, f, emit, ctx);
+}
+static int dq_enum_setupapi(int type, const WCHAR *id, ULONG np, const DqCompKey *keys, ULONG nf, const DqFilter *f,
+                            DqEmit emit, void *ctx)
 {
     GUID cls;
     int one = 0, count = 0;
@@ -663,6 +834,12 @@ static HRESULT dq_get_objects(int type, ULONG np, const DqCompKey *keys, ULONG n
     *n = 0;
     *objs = NULL;
     dq_enum(type, NULL, np, keys, nf, f, dq_collect, &l);
+    {
+        static LONG k;
+        if (InterlockedIncrement(&k) <= 40) {
+            slog("[devq] DevGetObjects type %d (%lu filter terms): %lu object(s)", type, nf, l.n);
+        }
+    }
     if (!l.n) {
         free(l.v);
         return S_OK;

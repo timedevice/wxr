@@ -19,6 +19,6 @@ New-Item -ItemType Directory "$L\override", "$L\ordmap" -Force | Out-Null
 if ($Only -contains 'sys')      { Copy-Item "$out\sysdll\wxrsys.dll" $L -Force; Remove-Item "$L\wxrsys.log" -ErrorAction SilentlyContinue }
 if ($Only -contains 'rtstub')   { Copy-Item "$out\wxrstub.dll" $L -Force }
 if ($Only -contains 'dcomp')    { Copy-Item "$out\dcomp\dcomp.dll" "$L\override\dcomp.dll" -Force }
-if ($Only -contains 'launcher') { Copy-Item "$out\wxr.exe", "$out\wxrsvc.exe", "$out\wxruninstall.exe" $L -Force }
+if ($Only -contains 'launcher') { Copy-Item "$out\wxr.exe", "$out\wxrsvc.exe", "$out\wxruninstall.exe", "$out\wxrhandler.exe", "$out\wxrps.dll" $L -Force }
 if ($Only -contains 'ordmap')   { Copy-Item "$W\data\ordmap\*.txt" "$L\ordmap" -Force }
 "deployed ($($Only -join ', ')) to $L"

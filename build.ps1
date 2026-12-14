@@ -4,7 +4,9 @@
 #   out\sysdll\wxrsys.dll   loader layer + Win8/10 API implementations (kept apart from the host tools: forwarders would find it first)
 #   out\wxrrun.exe          debug launcher            out\wxr.exe        launcher (activate/sync)
 #   out\wxruninstall.exe    "Uninstall apps" (Start menu, WXR > Tools)
+#   out\wxrhandler.exe      template of the per-app "Open with" handler exes that wxr sync writes
 #   out\wxrsvc.exe          shared broker             out\wxrstub.dll generated WinRT stand-in classes
+#   out\wxrps.dll           proxy/stub of IApplicationActivationManager (widl from src\broker\wxrps.idl)
 #   out\dcomp\dcomp.dll      our DirectComposition + Windows.UI.Composition
 #   out\layer\               wxrpkg.exe + Appx module + data + licences, laid out like <root>\Layer
 #   out\wxrsetup\            wxrsetup.exe + libwim + data + licences
@@ -38,9 +40,16 @@ if ($Targets -contains 'launcher') {
   Run @('-O2','-static','-w','-o',"$out\wxrrun.exe","$src\launcher\wxrrun.c")
   Run @('-O2','-static','-w','-mwindows','-o',"$out\wxr.exe","$src\launcher\wxr.c",'-lole32','-luuid','-lshell32')
   Run @('-O2','-static','-Wall','-municode','-o',"$out\wxruninstall.exe","$src\launcher\wxruninstall.c",'-lpsapi')
+  Run @('-Os','-s','-static','-Wall','-municode','-mwindows','-o',"$out\wxrhandler.exe","$src\launcher\wxrhandler.c")
 }
 if ($Targets -contains 'broker') {
-  Run (@('-O2','-w') + $RetailFlags + @('-o',"$out\wxrsvc.exe","$src\broker\wxrsvc.c",'-ldbghelp'))
+  Run (@('-O2','-w') + $RetailFlags + @('-o',"$out\wxrsvc.exe","$src\broker\wxrsvc.c",'-ldbghelp','-lole32','-loleaut32','-luuid'))
+  $o = "$W\obj\wxrps"; New-Dirs $o
+  # run in obj\wxrps with plain file names: widl names the generated symbols and the #include after them
+  Push-Location $o
+  try { & widl -I "$deps\toolchain\x\mingw64\x86_64-w64-mingw32\include" -DWINBOOL=BOOL -m64 -h -H wxrps.h -p -P wxrps_p.c -u -U wxrps_i.c "$src\broker\wxrps.idl"
+        if ($LASTEXITCODE) { throw 'widl failed' } } finally { Pop-Location }
+  Run @('-shared','-O2','-s','-w','-D_WIN32_WINNT=0x0602','-DNTDDI_VERSION=0x06020000','-I',$o,'-o',"$out\wxrps.dll","$o\wxrps_p.c","$o\wxrps_i.c","$src\broker\wxrps.c","$src\broker\wxrps.def",'-lrpcrt4','-lole32','-luuid','-static-libgcc')
 }
 if ($Targets -contains 'dcomp') {
   $c = "$src\dcomp"; $o = "$W\obj\dcomp"; New-Dirs $o, "$out\dcomp"
@@ -115,7 +124,7 @@ if ($Targets -contains 'package') {
   Copy-Item "$out\wxrsetup\*" $pk -Recurse
   New-Dirs "$pk\msa"; Copy-Item "$out\msa\wxrsignin.exe" "$pk\msa"   # the optional sign-in component: wxrsetup components copies it into Layer
   Copy-Item "$out\layer\*" $pl -Recurse                                     # wxrpkg, Appx module, data, licences
-  Copy-Item "$out\sysdll\wxrsys.dll", "$out\wxrstub.dll", "$out\wxr.exe", "$out\wxrsvc.exe", "$out\wxruninstall.exe" $pl
+  Copy-Item "$out\sysdll\wxrsys.dll", "$out\wxrstub.dll", "$out\wxr.exe", "$out\wxrsvc.exe", "$out\wxruninstall.exe", "$out\wxrhandler.exe", "$out\wxrps.dll" $pl
   Copy-Item "$out\dcomp\dcomp.dll" "$pl\override"
   Copy-Item "$W\data\ordmap\*.txt" "$pl\ordmap"
   $n = (Get-ChildItem $pk -Recurse -File).Count; $mb = [math]::Round((Get-ChildItem $pk -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)

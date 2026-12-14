@@ -262,6 +262,7 @@ static HRESULT gdk_new(int kind, void **out)
     *out = o;
     return S_OK;
 }
+static void mmdev_patch_(void); /* wxraudio.inc */
 __declspec(dllexport) HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *outer, DWORD ctx, REFIID iid,
                                                       void **ppv)
 {
@@ -368,7 +369,13 @@ __declspec(dllexport) HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *
         }
         return REGDB_E_CLASSNOTREG;
     }
-    hr = f(clsid, outer, ctx, iid, ppv);
+    {
+        static F real;
+        if (!real) {
+            real = (F)ole32_real("CoCreateInstance");
+        }
+        hr = (real && com_implicit_mta() ? real : f)(clsid, outer, ctx, iid, ppv);
+    }
     if (FAILED(hr)) {
         HRESULT h2 = com_inproc(clsid, outer, iid, ppv, 0);
         if (h2 != REGDB_E_CLASSNOTREG) {
@@ -398,6 +405,14 @@ __declspec(dllexport) HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *
         }
     }
     slog("[com] CoCreateInstance(%s, ctx=%lx, iid=%s) -> 0x%08lX", a, ctx, b, (unsigned long)hr);
+
+    /* MMDeviceEnumerator: Win10 code asks Win7's endpoints for Win10 interfaces (wxraudio.inc mmdev_patch) */
+    {
+        static const GUID mmde = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
+        if (SUCCEEDED(hr) && IsEqualGUID(clsid, &mmde)) {
+            mmdev_patch_();
+        }
+    }
 
     return hr;
 }
@@ -456,7 +471,13 @@ __declspec(dllexport) HRESULT WINAPI CoGetClassObject(REFCLSID clsid, DWORD ctx,
         slog("[com] CoGetClassObject(WxrMFPropertyHandler)");
         return phcf_qi((void *)&g_phcf, iid, ppv);
     }
-    hr = f(clsid, ctx, srv, iid, ppv);
+    {
+        static F real; /* see ole32_real */
+        if (!real) {
+            real = (F)ole32_real("CoGetClassObject");
+        }
+        hr = (real && com_implicit_mta() ? real : f)(clsid, ctx, srv, iid, ppv);
+    }
     guid_str(clsid, a);
     guid_str(iid, b);
     if (FAILED(hr)) {

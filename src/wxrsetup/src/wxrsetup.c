@@ -424,6 +424,11 @@ static const struct {
    types: REGKEY    HKCU\... or HKLM\...      (key is deleted with its subtree)
           REGVALUE  HKCU\...|<value name>     (only that value is deleted)
           FILE      full path                 (file is deleted)
+          REGVALUEIF  HKCU\...|<name>|<data>  (the value is deleted only while it still holds <data>; name empty = the
+                                               default value: a shared key such as HKCU\Software\Classes\.msix)
+          REGKEYEMPTY HKCU\...                (the key's empty subkeys and then the key are deleted, only if empty)
+          REGKEYIF  HKCU\...|<name>|<data>    (the key and its subtree are deleted only while value <name> holds <data>:
+                                               a key someone else may own by then, such as a URL protocol's)
           DIR       full path                 (folder is removed if empty)
           ENVPATH   <variable>|<entry>        (that entry is removed from the user variable HKCU\Environment\<variable>) */
 static int env_get(const WCHAR *name, WCHAR *out, DWORD cap, DWORD *type);
@@ -444,6 +449,39 @@ static int split_hive(const WCHAR *data, HKEY *hive, const WCHAR **sub)
         return **sub != 0;
     }
     return 0;
+}
+/* deletes sub's empty subkeys, then sub itself if no values and no subkeys are left; never deletes data */
+static void reg_remove_if_empty(HKEY hive, const WCHAR *sub)
+{
+    HKEY k;
+    DWORD nsub = 0, nval = 0, i;
+    WCHAR names[16][256];
+    int nn = 0;
+    if (RegOpenKeyExW(hive, sub, 0, KEY_READ, &k)) {
+        return;
+    }
+    for (i = 0; nn < 16; i++) {
+        DWORD l = 256;
+        if (RegEnumKeyExW(k, i, names[nn], &l, NULL, NULL, NULL, NULL)) {
+            break;
+        }
+        nn++;
+    }
+    RegCloseKey(k);
+    for (i = 0; i < (DWORD)nn; i++) {
+        WCHAR c[1100];
+        _snwprintf(c, 1100, L"%ls\\%ls", sub, names[i]);
+        c[1099] = 0;
+        reg_remove_if_empty(hive, c);
+    }
+    if (RegOpenKeyExW(hive, sub, 0, KEY_READ, &k)) {
+        return;
+    }
+    RegQueryInfoKeyW(k, NULL, NULL, NULL, &nsub, NULL, NULL, &nval, NULL, NULL, NULL, NULL);
+    RegCloseKey(k);
+    if (!nsub && !nval && RegDeleteKeyW(hive, sub) == ERROR_SUCCESS) {
+        info(L"  removed empty registry key %ls", sub);
+    }
 }
 static int is_elevated(void);
 /* VxKex's own configuration tool: KexCfg.exe /EXE:"<path>" /ENABLE:0|1 (writes VxKex's IFEO entry for that exact
@@ -512,6 +550,87 @@ static int undo_entry(const WCHAR *type, const WCHAR *data)
         warn(L"footprint: could not remove registry value %ls (error %ld%ls)", data, r,
              r == ERROR_ACCESS_DENIED ? L", run as administrator" : L"");
         return 0;
+    }
+    if (!wcscmp(type, L"REGVALUEIF")) { /* a value in a shared key, deleted only while it is still WXR's */
+        WCHAR key[1024], *b1, *b2, cur[600];
+        HKEY hive, k;
+        const WCHAR *sub;
+        DWORD t, n = sizeof cur - sizeof(WCHAR);
+        LONG r;
+        lstrcpynW(key, data, 1024);
+        if (!(b1 = wcschr(key, '|')) || !(b2 = wcschr(b1 + 1, '|'))) {
+            warn(L"footprint: bad registry value '%ls'", data);
+            return 0;
+        }
+        *b1 = *b2 = 0;
+        if (!split_hive(key, &hive, &sub)) {
+            warn(L"footprint: bad registry value '%ls'", data);
+            return 0;
+        }
+        if (RegOpenKeyExW(hive, sub, 0, KEY_QUERY_VALUE, &k)) {
+            return 1; /* gone already */
+        }
+        memset(cur, 0, sizeof cur);
+        r = RegQueryValueExW(k, b1[1] ? b1 + 1 : NULL, NULL, &t, (BYTE *)cur, &n);
+        RegCloseKey(k);
+        if (r || t != REG_SZ || lstrcmpiW(cur, b2 + 1)) {
+            info(L"  kept registry value %ls (no longer WXR's)", key);
+            return 1;
+        }
+        r = RegDeleteKeyValueW(hive, sub, b1[1] ? b1 + 1 : NULL);
+        if (r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND) {
+            info(L"  removed registry value %ls|%ls", key, b1 + 1);
+            return 1;
+        }
+        warn(L"footprint: could not remove registry value %ls (error %ld)", data, r);
+        return 0;
+    }
+    if (!wcscmp(type, L"REGKEYIF")) { /* a key WXR made but that someone may take over: removed while still WXR's */
+        WCHAR key[1024], *b1, *b2, cur[600];
+        HKEY hive, k;
+        const WCHAR *sub;
+        DWORD t, n = sizeof cur - sizeof(WCHAR);
+        LONG r;
+        lstrcpynW(key, data, 1024);
+        if (!(b1 = wcschr(key, '|')) || !(b2 = wcschr(b1 + 1, '|'))) {
+            warn(L"footprint: bad registry key '%ls'", data);
+            return 0;
+        }
+        *b1 = *b2 = 0;
+        if (!split_hive(key, &hive, &sub)) {
+            warn(L"footprint: bad registry key '%ls'", data);
+            return 0;
+        }
+        if (RegOpenKeyExW(hive, sub, 0, KEY_QUERY_VALUE, &k)) {
+            return 1; /* gone already */
+        }
+        memset(cur, 0, sizeof cur);
+        r = RegQueryValueExW(k, b1 + 1, NULL, &t, (BYTE *)cur, &n);
+        RegCloseKey(k);
+        if (r || t != REG_SZ || lstrcmpiW(cur, b2 + 1)) {
+            info(L"  kept registry key %ls (no longer WXR's)", key);
+            return 1;
+        }
+        r = RegDeleteTreeW(hive, sub);
+        if (r == ERROR_SUCCESS) {
+            r = RegDeleteKeyW(hive, sub);
+        }
+        if (r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND) {
+            info(L"  removed registry key %ls", key);
+            return 1;
+        }
+        warn(L"footprint: could not remove registry key %ls (error %ld)", key, r);
+        return 0;
+    }
+    if (!wcscmp(type, L"REGKEYEMPTY")) { /* a shared key WXR may have created: removed only when nothing is in it */
+        HKEY hive = NULL;
+        const WCHAR *sub = NULL;
+        if (!split_hive(data, &hive, &sub)) {
+            warn(L"footprint: bad registry key '%ls'", data);
+            return 0;
+        }
+        reg_remove_if_empty(hive, sub);
+        return 1;
     }
     if (!wcscmp(type, L"REGKEY")) {
         HKEY hive = NULL;

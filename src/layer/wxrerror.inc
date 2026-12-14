@@ -84,7 +84,19 @@ __declspec(dllexport) HRESULT WINAPI GetRestrictedErrorInfo(IUnknown **out)
     if (!f) {
         f = (F)err_real("GetRestrictedErrorInfo");
     }
+    /* combase always writes *out (NULL with S_FALSE when there is none); VxKex's can return success without writing
+       it, and IL2CPP passes an uninitialized pointer and uses it on any non-failure HRESULT */
+    if (!out) {
+        return E_POINTER;
+    }
+    *out = NULL;
     hr = f ? f(out) : E_NOTIMPL;
+    if (hr != S_OK) {
+        *out = NULL;
+        if (SUCCEEDED(hr)) {
+            hr = S_FALSE;
+        }
+    }
     if (on < 0) {
         on = GetEnvironmentVariableA("WXR_LOGERR", NULL, 0) ? 1 : 0;
     }

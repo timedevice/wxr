@@ -1,0 +1,4 @@
+LIBRARY wxrps.dll
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

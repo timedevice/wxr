@@ -33,6 +33,13 @@ typedef struct DSurf {
     /* tex opened on cdev (shared handle): what BeginDraw(ID3D11Texture2D) hands a client device */
     ID3D11Texture2D *ctex;
     LONG gen; /* the primary device generation tex/dc/bmp were made on (dc_dev_recover) */
+    /* swap-chain content (Visual::SetContent with a composition swap chain, i.e. SwapChainPanel): the swap chain
+       (wxrsys stand-in, referenced), its shared texture opened on the primary device, the frame last copied */
+    IUnknown *sc;
+    ID3D11Texture2D *sctex;
+    IDXGIKeyedMutex *sckm;
+    HANDLE schd;
+    LONG scframe;
 } DSurf;
 /* the surface whose pixels a composition surface shows: itself, or the one XAML attached to it as a wrapper; NULL if
    o is no drawing surface */
@@ -76,6 +83,15 @@ static void ds_free_gpu(DSurf *s)
         ID3D11Texture2D_Release(s->ctex);
         s->ctex = NULL;
     }
+    if (s->sckm) {
+        IDXGIKeyedMutex_Release(s->sckm);
+        s->sckm = NULL;
+    }
+    if (s->sctex) {
+        ID3D11Texture2D_Release(s->sctex);
+        s->sctex = NULL;
+    }
+    s->schd = NULL;
 }
 /* A8 (alpha-only) surfaces are backed by BGRA textures: XAML renders text into A8 masks, and D2D drawing into an A8
    target crashed the NVIDIA driver's worker thread (Clock). The alpha channel carries the coverage, which is all a
@@ -84,7 +100,17 @@ static DXGI_FORMAT ds_texfmt(DSurf *s)
 {
     return s->fmt == DXGI_FORMAT_A8_UNORM ? DXGI_FORMAT_B8G8R8A8_UNORM : s->fmt;
 }
+static HRESULT ds_ensure_tex(DSurf *s);
+static void ds_sc_sync(DSurf *s);
+/* the surface's texture, bitmap and context on the primary device; for swap-chain content also the latest frame */
 static HRESULT ds_ensure(DSurf *s)
+{
+    if (s->sc) {
+        ds_sc_sync(s);
+    }
+    return ds_ensure_tex(s);
+}
+static HRESULT ds_ensure_tex(DSurf *s)
 {
     DcDev *d = dc_dev();
     D3D11_TEXTURE2D_DESC td;
@@ -162,9 +188,13 @@ static HRESULT ds_ensure(DSurf *s)
     }
     return hr;
 }
+static void ds_sc_forget(DSurf *s);
 static void ds_destroy(CObj *o)
 {
     DSurf *s = (DSurf *)o;
+    if (s->sc) {
+        ds_sc_forget(s);
+    }
     ds_free_gpu(s);
     if (s->fwd) {
         comp_release(s->fwd);
@@ -219,6 +249,163 @@ CObj *dc_surface_from_unknown(IUnknown *u)
     o = ((CView *)p)->obj;
     wxr_Release(p);
     return (o && o->cls >= 0 && comp_is_a(o->cls, CLS_CompositionDrawingSurface)) ? o : NULL;
+}
+
+/* ---- swap-chain content ----
+   Win7 has no composition swap chains: wxrsys stands in with a window swap chain, and on each Present copies its
+   back buffer into a keyed-mutex shared texture (key 1 = ours to read, 0 = its to write) and calls ds_sc_presented.
+   The surface copies the latest frame into its own texture when drawn, so the renderer sees an ordinary surface. */
+typedef HRESULT(WINAPI *PScShare_)(void *sc, void(WINAPI *cb)(void *), void *ctx, HANDLE *h, UINT *w, UINT *hgt,
+                                   UINT *fmt, UINT *alpha, LONG *frame);
+static PScShare_ sc_share_fn(void)
+{
+    static PScShare_ f;
+    static LONG looked;
+    if (!InterlockedExchange(&looked, 1)) {
+        HMODULE m = GetModuleHandleW(L"wxrsys.dll");
+        f = m ? (PScShare_)(void *)GetProcAddress(m, "WxrSwapChainShare") : NULL;
+    }
+    return f;
+}
+void dc_repaint_comp(CObj *comp); /* dcomp_render.c */
+/* on the app's render thread, inside the swap chain's lock: only a repaint request */
+static void WINAPI ds_sc_presented(void *ctx)
+{
+    dc_repaint_comp(((DSurf *)ctx)->o.comp);
+}
+static void ds_sc_sync(DSurf *s)
+{
+    PScShare_ share = sc_share_fn();
+    DcDev *d = dc_dev();
+    HANDLE h = NULL;
+    UINT w = 0, hg = 0, fmt = 0, am = 0;
+    LONG fr = 0;
+    if (!share || !d || FAILED(share(s->sc, NULL, NULL, &h, &w, &hg, &fmt, &am, &fr))) {
+        return;
+    }
+    if (w && hg && fmt && ((int)w != s->w || (int)hg != s->h || (DXGI_FORMAT)fmt != s->fmt)) {
+        ds_free_gpu(s);
+        s->w = (int)w;
+        s->h = (int)hg;
+        s->fmt = (DXGI_FORMAT)fmt;
+        s->pixfmt = (int)fmt;
+        s->valid = 0;
+    }
+    if (!h || FAILED(ds_ensure_tex(s))) {
+        return;
+    }
+    if (!s->sctex || s->schd != h) {
+        HRESULT hr;
+        if (s->sckm) {
+            IDXGIKeyedMutex_Release(s->sckm);
+            s->sckm = NULL;
+        }
+        if (s->sctex) {
+            ID3D11Texture2D_Release(s->sctex);
+            s->sctex = NULL;
+        }
+        s->schd = h;
+        hr = ID3D11Device_OpenSharedResource(d->d3d, h, &IID_ID3D11Texture2D, (void **)&s->sctex);
+        if (SUCCEEDED(hr)) {
+            hr = ID3D11Texture2D_QueryInterface(s->sctex, &IID_IDXGIKeyedMutex, (void **)&s->sckm);
+        }
+        comp_log("swap-chain surface %p: shared texture %p opened -> 0x%08lX (%dx%d fmt %d)\n", (void *)s, (void *)h,
+                 (unsigned long)hr, s->w, s->h, (int)s->fmt);
+        if (FAILED(hr)) {
+            return;
+        }
+    }
+    if (fr != s->scframe && s->sckm && IDXGIKeyedMutex_AcquireSync(s->sckm, 1, 0) == S_OK) {
+        ID3D11DeviceContext *cx = NULL;
+        D3D11_TEXTURE2D_DESC td;
+        D3D11_BOX box;
+        ID3D11Texture2D_GetDesc(s->sctex, &td);
+        box.left = 0;
+        box.top = 0;
+        box.front = 0;
+        box.right = (UINT)s->w < td.Width ? (UINT)s->w : td.Width;
+        box.bottom = (UINT)s->h < td.Height ? (UINT)s->h : td.Height;
+        box.back = 1;
+        ID3D11Device_GetImmediateContext(d->d3d, &cx);
+        if (cx) {
+            ID3D11DeviceContext_CopySubresourceRegion(cx, (ID3D11Resource *)s->tex, 0, 0, 0, 0,
+                                                      (ID3D11Resource *)s->sctex, 0, &box);
+            ID3D11DeviceContext_Release(cx);
+        }
+        IDXGIKeyedMutex_ReleaseSync(s->sckm, 0);
+        s->scframe = fr;
+        s->valid = 1;
+        s->version++;
+    }
+}
+/* one surface per swap chain (XAML sets the same one again on many visuals and after resizes); weak entries */
+static SRWLOCK g_scs_lock = SRWLOCK_INIT;
+static DSurf *g_scs[16];
+/* last reference gone: no more callbacks (the swap chain's lock orders this after any running one), then let go */
+static void ds_sc_forget(DSurf *s)
+{
+    PScShare_ share = sc_share_fn();
+    int i;
+    AcquireSRWLockExclusive(&g_scs_lock);
+    for (i = 0; i < 16; i++) {
+        if (g_scs[i] == s) {
+            g_scs[i] = NULL;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_scs_lock);
+    if (share) {
+        share(s->sc, NULL, s, NULL, NULL, NULL, NULL, NULL, NULL);
+    }
+    IUnknown_Release(s->sc);
+    s->sc = NULL;
+}
+CObj *dc_surface_from_swapchain(CObj *comp, IUnknown *sc)
+{
+    PScShare_ share = sc_share_fn();
+    UINT w = 0, hg = 0, fmt = 0, am = 0;
+    LONG fr = 0;
+    DSurf *s = NULL;
+    CObj *o;
+    int i;
+    if (!share || FAILED(share(sc, NULL, NULL, NULL, &w, &hg, &fmt, &am, &fr))) {
+        return NULL;
+    }
+    AcquireSRWLockExclusive(&g_scs_lock);
+    for (i = 0; i < 16; i++) {
+        if (g_scs[i] && g_scs[i]->sc == sc && g_scs[i]->o.comp == comp) {
+            s = g_scs[i];
+            comp_addref(&s->o);
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_scs_lock);
+    if (s) {
+        return &s->o;
+    }
+    o = comp_new(CLS_CompositionDrawingSurface, comp);
+    if (!o) {
+        return NULL;
+    }
+    s = (DSurf *)o;
+    s->w = (int)w;
+    s->h = (int)hg;
+    s->fmt = fmt ? (DXGI_FORMAT)fmt : DXGI_FORMAT_B8G8R8A8_UNORM;
+    s->pixfmt = (int)s->fmt;
+    s->am = am == DXGI_ALPHA_MODE_PREMULTIPLIED ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_IGNORE;
+    s->scframe = fr;
+    s->sc = sc;
+    IUnknown_AddRef(sc);
+    share(sc, ds_sc_presented, s, NULL, NULL, NULL, NULL, NULL, NULL);
+    AcquireSRWLockExclusive(&g_scs_lock);
+    for (i = 0; i < 16; i++) {
+        if (!g_scs[i]) {
+            g_scs[i] = s;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_scs_lock);
+    comp_log("swap-chain surface %p for swap chain %p: %ux%u fmt %u alpha %u\n", (void *)s, (void *)sc, w, hg, fmt, am);
+    return o;
 }
 
 /* A8 <-> BGRA pair in wxrsys (WxrDx_PairA8): where Direct2D refuses A8 bitmaps (VBoxSVGA, feature level 9), wxrsys

@@ -2516,6 +2516,17 @@ typedef struct ScT {
     HWND wnd;
     UINT srcw, srch, latency;
     float mtx[6];
+    /* the share dcomp draws from (WxrSwapChainShare): each Present copies the back buffer into a keyed-mutex shared
+       texture (key 0 = ours to write, 1 = dcomp's to read), then calls dcomp back */
+    UINT alpha, fmt0;
+    CRITICAL_SECTION cs;
+    int share;
+    void *shtex, *shkm;
+    HANDLE shh;
+    UINT shw, shhgt, shfmt;
+    volatile LONG frame;
+    void(WINAPI *cb)(void *);
+    void *cbctx;
 } ScT;
 static const GUID IID_DXGISwapChain_ = {0x310d36a0, 0xd2e7, 0x4c0a, {0xaa, 0x04, 0x6a, 0x9d, 0x23, 0xb8, 0x88, 0x6a}};
 static const GUID IID_DXGISwapChain1_ = {0x790a45f7, 0x0d42, 0x4876, {0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa}};
@@ -2530,7 +2541,11 @@ static HRESULT WINAPI sct_qi(ScT *t, REFIID r, void **o)
         return E_POINTER;
     }
     static const GUID unk = {0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
-    if (IsEqualGUID(r, &unk) || IsEqualGUID(r, &IID_DXGIObject_) || IsEqualGUID(r, &IID_DXGIDevSubObj_) ||
+    /* {B02D7A1A}: system XAML's SwapChainPanel/SwapChainBackgroundPanel::SetSwapChain only test that a composition
+       swap chain answers it (nothing is called through it), and refuse the swap chain otherwise */
+    static const GUID xaml_check = {0xb02d7a1a, 0x05e0, 0x4a71, {0x8e, 0xf4, 0x5c, 0x5b, 0xbf, 0x47, 0x50, 0x86}};
+    if (IsEqualGUID(r, &unk) || IsEqualGUID(r, &xaml_check) || IsEqualGUID(r, &IID_DXGIObject_) ||
+        IsEqualGUID(r, &IID_DXGIDevSubObj_) ||
         IsEqualGUID(r, &IID_DXGISwapChain_) || IsEqualGUID(r, &IID_DXGISwapChain1_) ||
         IsEqualGUID(r, &IID_DXGISwapChain2_) || IsEqualGUID(r, &IID_DXGISwapChain3_) ||
         IsEqualGUID(r, &IID_DXGISwapChain4_)) {
@@ -2561,10 +2576,26 @@ static ULONG WINAPI sct_ar(ScT *t)
 {
     return (ULONG)InterlockedIncrement(&t->ref);
 }
+static void sct_share_free(ScT *t)
+{
+    if (t->shkm) {
+        wxr_Release(t->shkm);
+        t->shkm = NULL;
+    }
+    if (t->shtex) {
+        wxr_Release(t->shtex);
+        t->shtex = NULL;
+    }
+    t->shh = NULL;
+}
 static ULONG WINAPI sct_rl(ScT *t)
 {
     LONG n = InterlockedDecrement(&t->ref);
     if (!n) {
+        EnterCriticalSection(&t->cs);
+        sct_share_free(t);
+        LeaveCriticalSection(&t->cs);
+        DeleteCriticalSection(&t->cs);
         dx_release_real(t->real);
         if (t->wnd) {
             PostMessageW(t->wnd, WM_CLOSE, 0, 0);
@@ -2663,6 +2694,18 @@ static HRESULT WINAPI sct_resize1(ScT *t, UINT n, UINT w, UINT h, UINT fmt, UINT
     }
     return hr;
 }
+/* ResizeBuffers: the source size follows the buffers (SetSourceSize may shrink it again afterwards) */
+static HRESULT WINAPI sct_resize(ScT *t, UINT n, UINT w, UINT h, UINT fmt, UINT flags)
+{
+    HRESULT hr = dxgi_sc_ResizeBuffers(t->real, n, w, h, fmt, flags & ~0x840u);
+    slog("[dx] composition swap chain %p: ResizeBuffers(%u, %ux%u, fmt %u) -> 0x%08lX", (void *)t, n, w, h, fmt,
+         (unsigned long)hr);
+    if (SUCCEEDED(hr) && w && h) {
+        t->srcw = w;
+        t->srch = h;
+    }
+    return hr;
+}
 static HRESULT WINAPI sct_hdr(ScT *t, UINT type, UINT size, void *data)
 {
     (void)t;
@@ -2670,7 +2713,139 @@ static HRESULT WINAPI sct_hdr(ScT *t, UINT type, UINT size, void *data)
     (void)data;
     return type == 0 ? S_OK : 0x887A0004;
 }
+/* D3D11 by vtable slot (the layer has no D3D headers): ID3D11Texture2D 3 GetDevice, 10 GetDesc; ID3D11Device 5
+   CreateTexture2D, 40 GetImmediateContext; ID3D11DeviceContext 47 CopyResource, 57 ResolveSubresource;
+   IDXGIKeyedMutex 8 AcquireSync, 9 ReleaseSync; IDXGISwapChain 9 GetBuffer. A D3D11_TEXTURE2D_DESC is 11 UINTs:
+   Width Height MipLevels ArraySize Format SampleCount SampleQuality Usage BindFlags CPUAccessFlags MiscFlags. */
+static const GUID IID_DXGIKeyedMutex_ = {0x9d8e1289, 0xd7b3, 0x465f, {0x81, 0x26, 0x25, 0x0e, 0x34, 0x9a, 0xf8, 0x5d}};
+/* before the real Present (a DISCARD back buffer is undefined after it): back buffer -> shared texture, when dcomp
+   has read the previous frame (key 0 free); else this frame is skipped */
+static void sct_publish(ScT *t)
+{
+    void *bb = NULL, *dev = NULL, *cx = NULL;
+    UINT d[11];
+    if (!t->share) {
+        return;
+    }
+    EnterCriticalSection(&t->cs);
+    if (FAILED(WXR_SLOT(t->real, 9, HRESULT(WINAPI *)(void *, UINT, const GUID *, void **))(t->real, 0,
+                                                                                            &IID_D3D11Tex2D_, &bb)) ||
+        !bb) {
+        goto out;
+    }
+    WXR_SLOT(bb, 10, void(WINAPI *)(void *, UINT *))(bb, d);
+    WXR_SLOT(bb, 3, void(WINAPI *)(void *, void **))(bb, &dev);
+    if (!dev) {
+        goto out;
+    }
+    if (!t->shtex || t->shw != d[0] || t->shhgt != d[1] || t->shfmt != d[4]) {
+        /* single-sampled, DEFAULT usage, SHADER_RESOURCE | RENDER_TARGET, SHARED_KEYEDMUTEX */
+        UINT nd[11] = {d[0], d[1], 1, 1, d[4], 1, 0, 0, 0x28, 0, 0x100};
+        HRESULT hr;
+        sct_share_free(t);
+        hr = WXR_SLOT(dev, 5, HRESULT(WINAPI *)(void *, const UINT *, const void *, void **))(dev, nd, NULL,
+                                                                                          &t->shtex);
+        if (SUCCEEDED(hr) && t->shtex) {
+            void *res = NULL;
+            if (SUCCEEDED(wxr_QueryInterface(t->shtex, &IID_DXGIResource_, &res)) && res) {
+                dxgi_res_GetSharedHandle(res, &t->shh);
+                wxr_Release(res);
+            }
+            wxr_QueryInterface(t->shtex, &IID_DXGIKeyedMutex_, &t->shkm);
+        }
+        slog("[dx] composition swap chain %p: shared texture %ux%u fmt %u -> 0x%08lX handle %p", (void *)t, d[0], d[1],
+             d[4], (unsigned long)hr, (void *)t->shh);
+        if (!t->shh || !t->shkm) {
+            sct_share_free(t);
+            goto out;
+        }
+        t->shw = d[0];
+        t->shhgt = d[1];
+        t->shfmt = d[4];
+    }
+    if (WXR_SLOT(t->shkm, 8, HRESULT(WINAPI *)(void *, UINT64, DWORD))(t->shkm, 0, 0) == S_OK) {
+        WXR_SLOT(dev, 40, void(WINAPI *)(void *, void **))(dev, &cx);
+        if (cx) {
+            if (d[5] > 1) {
+                WXR_SLOT(cx, 57, void(WINAPI *)(void *, void *, UINT, void *, UINT, UINT))(cx, t->shtex, 0, bb, 0,
+                                                                                         d[4]);
+            } else {
+                WXR_SLOT(cx, 47, void(WINAPI *)(void *, void *, void *))(cx, t->shtex, bb);
+            }
+            wxr_Release(cx);
+        }
+        WXR_SLOT(t->shkm, 9, HRESULT(WINAPI *)(void *, UINT64))(t->shkm, 1);
+        InterlockedIncrement(&t->frame);
+        if (t->cb) {
+            t->cb(t->cbctx);
+        }
+    }
+out:
+    if (dev) {
+        wxr_Release(dev);
+    }
+    if (bb) {
+        wxr_Release(bb);
+    }
+    LeaveCriticalSection(&t->cs);
+}
+static HRESULT WINAPI sct_present(ScT *t, UINT sync, UINT flags)
+{
+    if (!(flags & 1)) { /* DXGI_PRESENT_TEST */
+        sct_publish(t);
+    }
+    return WXR_SLOT(t->real, 8, HRESULT(WINAPI *)(void *, UINT, UINT))(t->real, sync, flags);
+}
+static HRESULT WINAPI sct_present1(ScT *t, UINT sync, UINT flags, const void *params)
+{
+    if (!(flags & 1)) {
+        sct_publish(t);
+    }
+    return WXR_SLOT(t->real, 22, HRESULT(WINAPI *)(void *, UINT, UINT, const void *))(t->real, sync, flags, params);
+}
 static const void *g_sct_vt[41];
+/* dcomp (Visual::SetContent with a composition swap chain): what to draw. Turns the share on; cb (with ctx) is called
+   after each published frame, cb NULL with the same ctx stops that. h is NULL until the first Present. */
+__declspec(dllexport) HRESULT WINAPI WxrSwapChainShare(void *sc, void(WINAPI *cb)(void *), void *ctx, HANDLE *h,
+                                                       UINT *w, UINT *hgt, UINT *fmt, UINT *alpha, LONG *frame)
+{
+    ScT *t = (ScT *)sc;
+    if (!t || t->vt != (const void *const *)g_sct_vt) {
+        return E_NOINTERFACE;
+    }
+    EnterCriticalSection(&t->cs);
+    if (!t->share) {
+        t->share = 1;
+        slog("[dx] composition swap chain %p is drawn by dcomp (%ux%u)", (void *)t, t->srcw, t->srch);
+    }
+    if (cb) {
+        t->cb = cb;
+        t->cbctx = ctx;
+    } else if (ctx && t->cbctx == ctx) {
+        t->cb = NULL;
+        t->cbctx = NULL;
+    }
+    if (h) {
+        *h = t->shh;
+    }
+    if (w) {
+        *w = t->shh && t->srcw > t->shw ? t->shw : t->srcw;
+    }
+    if (hgt) {
+        *hgt = t->shh && t->srch > t->shhgt ? t->shhgt : t->srch;
+    }
+    if (fmt) {
+        *fmt = t->shh ? t->shfmt : t->fmt0;
+    }
+    if (alpha) {
+        *alpha = t->alpha;
+    }
+    if (frame) {
+        *frame = t->frame;
+    }
+    LeaveCriticalSection(&t->cs);
+    return S_OK;
+}
 static HRESULT sct_wrap(void *real, HWND wnd, UINT w, UINT h, void **o)
 {
     static LONG init;
@@ -2683,6 +2858,9 @@ static HRESULT sct_wrap(void *real, HWND wnd, UINT w, UINT h, void **o)
         g_sct_vt[0] = (void *)sct_qi;
         g_sct_vt[1] = (void *)sct_ar;
         g_sct_vt[2] = (void *)sct_rl;
+        g_sct_vt[8] = (void *)sct_present;
+        g_sct_vt[13] = (void *)sct_resize;
+        g_sct_vt[22] = (void *)sct_present1;
         g_sct_vt[29] = (void *)sct_set_src;
         g_sct_vt[30] = (void *)sct_get_src;
         g_sct_vt[31] = (void *)sct_set_lat;
@@ -2714,6 +2892,7 @@ static HRESULT sct_wrap(void *real, HWND wnd, UINT w, UINT h, void **o)
     t->latency = 1;
     t->mtx[0] = 1.0f;
     t->mtx[3] = 1.0f;
+    InitializeCriticalSection(&t->cs);
     *o = t;
     return S_OK;
 }
@@ -2752,6 +2931,10 @@ static HRESULT WINAPI sc2_hook(void *f, void *dev, const UINT *d, void *out, voi
         void *real = *sc;
         *sc = NULL;
         hr = sct_wrap(real, w, d[0], d[1], sc);
+        if (SUCCEEDED(hr)) {
+            ((ScT *)*sc)->alpha = d[10];
+            ((ScT *)*sc)->fmt0 = d[2];
+        }
     }
     slog("[dx] CreateSwapChainForComposition(%ux%u fmt %u alpha %u): Win7 refuses; stand-in on hidden window %p -> "
          "0x%08lX",

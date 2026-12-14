@@ -1,0 +1,18 @@
+/* wxrps.idl - the proxy/stub of IApplicationActivationManager, so a process can call the broker's
+   ApplicationActivationManager (wxrexec.inc) out of process, as on Windows 10 (where OneCoreUAPCommonProxyStub.dll
+   holds it: a Windows 10 build that imports combase, which plain Windows 7 processes do not have). The declaration is
+   the SDK's (shobjidl.idl), under another name so the generated header does not clash with shobjidl.h; widl generates
+   the proxy code (build.ps1 broker), wxrps.c makes it a DLL. wxr sync registers Interface\{2E941141...} with
+   ProxyStubClsid32 = the same GUID (MIDL's default: the first interface's IID is the proxy's CLSID). */
+import "shobjidl.idl";
+
+[object, uuid(2e941141-7f97-4756-ba1d-9decde894a3d), pointer_default(unique)]
+interface IWxrApplicationActivationManager : IUnknown
+{
+    HRESULT ActivateApplication([in] LPCWSTR appUserModelId, [in, unique] LPCWSTR arguments,
+                                [in] ACTIVATEOPTIONS options, [out] DWORD *processId);
+    HRESULT ActivateForFile([in] LPCWSTR appUserModelId, [in] IShellItemArray *itemArray, [in, unique] LPCWSTR verb,
+                            [out] DWORD *processId);
+    HRESULT ActivateForProtocol([in] LPCWSTR appUserModelId, [in] IShellItemArray *itemArray,
+                                [out] DWORD *processId);
+}

@@ -1094,8 +1094,28 @@ HRESULT STDMETHODCALLTYPE dcV_SetContent(void *This, IUnknown *content)
     if (!surf) {
         void *p = NULL;
         if (SUCCEEDED(IUnknown_QueryInterface(content, &IID_IDXGISwapChain1, &p)) && p) {
+            /* a composition swap chain (SwapChainPanel): a surface that shows its frames (dcomp_surface.c) */
+            CObj *scs = dc_surface_from_swapchain(v->o.comp, (IUnknown *)p);
             wxr_Release(p);
-            return dc_stub("Visual", 15, "SetContent(swap chain) is not drawn (SwapChainPanel unsupported)", S_OK);
+            if (!scs) {
+                return dc_stub("Visual", 15, "SetContent(swap chain): not a WXR composition swap chain", S_OK);
+            }
+            if (!x->surfbrush) {
+                x->surfbrush = comp_new(CLS_CompositionSurfaceBrush, v->o.comp);
+                if (!x->surfbrush) {
+                    comp_release(scs);
+                    return E_OUTOFMEMORY;
+                }
+                ((SBrush *)x->surfbrush)->stretch = 0;
+                ((SBrush *)x->surfbrush)->hr = ((SBrush *)x->surfbrush)->vr = 0.0f;
+            }
+            comp_assign(&((SBrush *)x->surfbrush)->surface, scs);
+            comp_release(scs);
+            if (sp->brush != x->surfbrush) {
+                comp_assign(&sp->brush, x->surfbrush);
+            }
+            INVALIDATE(&v->o);
+            return S_OK;
         }
         {
             char g[40];

@@ -109,6 +109,8 @@ HRESULT dc_surface_qi_extra(CObj *o, REFIID r, void **p);
 HRESULT dc_target_qi_extra(CObj *o, REFIID r, void **p);
 CObj *dc_create_surface(CObj *comp, int w, int h, DXGI_FORMAT fmt, DXGI_ALPHA_MODE am, int virt);
 CObj *dc_surface_from_unknown(IUnknown *u);
+CObj *dc_surface_from_swapchain(CObj *comp, IUnknown *sc); /* new reference; NULL if not a WXR stand-in */
+void dc_repaint_comp(CObj *comp);                           /* any thread: repaint the compositor's targets */
 CObj *dc_create_target(CObj *comp, HWND hwnd, BOOL topmost);
 void dc_target_set_root(CObj *target, Visual *root);
 void dc_note_visual(Visual *v, int created); /* registry of interop visuals (root fallback heuristic) */

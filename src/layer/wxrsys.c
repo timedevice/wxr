@@ -268,12 +268,22 @@ __declspec(dllexport) void *WINAPI GetManagedRuntimeService(const GUID *id, void
     RaiseException(0x505, 0, 0, NULL);
     return NULL;
 }
+/* the broker's activation record for this process (wxrshell.inc), from WXR_ACTIVATION; the variable is removed so the
+   app's own child processes do not inherit it */
+static DWORD g_act_id;
 BOOL WINAPI DllMain(HINSTANCE h, DWORD r, LPVOID x)
 {
     (void)x;
     if (r == DLL_PROCESS_ATTACH) {
         char *s;
         g_self = h;
+        {
+            WCHAR v[16];
+            if (GetEnvironmentVariableW(L"WXR_ACTIVATION", v, 16) && v[0]) {
+                g_act_id = wcstoul(v, NULL, 10);
+                SetEnvironmentVariableW(L"WXR_ACTIVATION", NULL);
+            }
+        }
         if (GetModuleFileNameA(h, g_logpath, MAX_PATH - 12) && (s = strrchr(g_logpath, '\\'))) {
             strcpy(s, "\\wxrsys.log");
         } else {

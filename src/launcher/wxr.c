@@ -4,6 +4,7 @@
    environment.ini (<root>\Layer\wxr.exe), else C:\WXR. Errors are shown in a message box (no console). Exit code 0 =
    started. */
 #define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0601
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +15,7 @@ static void fail(const char *m)
 }
 #include <objbase.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <stdlib.h>
 #include "wxrpri.inc"
 
@@ -23,6 +25,7 @@ static void fail(const char *m)
      <root>\ProgramData\Shell\<AUMID>.ico   from Square44x44Logo's targetsize PNGs (altform-unplated preferred, as Win10's taskbar)
      Start menu: %APPDATA%\Microsoft\Windows\Start Menu\Programs\WXR\<DisplayName>.lnk -> wxr.exe activate <AUMID>,
                  with System.AppUserModel.ID = AUMID so the taskbar groups/pins it with the app's windows.
+     File types: every app's FileTypeAssociations as Windows 10 registers them (wxrassoc.inc).
    Entries of apps no longer registered are removed. Paths outside the root go to footprint.txt (tier "state"). */
 static int xml_attr(const char *tag, const char *attr, char *out, size_t cap)
 {
@@ -64,6 +67,32 @@ static char *read_all(const WCHAR *p, DWORD *n)
         *n = rd;
     }
     return b;
+}
+/* uri has the form scheme:... and HKCR\<scheme> is the protocol of the app aumid (wxrassoc.inc writes it) */
+static int uri_for_app(const WCHAR *uri, const WCHAR *aumid)
+{
+    WCHAR key[200], cur[400];
+    DWORD n = sizeof cur - sizeof(WCHAR), t;
+    HKEY k;
+    int i;
+    LONG r;
+    for (i = 0; uri[i] && uri[i] != L':' && i < 90; i++) {
+        if (!iswalnum(uri[i]) && uri[i] != L'-' && uri[i] != L'+' && uri[i] != L'.') {
+            return 0;
+        }
+    }
+    if (uri[i] != L':' || i < 2) { /* "C:\..." is a path */
+        return 0;
+    }
+    _snwprintf(key, 200, L"%.*ls\\Application", i, uri);
+    key[199] = 0;
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, key, 0, KEY_QUERY_VALUE, &k)) {
+        return 0;
+    }
+    memset(cur, 0, sizeof cur);
+    r = RegQueryValueExW(k, L"AppUserModelId", NULL, &t, (BYTE *)cur, &n);
+    RegCloseKey(k);
+    return !r && t == REG_SZ && !lstrcmpiW(cur, aumid);
 }
 static void footprint(const WCHAR *root, const char *type, const WCHAR *data)
 {
@@ -256,6 +285,22 @@ static void clean_name(WCHAR *s)
         }
     }
 }
+/* a name for an app whose display name does not resolve: "Microsoft.WindowsAlarms" -> "Windows Alarms" (out: 260) */
+static void pretty_pkg_name(const WCHAR *name, WCHAR *disp)
+{
+    const WCHAR *last = wcsrchr(name, L'.');
+    int o = 0;
+    last = last ? last + 1 : name;
+    for (; *last && o < 250; last++) {
+        if (o && *last >= L'A' && *last <= L'Z' && last[-1] >= L'a' && last[-1] <= L'z') {
+            disp[o++] = L' ';
+        }
+        disp[o++] = *last;
+    }
+    disp[o] = 0;
+}
+#include "wxrclsid.inc"
+#include "wxrassoc.inc" /* file type associations (part of wxr sync) */
 static int do_sync(const char *root8, const char *self8)
 {
     WCHAR root[MAX_PATH], self[MAX_PATH], user[128], regf[MAX_PATH], shelld[MAX_PATH], menu[MAX_PATH], listf[MAX_PATH];
@@ -337,16 +382,7 @@ static int do_sync(const char *root8, const char *self8)
             _snwprintf(aumid, 400, L"%ls!%ls", fam, a);
             /* unresolved: "Microsoft.WindowsAlarms" -> "Windows Alarms" */
             if (!dn[0] || !wxr_pri_text(loc, dn, disp, 260)) {
-                const WCHAR *last = wcsrchr(name, L'.');
-                int o = 0;
-                last = last ? last + 1 : name;
-                for (; *last && o < 250; last++) {
-                    if (o && *last >= L'A' && *last <= L'Z' && last[-1] >= L'a' && last[-1] <= L'z') {
-                        disp[o++] = L' ';
-                    }
-                    disp[o++] = *last;
-                }
-                disp[o] = 0;
+                pretty_pkg_name(name, disp);
             }
             /* icon folders: the package, then its resource packs (same name and version, registered) */
             lstrcpyW(dirs[nd++], loc);
@@ -523,6 +559,7 @@ static int do_sync(const char *root8, const char *self8)
             FindClose(h);
         }
     }
+    as_sync(root, self, keys);
     CoUninitialize();
     free(keys);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
@@ -537,7 +574,8 @@ static void pipe_name(char *out, size_t cap)
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int show)
 {
-    char self[MAX_PATH], dir[MAX_PATH], root[MAX_PATH], pn[100], req[4096], reply[1024], msg[1400], *s;
+    char self[MAX_PATH], dir[MAX_PATH], root[MAX_PATH], pn[100], reply[1024], msg[1400], *s;
+    static char req[65536];
     DWORD n = 0;
     int i, tries;
     (void)hi;
@@ -615,11 +653,59 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int show)
         fail("usage:\n  wxr activate <PackageFamilyName!AppId> [arguments]\n  wxr sync [/v]");
         return 2;
     }
-    _snprintf(req, sizeof req, "activate\t%s\t", __argv[2]);
-    for (i = 3; i < __argc; i++) {
-        strncat(req, i > 3 ? " \"" : "\"", sizeof req - strlen(req) - 1);
-        strncat(req, __argv[i], sizeof req - strlen(req) - 1);
-        strncat(req, "\"", sizeof req - strlen(req) - 1);
+    /* the broker's "act" request, UTF-8 from the UTF-16 command line: when every argument after the AUMID names an
+       existing file or folder, a file activation of those items; otherwise launch arguments, quoted as given */
+    {
+        int wc = 0, k, files = 1;
+        LPWSTR *wv = CommandLineToArgvW(GetCommandLineW(), &wc);
+        size_t o;
+        if (!wv || wc < 3) {
+            fail("cannot read the command line");
+            return 2;
+        }
+        for (k = 3; k < wc; k++) {
+            if (GetFileAttributesW(wv[k]) == INVALID_FILE_ATTRIBUTES) {
+                files = 0;
+            }
+        }
+        if (wc == 3) {
+            files = 0;
+        }
+        o = _snprintf(req, sizeof req, "act\t");
+        o += WideCharToMultiByte(CP_UTF8, 0, wv[2], -1, req + o, (int)(sizeof req - o), NULL, NULL) - 1;
+        if (!files && wc == 4 && uri_for_app(wv[3], wv[2])) {
+            /* a URI of a scheme this app registered (the protocol's command line): a protocol activation */
+            o += _snprintf(req + o, sizeof req - o, "\t4\topen\t\t");
+            WideCharToMultiByte(CP_UTF8, 0, wv[3], -1, req + o, (int)(sizeof req - o), NULL, NULL);
+        } else if (files) {
+            o += _snprintf(req + o, sizeof req - o, "\t3\topen\t");
+            for (k = 3; k < wc && o < sizeof req - 2 * MAX_PATH; k++) {
+                WCHAR full[MAX_PATH * 2];
+                if (!GetFullPathNameW(wv[k], MAX_PATH * 2, full, NULL)) {
+                    lstrcpynW(full, wv[k], MAX_PATH * 2);
+                }
+                req[o++] = '\t';
+                o += WideCharToMultiByte(CP_UTF8, 0, full, -1, req + o, (int)(sizeof req - o), NULL, NULL) - 1;
+            }
+            /* (the args field before the items is empty) */
+        } else {
+            o += _snprintf(req + o, sizeof req - o, "\t0\t\t");
+            for (k = 3; k < wc && o < sizeof req - 2 * MAX_PATH; k++) {
+                int q = !wv[k][0] || wcschr(wv[k], L' ') || wcschr(wv[k], L'\t');
+                if (k > 3) {
+                    req[o++] = ' ';
+                }
+                if (q) {
+                    req[o++] = '"';
+                }
+                o += WideCharToMultiByte(CP_UTF8, 0, wv[k], -1, req + o, (int)(sizeof req - o), NULL, NULL) - 1;
+                if (q) {
+                    req[o++] = '"';
+                }
+            }
+            req[o] = 0;
+        }
+        LocalFree(wv);
     }
     pipe_name(pn, sizeof pn);
     /* the app's frame comes from the broker (its early frame) and then the app: this foreground launch passes on

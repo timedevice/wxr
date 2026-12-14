@@ -74,6 +74,13 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositor2, CreateBackdropBrush)(W(ICompositor2)
                                                                  W(ICompositionBackdropBrush) * *r)
 {
     HRESULT hr = create(This, CLS_CompositionBackdropBrush, &IID_(ICompositionBackdropBrush), (void **)r);
+    {
+        static LONG nl;
+        if (InterlockedIncrement(&nl) <= 20) {
+            comp_log("CreateBackdropBrush -> %p 0x%08lX\n", SUCCEEDED(hr) && *r ? (void *)OBJ_OF(*r) : NULL,
+                     (unsigned long)hr);
+        }
+    }
     return hr;
 }
 HRESULT STDMETHODCALLTYPE CI_(ICompositor3, CreateHostBackdropBrush)(W(ICompositor3) * This,

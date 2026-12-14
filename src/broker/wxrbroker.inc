@@ -66,51 +66,101 @@ static int broker_early_frame(const char *aumid, DWORD pid, HANDLE process)
     CloseHandle(thread);
     return 1;
 }
-static void broker_request(const char *req, char *reply, int cap)
+#include "wxract.inc" /* activation records, running apps, single instance */
+static WCHAR *broker_wdup(const char *s, int len, UINT cp)
 {
-    char aumid[400] = "", args[2000] = "", exe[MAX_PATH], server[200], err[600], full[2300];
-    const char *t1, *t2;
-    PROCESS_INFORMATION pi;
-    DWORD pid;
-    if (strncmp(req, "activate\t", 9)) {
-        _snprintf(reply, cap, "error unknown request");
+    int n = MultiByteToWideChar(cp, 0, s, len, NULL, 0);
+    WCHAR *w = (WCHAR *)malloc((n + 1) * sizeof(WCHAR));
+    if (w) {
+        MultiByteToWideChar(cp, 0, s, len, w, n);
+        w[n] = 0;
+    }
+    return w;
+}
+/* requests (one per pipe message; replies "ok ..." or "error <message>"):
+     act\t<AUMID>\t<kind>\t<verb>\t<args>[\t<item>]...   UTF-8: an activation (wxr.exe)
+     getact\t<id>                                          the record an app was started with (its layer)
+     activate\t<AUMID>\t<arguments>                        ANSI, older wxr.exe: one quoted existing path = a file */
+static void broker_request(char *req, char *reply, int cap)
+{
+    if (!strncmp(req, "getact\t", 7)) {
+        act_reply(strtoul(req + 7, NULL, 10), reply, cap);
         return;
     }
-    t1 = req + 9;
-    t2 = strchr(t1, '\t');
-    if (t2) {
-        int n = (int)(t2 - t1);
-        if (n >= (int)sizeof aumid) {
-            n = sizeof aumid - 1;
+    if (!strncmp(req, "act\t", 4)) {
+        char *f[5], *p = req + 4;
+        WCHAR *w[5] = {0}, **items = NULL;
+        int k, n = 0, cap2 = 0;
+        /* aumid, kind, verb, args; the items follow the args field only when there are some */
+        for (k = 0; k < 4; k++) {
+            f[k] = p;
+            if ((p = strchr(p, '\t'))) {
+                *p++ = 0;
+            } else if (k == 3) {
+                p = f[3] + strlen(f[3]);
+            } else {
+                _snprintf(reply, cap, "error malformed request");
+                return;
+            }
         }
-        memcpy(aumid, t1, n);
-        aumid[n] = 0;
-        lstrcpynA(args, t2 + 1, sizeof args);
-    } else {
-        lstrcpynA(aumid, t1, sizeof aumid);
-    }
-    if (!wxr_resolve_aumid(g_broker_root, aumid, exe, server, err, sizeof err)) {
-        L("activate %s: %s", aumid, err);
-        _snprintf(reply, cap, "error %s", err);
+        f[4] = p;
+        for (k = 0; k < 4; k++) {
+            w[k] = broker_wdup(f[k], -1, CP_UTF8);
+        }
+        for (p = f[4]; *p;) {
+            char *e = strchr(p, '\t');
+            int len = e ? (int)(e - p) : (int)strlen(p);
+            if (n == cap2) {
+                cap2 = cap2 ? cap2 * 2 : 8;
+                items = (WCHAR **)realloc(items, cap2 * sizeof *items);
+            }
+            if (len && (items[n] = broker_wdup(p, len, CP_UTF8))) {
+                n++;
+            }
+            p += len + (e ? 1 : 0);
+        }
+        broker_activate_w(w[0] ? w[0] : L"", atoi(f[1]), w[2], w[3], n, (const WCHAR *const *)items, reply, cap);
+        while (n > 0) {
+            free(items[--n]);
+        }
+        free(items);
+        for (k = 0; k < 4; k++) {
+            free(w[k]);
+        }
         return;
     }
-    _snprintf(full, sizeof full, "%s%s%s", server, server[0] && args[0] ? " " : "", args);
-    pid = wxr_start_exe(g_broker_root, exe, full, 0, &pi, err, sizeof err);
-    if (!pid) {
-        L("activate %s: %s", aumid, err);
-        _snprintf(reply, cap, "error %s", err);
+    if (!strncmp(req, "activate\t", 9)) {
+        char *t1 = req + 9, *t2 = strchr(t1, '\t');
+        WCHAR *au, *args;
+        if (t2) {
+            *t2++ = 0;
+        }
+        au = broker_wdup(t1, -1, CP_ACP);
+        args = broker_wdup(t2 ? t2 : "", -1, CP_ACP);
+        if (au && args) {
+            WCHAR path[MAX_PATH * 2];
+            size_t l = lstrlenW(args);
+            /* "path" */
+            if (l > 2 && l < MAX_PATH * 2 && args[0] == L'"' && args[l - 1] == L'"' &&
+                wcschr(args + 1, L'"') == args + l - 1) {
+                const WCHAR *one = path;
+                lstrcpynW(path, args + 1, (int)l - 1);
+                if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+                    broker_activate_w(au, 3, L"open", L"", 1, &one, reply, cap);
+                    free(au);
+                    free(args);
+                    return;
+                }
+            }
+            broker_activate_w(au, 0, L"", args, 0, NULL, reply, cap);
+        } else {
+            _snprintf(reply, cap, "error out of memory");
+        }
+        free(au);
+        free(args);
         return;
     }
-    CloseHandle(pi.hThread);
-    /* a UWP (CoreApplication) app: its frame and splash screen at once, as Win10's shell shows them */
-    if (server[0] && broker_early_frame(aumid, pid, pi.hProcess)) {
-        pi.hProcess = NULL;
-    }
-    if (pi.hProcess) {
-        CloseHandle(pi.hProcess);
-    }
-    L("activate %s -> %s (pid %lu)", aumid, exe, (unsigned long)pid);
-    _snprintf(reply, cap, "ok %lu", (unsigned long)pid);
+    _snprintf(reply, cap, "error unknown request");
 }
 static DWORD WINAPI broker_thread(LPVOID x)
 {
@@ -123,8 +173,8 @@ static DWORD WINAPI broker_thread(LPVOID x)
         HANDLE p = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX,
                                     PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
                                             0x8 /* PIPE_REJECT_REMOTE_CLIENTS */,
-                                    PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, NULL);
-        char req[4096], reply[1024];
+                                    PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, NULL);
+        static char req[65536], reply[65536];
         DWORD n = 0;
         if (p == INVALID_HANDLE_VALUE) {
             L("CreateNamedPipe failed %lu", GetLastError());
@@ -208,6 +258,7 @@ static DWORD WINAPI broker_idle_thread(LPVOID x)
 static void broker_start(const char *root)
 {
     lstrcpynA(g_broker_root, root, MAX_PATH);
+    InitializeCriticalSection(&g_act_cs);
     CloseHandle(CreateThread(NULL, 0, broker_thread, NULL, 0, NULL));
     if (!GetEnvironmentVariableA("WXR_BROKER_STAY", NULL, 0)) {
         CloseHandle(CreateThread(NULL, 0, broker_idle_thread, NULL, 0, NULL));

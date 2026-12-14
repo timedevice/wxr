@@ -517,6 +517,109 @@ static HRESULT WINAPI bi_net_noprofile(void *t, void **o)
     }
     return S_OK;
 }
+/* GetHostNames: an empty IVectorView<HostName> (no host names known). Unity reads it for its device name and threw
+   on E_NOTIMPL. One static object; QI answers only the base interfaces (callers use the returned pointer as is). */
+static HRESULT WINAPI bi_ev_qi(void *t, const GUID *r, void **o);
+static ULONG WINAPI bi_ev_ref(void *t)
+{
+    (void)t;
+    return 2;
+}
+static HRESULT WINAPI bi_ev_iids(void *t, ULONG *n, GUID **ids)
+{
+    (void)t;
+    if (n) {
+        *n = 0;
+    }
+    if (ids) {
+        *ids = NULL;
+    }
+    return S_OK;
+}
+static HRESULT WINAPI bi_ev_name(void *t, void **hs)
+{
+    (void)t;
+    if (hs) {
+        *hs = NULL;
+    }
+    return S_OK;
+}
+static HRESULT WINAPI bi_ev_trust(void *t, int *l)
+{
+    (void)t;
+    if (l) {
+        *l = 0;
+    }
+    return S_OK;
+}
+static HRESULT WINAPI bi_ev_getat(void *t, UINT32 i, void **o)
+{
+    (void)t;
+    (void)i;
+    if (o) {
+        *o = NULL;
+    }
+    return E_BOUNDS;
+}
+static HRESULT WINAPI bi_ev_size(void *t, UINT32 *n)
+{
+    (void)t;
+    if (!n) {
+        return E_POINTER;
+    }
+    *n = 0;
+    return S_OK;
+}
+static HRESULT WINAPI bi_ev_indexof(void *t, void *v, UINT32 *i, BYTE *found)
+{
+    (void)t;
+    (void)v;
+    if (i) {
+        *i = 0;
+    }
+    if (found) {
+        *found = 0;
+    }
+    return S_OK;
+}
+static HRESULT WINAPI bi_ev_getmany(void *t, UINT32 start, UINT32 cap, void **items, UINT32 *n)
+{
+    (void)t;
+    (void)start;
+    (void)cap;
+    (void)items;
+    if (n) {
+        *n = 0;
+    }
+    return S_OK;
+}
+static const void *const vt_empty_view[] = {bi_ev_qi,    bi_ev_ref,   bi_ev_ref,      bi_ev_iids,    bi_ev_name,
+                                            bi_ev_trust, bi_ev_getat, bi_ev_size,     bi_ev_indexof, bi_ev_getmany};
+static const void *const *const g_empty_view = vt_empty_view;
+static HRESULT WINAPI bi_ev_qi(void *t, const GUID *r, void **o)
+{
+    static const GUID unk = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}},
+                      insp = {0xAF86E2E0, 0xB12D, 0x4C6A, {0x9C, 0x5A, 0xD7, 0xAA, 0x65, 0x10, 0x1E, 0x90}},
+                      agile = {0x94EA2B94, 0xE9CC, 0x49E0, {0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90}};
+    if (!o) {
+        return E_POINTER;
+    }
+    if (IsEqualGUID(r, &unk) || IsEqualGUID(r, &insp) || IsEqualGUID(r, &agile)) {
+        *o = t;
+        return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI bi_net_hostnames(void *t, void **o)
+{
+    (void)t;
+    if (!o) {
+        return E_POINTER;
+    }
+    *o = (void *)&g_empty_view;
+    return S_OK;
+}
 static HRESULT WINAPI bi_net_notimpl(void *t, void *a, void *b, void *c)
 {
     (void)t;
@@ -525,7 +628,7 @@ static HRESULT WINAPI bi_net_notimpl(void *t, void *a, void *b, void *c)
     (void)c;
     return E_NOTIMPL;
 }
-static const void *const vt_net1[] = {BI_BASE,        bi_net_notimpl, bi_net_noprofile, bi_net_notimpl, bi_net_notimpl,
+static const void *const vt_net1[] = {BI_BASE,        bi_net_notimpl, bi_net_noprofile, bi_net_notimpl, bi_net_hostnames,
                                       bi_net_notimpl, bi_net_notimpl, bi_add,           bi_noop};
 static const void *const vt_net2[] = {BI_BASE, bi_net_notimpl};
 static const GUID bi_iid_net1 = {0x5074F851, 0x950D, 0x4165, {0x9C, 0x15, 0x36, 0x56, 0x19, 0x48, 0x1E, 0xEA}},

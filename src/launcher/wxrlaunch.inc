@@ -233,12 +233,14 @@ static int wxr_env(const char *root)
     done = 1;
     return 1;
 }
-/* starts exe (suspended, layer injected, resumed). Returns the process id or 0; err gets a message. */
-static DWORD wxr_start_exe(const char *root, const char *exe, const char *args, int debug, PROCESS_INFORMATION *pio,
-                           char *err, int ecap)
+/* starts exe (suspended, layer injected, resumed) with a UTF-16 argument string. Returns the process id or 0; err
+   gets a message. */
+static DWORD wxr_start_exe_w(const char *root, const char *exe, const WCHAR *args, int debug, PROCESS_INFORMATION *pio,
+                             char *err, int ecap)
 {
-    char cmd[4096], dir[MAX_PATH], *s;
-    STARTUPINFOA si;
+    WCHAR *cmd, wexe[MAX_PATH], dir[MAX_PATH], *s;
+    size_t cl;
+    STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     int vk = vxkex_enabled(exe);
     if (!vk) {
@@ -249,19 +251,27 @@ static DWORD wxr_start_exe(const char *root, const char *exe, const char *args, 
         _snprintf(err, ecap, "the WXR layer is not installed in %s\\Layer", root);
         return 0;
     }
-    _snprintf(cmd, sizeof cmd, "\"%s\"%s%s", exe, args && *args ? " " : "", args ? args : "");
-    cmd[sizeof cmd - 1] = 0;
-    lstrcpynA(dir, exe, MAX_PATH);
-    if ((s = strrchr(dir, '\\'))) {
+    MultiByteToWideChar(CP_ACP, 0, exe, -1, wexe, MAX_PATH);
+    cl = lstrlenW(wexe) + (args ? lstrlenW(args) : 0) + 8;
+    if (cl > 32767 || !(cmd = (WCHAR *)malloc(cl * sizeof(WCHAR)))) {
+        _snprintf(err, ecap, "the command line for %s is too long", exe);
+        return 0;
+    }
+    _snwprintf(cmd, cl, L"\"%ls\"%ls%ls", wexe, args && *args ? L" " : L"", args ? args : L"");
+    cmd[cl - 1] = 0;
+    lstrcpynW(dir, wexe, MAX_PATH);
+    if ((s = wcsrchr(dir, L'\\'))) {
         *s = 0;
     }
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
-    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_SUSPENDED | (debug ? DEBUG_ONLY_THIS_PROCESS : 0), NULL,
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_SUSPENDED | (debug ? DEBUG_ONLY_THIS_PROCESS : 0), NULL,
                         dir, &si, &pi)) {
         _snprintf(err, ecap, "CreateProcess(%s) failed, error %lu", exe, GetLastError());
+        free(cmd);
         return 0;
     }
+    free(cmd);
     if (!wxr_inject(pi.hProcess, "wxrsys.dll")) {
         TerminateProcess(pi.hProcess, 1);
         CloseHandle(pi.hThread);
@@ -277,6 +287,22 @@ static DWORD wxr_start_exe(const char *root, const char *exe, const char *args, 
         CloseHandle(pi.hProcess);
     }
     return pi.dwProcessId;
+}
+/* the same with an ANSI argument string */
+static DWORD wxr_start_exe(const char *root, const char *exe, const char *args, int debug, PROCESS_INFORMATION *pio,
+                           char *err, int ecap)
+{
+    WCHAR *w = NULL;
+    DWORD pid;
+    if (args && *args) {
+        int n = MultiByteToWideChar(CP_ACP, 0, args, -1, NULL, 0);
+        if ((w = (WCHAR *)malloc(n * sizeof(WCHAR)))) {
+            MultiByteToWideChar(CP_ACP, 0, args, -1, w, n);
+        }
+    }
+    pid = wxr_start_exe_w(root, exe, w, debug, pio, err, ecap);
+    free(w);
+    return pid;
 }
 /* AUMID -> exe path and the -ServerName argument. Highest registered version of the family wins. */
 static int wxr_resolve_aumid(const char *root, const char *aumid, char *exe, char *server, char *err, int ecap)

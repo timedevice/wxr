@@ -79,6 +79,7 @@
 \Windows\System32\windows.media.playback.mediaplayer.dll
 \Windows\System32\windows.media.playback.proxystub.dll
 \Windows\System32\Windows.Networking.dll
+\Windows\System32\Windows.System.Profile.SystemId.dll
 \Windows\System32\Windows.Storage.ApplicationData.dll
 \Windows\System32\Windows.Storage.dll
 \Windows\System32\Windows.Storage.Search.dll

@@ -29,6 +29,26 @@ static HMODULE ole32_mod(void)
     }
     return m;
 }
+/* VxKex redirects "ole32.dll" to KxCom, whose CoCreateInstance and CoGetClassObject first make a thread that never
+   initialized COM an STA (CoInitializeEx APARTMENTTHREADED). Windows lets such a thread use the process's implicit
+   MTA instead; as an STA, Unity's game thread had PPL refuse its blocking task waits ("Illegal to wait on a task in a
+   Windows Runtime STA"). A thread in the implicit MTA calls Win7's ole32 directly. KxCom forwards
+   CoGetApartmentType to ole32, so its address names ole32's module. */
+static FARPROC ole32_real(const char *name)
+{
+    static HMODULE m;
+    if (!m && !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                  (LPCWSTR)(void *)CoGetApartmentType, &m)) {
+        return NULL;
+    }
+    return m && m != ole32_mod() ? GetProcAddress(m, name) : NULL;
+}
+static int com_implicit_mta(void)
+{
+    APTTYPE t;
+    APTTYPEQUALIFIER q;
+    return CoGetApartmentType(&t, &q) == S_OK && t == APTTYPE_MTA && q == APTTYPEQUALIFIER_IMPLICIT_MTA;
+}
 /* Global Interface Table for the image's Win10 DLLs (they reach CoCreateInstance through us; Win7 modules keep
    ole32's): Win7's GIT unmarshals inside ole32, past our CoUnmarshalInterface fallbacks, so Win10 objects registered
    there came back as E_UNEXPECTED (windows.storage AgileGitPtr::CopyLocal ->

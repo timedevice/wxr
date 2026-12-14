@@ -68,13 +68,13 @@ static const GUID SH_CLSID_ActivatableApplicationRegistrar = {
 /* ---------------- LaunchActivatedEventArgs ---------------- */
 typedef struct {
     const void *vt_activated, *vt_launch, *vt_launch2, *vt_appview, *vt_prelaunch, *vt_viewswitch, *vt_withuser,
-            *vt_init, *vt_utok, *vt_file;
+            *vt_init, *vt_utok, *vt_file, *vt_proto, *vt_proto2;
     IUnknown *splash, *ftm;
     LONG ref;
     void *arguments, *tile_id;
-    IUnknown *files;
-    int is_file;
-    WCHAR *file_path;
+    IUnknown *files, *uri, *data;
+    int kind, npaths; /* ActivationKind: 0 Launch, 3 File, 4 Protocol */
+    WCHAR **paths, *verb;
     SRWLOCK files_lk;
 } LArgs;
 /* FileActivatedEventArgs (ActivationKind::File = 3): .Files is an IVectorView<IStorageItem> holding the activated
@@ -88,6 +88,12 @@ static const GUID SH_IID_IIterableStorage = {
 static const GUID SH_IID_IIteratorStorage = {
         0x05B487C2, 0x3830, 0x5D3C, {0x98, 0xDA, 0x25, 0xFA, 0x11, 0x54, 0x2D, 0xBD}};
 static const GUID SH_IID_IStorageItemX = {0x4207A996, 0xCA2F, 0x42F7, {0xBD, 0xE8, 0x8B, 0x10, 0x45, 0x7A, 0x7F, 0x30}};
+/* ProtocolActivatedEventArgs (ActivationKind::Protocol = 4): 6 get_Uri; ...WithCallerPackageFamilyNameAndData:
+   6 get_CallerPackageFamilyName, 7 get_Data (a ValueSet) */
+static const GUID SH_IID_IProtocolActivatedEventArgs = {
+        0x6095F4DD, 0xB7C0, 0x46AB, {0x81, 0xFE, 0xD9, 0x0F, 0x36, 0xD0, 0x0D, 0x24}};
+static const GUID SH_IID_IProtocolActivatedEventArgs2 = {
+        0xD84A0C12, 0x5C8F, 0x438C, {0x83, 0xCB, 0xC2, 0x8F, 0xCC, 0x0B, 0x2F, 0xDB}};
 #define LA_FROM(i, f) ((LArgs *)((char *)(i) - offsetof(LArgs, f)))
 
 static HRESULT la_qi(LArgs *a, REFIID iid, void **o)
@@ -96,9 +102,9 @@ static HRESULT la_qi(LArgs *a, REFIID iid, void **o)
     if (!memcmp(iid, &SH_IID_IUnknown, 16) || !memcmp(iid, &SH_IID_IInspectable, 16) ||
         !memcmp(iid, &SH_IID_IActivatedEventArgs, 16)) {
         p = &a->vt_activated;
-    } else if (!memcmp(iid, &SH_IID_ILaunchActivatedEventArgs, 16)) {
+    } else if (a->kind != 4 && !memcmp(iid, &SH_IID_ILaunchActivatedEventArgs, 16)) {
         p = &a->vt_launch;
-    } else if (!memcmp(iid, &SH_IID_ILaunchActivatedEventArgs2, 16)) {
+    } else if (a->kind != 4 && !memcmp(iid, &SH_IID_ILaunchActivatedEventArgs2, 16)) {
         p = &a->vt_launch2;
     } else if (!memcmp(iid, &SH_IID_IApplicationViewActivatedEventArgs, 16)) {
         p = &a->vt_appview;
@@ -112,8 +118,12 @@ static HRESULT la_qi(LArgs *a, REFIID iid, void **o)
         p = &a->vt_init;
     } else if (!memcmp(iid, &SH_IID_IUserTokenArgs, 16)) {
         p = &a->vt_utok;
-    } else if (a->is_file && !memcmp(iid, &SH_IID_IFileActivatedEventArgs, 16)) {
+    } else if (a->kind == 3 && !memcmp(iid, &SH_IID_IFileActivatedEventArgs, 16)) {
         p = &a->vt_file;
+    } else if (a->kind == 4 && !memcmp(iid, &SH_IID_IProtocolActivatedEventArgs, 16)) {
+        p = &a->vt_proto;
+    } else if (a->kind == 4 && !memcmp(iid, &SH_IID_IProtocolActivatedEventArgs2, 16)) {
+        p = &a->vt_proto2;
     } else if (!memcmp(iid, &SH_IID_ISplashScreen, 16)) {
         a->splash->lpVtbl->AddRef(a->splash);
         *o = a->splash;
@@ -147,7 +157,17 @@ static ULONG la_release(LArgs *a)
         if (a->files) {
             a->files->lpVtbl->Release(a->files);
         }
-        free(a->file_path);
+        if (a->uri) {
+            a->uri->lpVtbl->Release(a->uri);
+        }
+        if (a->data) {
+            a->data->lpVtbl->Release(a->data);
+        }
+        while (a->npaths > 0) {
+            free(a->paths[--a->npaths]);
+        }
+        free(a->paths);
+        free(a->verb);
         if (a->splash) {
             a->splash->lpVtbl->Release(a->splash);
         }
@@ -170,7 +190,19 @@ static ULONG la_release(LArgs *a)
     static ULONG WINAPI f##_RL(void *i)                         \
     {                                                           \
         return la_release(LA_FROM(i, f));                       \
+    }                                                           \
+    static HRESULT WINAPI f##_CL(void *i, void **hs)            \
+    {                                                           \
+        return la_class(LA_FROM(i, f), hs);                     \
     }
+/* the runtime class by kind: C# projections build the wrapper from it ("args as ProtocolActivatedEventArgs") */
+static HRESULT la_class(LArgs *a, void **hs)
+{
+    *hs = hs_new(a->kind == 4   ? L"Windows.ApplicationModel.Activation.ProtocolActivatedEventArgs"
+                 : a->kind == 3 ? L"Windows.ApplicationModel.Activation.FileActivatedEventArgs"
+                                : L"Windows.ApplicationModel.Activation.LaunchActivatedEventArgs");
+    return *hs ? S_OK : E_FAIL;
+}
 LA_UNK(vt_activated)
 LA_UNK(vt_launch)
 LA_UNK(vt_launch2)
@@ -181,6 +213,8 @@ LA_UNK(vt_withuser)
 LA_UNK(vt_init)
 LA_UNK(vt_utok)
 LA_UNK(vt_file)
+LA_UNK(vt_proto)
+LA_UNK(vt_proto2)
 static HRESULT WINAPI la_iids(void *i, ULONG *n, GUID **ids)
 {
     (void)i;
@@ -188,22 +222,16 @@ static HRESULT WINAPI la_iids(void *i, ULONG *n, GUID **ids)
     *ids = NULL;
     return S_OK;
 }
-static HRESULT WINAPI la_class(void *i, void **hs)
-{
-    (void)i;
-    *hs = hs_new(L"Windows.ApplicationModel.Activation.LaunchActivatedEventArgs");
-    return *hs ? S_OK : E_FAIL;
-}
 static HRESULT WINAPI la_trust(void *i, int *l)
 {
     (void)i;
     *l = 0;
     return S_OK;
 }
-/* ActivationKind::File=3, Launch=0 */
+/* ActivationKind: Launch 0, File 3, Protocol 4 */
 static HRESULT WINAPI la_kind(void *i, int *k)
 {
-    *k = LA_FROM(i, vt_activated)->is_file ? 3 : 0;
+    *k = LA_FROM(i, vt_activated)->kind;
     slog("[shell] args.Kind -> %d", *k);
     return S_OK;
 }
@@ -387,7 +415,7 @@ static HRESULT WINAPI la_init2(void *i, int st, int view, IUnknown *splash, unsi
     }
     return S_OK;
 }
-#define LA_HEAD(f) f##_QI, f##_AR, f##_RL, la_iids, la_class, la_trust
+#define LA_HEAD(f) f##_QI, f##_AR, f##_RL, la_iids, f##_CL, la_trust
 static const void *const lvt_activated[] = {LA_HEAD(vt_activated), la_kind, la_prevstate, la_splash_get};
 static const void *const lvt_launch[] = {LA_HEAD(vt_launch), la_get_arguments, la_get_tileid};
 static const void *const lvt_launch2[] = {LA_HEAD(vt_launch2), la_null_launch2};
@@ -477,16 +505,19 @@ static IUnknown *make_splash(void)
     CoCreateFreeThreadedMarshaler((IUnknown *)&s->vt, &s->ftm);
     return (IUnknown *)&s->vt;
 }
-/* ---------------- Files: IVectorView<IStorageItem> (+ IIterable) over one item ---------------- */
+/* ---------------- Files: IVectorView<IStorageItem> (+ IIterable) over the activated items ---------------- */
 typedef struct {
     const void *vt_view, *vt_iter;
-    IUnknown *item, *ftm;
+    IUnknown **items, *ftm;
+    unsigned n;
     LONG ref;
 } FileVec;
 typedef struct {
     const void *vt;
-    IUnknown *item, *ftm;
-    LONG ref, pos;
+    FileVec *v;
+    IUnknown *ftm;
+    LONG ref;
+    unsigned pos;
 } FileIter;
 #define FV_FROM(i, f) ((FileVec *)((char *)(i) - offsetof(FileVec, f)))
 static HRESULT fv_qi(FileVec *v, REFIID iid, void **o)
@@ -509,9 +540,11 @@ static ULONG fv_rel(FileVec *v)
 {
     LONG r = InterlockedDecrement(&v->ref);
     if (!r) {
-        if (v->item) {
-            v->item->lpVtbl->Release(v->item);
+        unsigned k;
+        for (k = 0; k < v->n; k++) {
+            v->items[k]->lpVtbl->Release(v->items[k]);
         }
+        free(v->items);
         if (v->ftm) {
             v->ftm->lpVtbl->Release(v->ftm);
         }
@@ -552,36 +585,46 @@ static HRESULT WINAPI fv_class(void *i, void **hs)
 static HRESULT WINAPI fv_getat(void *i, unsigned idx, void **o)
 {
     FileVec *v = FV_FROM(i, vt_view);
-    if (idx != 0 || !v->item) {
+    if (idx >= v->n) {
         *o = NULL;
         return 0x8000000BL /* E_BOUNDS */;
     }
-    v->item->lpVtbl->AddRef(v->item);
-    *o = v->item;
+    v->items[idx]->lpVtbl->AddRef(v->items[idx]);
+    *o = v->items[idx];
     return S_OK;
 }
 static HRESULT WINAPI fv_size(void *i, unsigned *n)
 {
-    *n = FV_FROM(i, vt_view)->item ? 1 : 0;
+    *n = FV_FROM(i, vt_view)->n;
     return S_OK;
 }
 static HRESULT WINAPI fv_indexof(void *i, void *x, unsigned *idx, unsigned char *found)
 {
     FileVec *v = FV_FROM(i, vt_view);
+    unsigned k;
     *idx = 0;
-    *found = (v->item && x == v->item) ? 1 : 0;
+    *found = 0;
+    for (k = 0; k < v->n; k++) {
+        if (x == (void *)v->items[k]) {
+            *idx = k;
+            *found = 1;
+            break;
+        }
+    }
     return S_OK;
+}
+static unsigned fv_copy(FileVec *v, unsigned start, unsigned cap, void **dst)
+{
+    unsigned k = 0;
+    for (; start + k < v->n && k < cap; k++) {
+        v->items[start + k]->lpVtbl->AddRef(v->items[start + k]);
+        dst[k] = v->items[start + k];
+    }
+    return k;
 }
 static HRESULT WINAPI fv_getmany(void *i, unsigned start, unsigned cap, void **dst, unsigned *actual)
 {
-    FileVec *v = FV_FROM(i, vt_view);
-    if (start == 0 && cap >= 1 && v->item) {
-        v->item->lpVtbl->AddRef(v->item);
-        dst[0] = v->item;
-        *actual = 1;
-    } else {
-        *actual = 0;
-    }
+    *actual = fv_copy(FV_FROM(i, vt_view), start, cap, dst);
     return S_OK;
 }
 /* iterator */
@@ -609,9 +652,7 @@ static ULONG WINAPI fit_rl(void *i)
     FileIter *t = (FileIter *)i;
     LONG r = InterlockedDecrement(&t->ref);
     if (!r) {
-        if (t->item) {
-            t->item->lpVtbl->Release(t->item);
-        }
+        fv_rel(t->v);
         if (t->ftm) {
             t->ftm->lpVtbl->Release(t->ftm);
         }
@@ -628,9 +669,9 @@ static HRESULT WINAPI fit_class(void *i, void **hs)
 static HRESULT WINAPI fit_current(void *i, void **o)
 {
     FileIter *t = (FileIter *)i;
-    if (t->pos == 0 && t->item) {
-        t->item->lpVtbl->AddRef(t->item);
-        *o = t->item;
+    if (t->pos < t->v->n) {
+        t->v->items[t->pos]->lpVtbl->AddRef(t->v->items[t->pos]);
+        *o = t->v->items[t->pos];
         return S_OK;
     }
     *o = NULL;
@@ -639,27 +680,23 @@ static HRESULT WINAPI fit_current(void *i, void **o)
 static HRESULT WINAPI fit_has(void *i, unsigned char *b)
 {
     FileIter *t = (FileIter *)i;
-    *b = (t->pos == 0 && t->item) ? 1 : 0;
+    *b = t->pos < t->v->n ? 1 : 0;
     return S_OK;
 }
 static HRESULT WINAPI fit_next(void *i, unsigned char *b)
 {
     FileIter *t = (FileIter *)i;
-    t->pos++;
-    *b = 0;
+    if (t->pos < t->v->n) {
+        t->pos++;
+    }
+    *b = t->pos < t->v->n ? 1 : 0;
     return S_OK;
 }
 static HRESULT WINAPI fit_getmany(void *i, unsigned cap, void **dst, unsigned *actual)
 {
     FileIter *t = (FileIter *)i;
-    if (t->pos == 0 && cap >= 1 && t->item) {
-        t->item->lpVtbl->AddRef(t->item);
-        dst[0] = t->item;
-        t->pos = 1;
-        *actual = 1;
-    } else {
-        *actual = 0;
-    }
+    *actual = fv_copy(t->v, t->pos, cap, dst);
+    t->pos += *actual;
     return S_OK;
 }
 static const void *const fit_vt[] = {fit_qi,   fit_ar,      fit_rl,  la_iids,  fit_class,
@@ -673,10 +710,8 @@ static HRESULT WINAPI fv_first(void *i, void **o)
     }
     t->vt = fit_vt;
     t->ref = 1;
-    t->pos = 0;
-    if ((t->item = v->item)) {
-        t->item->lpVtbl->AddRef(t->item);
-    }
+    t->v = v;
+    InterlockedIncrement(&v->ref);
     CoCreateFreeThreadedMarshaler((IUnknown *)&t->vt, &t->ftm);
     *o = &t->vt;
     return S_OK;
@@ -715,12 +750,16 @@ static IUnknown *make_storage_item(const WCHAR *path, HRESULT *phr)
         *phr = E_NOTIMPL;
         return NULL;
     }
-    hr = csi(path, 0, &SH_IID_IStorageItemX, &it);
+    /* flags 0x20000: an item the user handed to the app. Without it StorageItemHelpers::ValidateItemSatisfiesCondition
+       walks the ancestors and refuses anything under the hidden AppData root (%TEMP%: mail attachments, archives);
+       its parent folder inherits the flags (GetParentAsync). Windows 10's shell stamps its activation items with
+       implicit flags the same way (CStorageItem::s_GetImplicitFlagsAndPackageFamilyName, {4D61FD0A..},100). */
+    hr = csi(path, 0x20000, &SH_IID_IStorageItemX, &it);
     /* a worker thread that never joined an apartment: take the MTA */
     if (hr == CO_E_NOTINITIALIZED) {
         CoInitializeEx(NULL, COINIT_MULTITHREADED);
         it = NULL;
-        hr = csi(path, 0, &SH_IID_IStorageItemX, &it);
+        hr = csi(path, 0x20000, &SH_IID_IStorageItemX, &it);
     }
     if (FAILED(hr) || !it) {
         slog("[shell] file activation: could not open %ls -> 0x%08lX (thread %lu)", path, (unsigned long)hr,
@@ -731,28 +770,39 @@ static IUnknown *make_storage_item(const WCHAR *path, HRESULT *phr)
     *phr = S_OK;
     return (IUnknown *)it;
 }
-/* IFileActivatedEventArgs: get_Files -> IVectorView<IStorageItem> (built on first call, on the caller's thread),
-   get_Verb -> "" */
+/* IFileActivatedEventArgs: get_Files -> IVectorView<IStorageItem> of the activated items (built on first call, on
+   the caller's thread; an item that cannot be opened is left out), get_Verb -> the verb ("" when none was given) */
 static HRESULT WINAPI fa_get_files(void *i, void **o)
 {
     LArgs *a = LA_FROM(i, vt_file);
     HRESULT hr = S_OK;
     *o = NULL;
-    slog("[shell] args.Files (thread %lu)", GetCurrentThreadId());
+    slog("[shell] args.Files (thread %lu, %d item(s))", GetCurrentThreadId(), a->npaths);
     AcquireSRWLockExclusive(&a->files_lk);
-    if (!a->files && a->file_path) {
-        IUnknown *item = make_storage_item(a->file_path, &hr);
-        FileVec *v;
-        if (item) {
-            if ((v = (FileVec *)calloc(1, sizeof *v))) {
-                v->vt_view = fvv_view;
-                v->vt_iter = fvv_iter;
-                v->item = item;
-                v->ref = 1;
-                CoCreateFreeThreadedMarshaler((IUnknown *)&v->vt_view, &v->ftm);
-                a->files = (IUnknown *)&v->vt_view;
-            } else {
-                item->lpVtbl->Release(item);
+    if (!a->files && a->npaths) {
+        FileVec *v = (FileVec *)calloc(1, sizeof *v);
+        IUnknown **items = (IUnknown **)calloc(a->npaths, sizeof *items);
+        unsigned n = 0;
+        int k;
+        if (v && items) {
+            for (k = 0; k < a->npaths; k++) {
+                if ((items[n] = make_storage_item(a->paths[k], &hr))) {
+                    n++;
+                }
+            }
+        }
+        if (n) {
+            v->vt_view = fvv_view;
+            v->vt_iter = fvv_iter;
+            v->items = items;
+            v->n = n;
+            v->ref = 1;
+            CoCreateFreeThreadedMarshaler((IUnknown *)&v->vt_view, &v->ftm);
+            a->files = (IUnknown *)&v->vt_view;
+        } else {
+            free(items);
+            free(v);
+            if (SUCCEEDED(hr)) {
                 hr = E_OUTOFMEMORY;
             }
         }
@@ -771,16 +821,16 @@ static HRESULT WINAPI fa_get_files(void *i, void **o)
 }
 static HRESULT WINAPI fa_get_verb(void *i, void **o)
 {
-    (void)i;
-    *o = hs_new(L"");
+    LArgs *a = LA_FROM(i, vt_file);
+    *o = hs_new(a->verb ? a->verb : L"");
     return S_OK;
 }
 static const void *const lvt_file[] = {LA_HEAD(vt_file), fa_get_files, fa_get_verb};
-static IUnknown *make_file_args(const WCHAR *path)
+static IUnknown *make_file_args_n(WCHAR *const *paths, int n, const WCHAR *verb)
 {
     LArgs *a;
-    size_t n;
-    if (!hs_full() || !(a = (LArgs *)calloc(1, sizeof *a))) {
+    int k;
+    if (n < 1 || !hs_full() || !(a = (LArgs *)calloc(1, sizeof *a))) {
         return NULL;
     }
     a->vt_activated = lvt_activated;
@@ -797,15 +847,114 @@ static IUnknown *make_file_args(const WCHAR *path)
     a->splash = make_splash();
     a->arguments = hs_new(L"");
     a->tile_id = hs_new(L"");
-    a->is_file = 1;
+    a->kind = 3;
     InitializeSRWLock(&a->files_lk);
-    n = (wcslen(path) + 1) * sizeof(WCHAR);
-    if ((a->file_path = (WCHAR *)malloc(n))) {
-        memcpy(a->file_path, path, n);
+    if ((a->paths = (WCHAR **)calloc(n, sizeof *a->paths))) {
+        for (k = 0; k < n; k++) {
+            if ((a->paths[a->npaths] = _wcsdup(paths[k]))) {
+                a->npaths++;
+            }
+        }
+    }
+    a->verb = verb && *verb ? _wcsdup(verb) : NULL;
+    CoCreateFreeThreadedMarshaler((IUnknown *)&a->vt_activated, &a->ftm);
+    slog("[shell] file activation: %d item(s), first %ls, verb '%ls'", n, paths[0], verb ? verb : L"");
+    return (IUnknown *)&a->vt_activated;
+}
+/* IProtocolActivatedEventArgs::get_Uri: a Windows.Foundation.Uri of the activated URI (paths[0]), made on first call */
+static const GUID SH_IID_IUriRuntimeClassFactory = {
+        0x44A9796F, 0x723E, 0x4FDF, {0xA2, 0x18, 0x03, 0x3E, 0x75, 0xB0, 0xC0, 0x84}};
+typedef HRESULT(WINAPI *PCreateUri)(void *self, void *hs, void **out);
+static HRESULT WINAPI pa_get_uri(void *i, void **o)
+{
+    LArgs *a = LA_FROM(i, vt_proto);
+    HRESULT hr = S_OK;
+    *o = NULL;
+    AcquireSRWLockExclusive(&a->files_lk);
+    if (!a->uri && a->npaths) {
+        IUnknown *af = (IUnknown *)uri_factory();
+        void *fac = NULL, *hs = hs_new(a->paths[0]);
+        if (SUCCEEDED(hr = af->lpVtbl->QueryInterface(af, &SH_IID_IUriRuntimeClassFactory, &fac)) && fac) {
+            hr = WXR_SLOT(fac, 6, PCreateUri)(fac, hs, (void **)&a->uri);
+            ((IUnknown *)fac)->lpVtbl->Release((IUnknown *)fac);
+        }
+        p_hsdel(hs);
+        slog("[shell] args.Uri %ls -> 0x%08lX", a->paths[0], (unsigned long)hr);
+    }
+    if (a->uri) {
+        a->uri->lpVtbl->AddRef(a->uri);
+        *o = a->uri;
+        hr = S_OK;
+    } else if (SUCCEEDED(hr)) {
+        hr = E_FAIL;
+    }
+    ReleaseSRWLockExclusive(&a->files_lk);
+    return hr;
+}
+/* ...WithCallerPackageFamilyNameAndData: no caller package (the shell launched it), an empty ValueSet */
+static HRESULT WINAPI pa_get_caller(void *i, void **o)
+{
+    (void)i;
+    *o = hs_new(L"");
+    return S_OK;
+}
+static HRESULT WINAPI pa_get_data(void *i, void **o)
+{
+    LArgs *a = LA_FROM(i, vt_proto2);
+    AcquireSRWLockExclusive(&a->files_lk);
+    if (!a->data) {
+        void *hs = hs_new(L"Windows.Foundation.Collections.ValueSet");
+        RoActivateInstance(hs, (void **)&a->data);
+        p_hsdel(hs);
+    }
+    if (a->data) {
+        a->data->lpVtbl->AddRef(a->data);
+    }
+    *o = a->data;
+    ReleaseSRWLockExclusive(&a->files_lk);
+    return S_OK;
+}
+static const void *const lvt_proto[] = {LA_HEAD(vt_proto), pa_get_uri};
+static const void *const lvt_proto2[] = {LA_HEAD(vt_proto2), pa_get_caller, pa_get_data};
+static IUnknown *make_protocol_args(const WCHAR *uri)
+{
+    LArgs *a;
+    if (!uri || !*uri || !hs_full() || !(a = (LArgs *)calloc(1, sizeof *a))) {
+        return NULL;
+    }
+    a->vt_activated = lvt_activated;
+    a->vt_launch = lvt_launch;
+    a->vt_launch2 = lvt_launch2;
+    a->vt_appview = lvt_appview;
+    a->vt_prelaunch = lvt_prelaunch;
+    a->vt_viewswitch = lvt_viewswitch;
+    a->vt_withuser = lvt_withuser;
+    a->vt_init = lvt_init;
+    a->vt_utok = lvt_utok;
+    a->vt_file = lvt_file;
+    a->vt_proto = lvt_proto;
+    a->vt_proto2 = lvt_proto2;
+    a->ref = 1;
+    a->splash = make_splash();
+    a->arguments = hs_new(L"");
+    a->tile_id = hs_new(L"");
+    a->kind = 4;
+    InitializeSRWLock(&a->files_lk);
+    if ((a->paths = (WCHAR **)calloc(1, sizeof *a->paths)) && (a->paths[0] = _wcsdup(uri))) {
+        a->npaths = 1;
     }
     CoCreateFreeThreadedMarshaler((IUnknown *)&a->vt_activated, &a->ftm);
-    slog("[shell] file activation: %ls", path);
+    {
+        char u8[600];
+        WideCharToMultiByte(CP_UTF8, 0, uri, -1, u8, sizeof u8, NULL, NULL);
+        u8[sizeof u8 - 1] = 0;
+        slog("[shell] protocol activation: %s", u8);
+    }
     return (IUnknown *)&a->vt_activated;
+}
+static IUnknown *make_file_args(WCHAR *path)
+{
+    return make_file_args_n(&path, 1, NULL);
 }
 /* the file path the app was activated with: the first command-line argument that is not a switch (skips the exe and
    -ServerName) and names an existing file */
@@ -835,26 +984,6 @@ static int activation_file_arg(WCHAR *out, int cap)
     LocalFree(av);
     return got && GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
 }
-/* AppInstance.GetActivatedEventArgs (the Windows App SDK / packaged-Win32 path, which does not use
-   RegisterActivatableApplication; rtstub forwards here): FileActivatedEventArgs when the app was launched with a
-   file on its command line, else S_FALSE (plain launch). */
-__declspec(dllexport) HRESULT WINAPI WxrGetActivatedEventArgs(void **out)
-{
-    WCHAR fp[MAX_PATH * 2];
-    IUnknown *a;
-    if (!out) {
-        return E_POINTER;
-    }
-    *out = NULL;
-    if (!activation_file_arg(fp, MAX_PATH * 2)) {
-        return S_FALSE;
-    }
-    if (!(a = make_file_args(fp))) {
-        return S_FALSE;
-    }
-    *out = a;
-    return S_OK;
-}
 
 static IUnknown *make_launch_args(const WCHAR *arguments)
 {
@@ -879,6 +1008,157 @@ static IUnknown *make_launch_args(const WCHAR *arguments)
     return (IUnknown *)&a->vt_activated;
 }
 
+/* ---------------- activation records (kept by the broker: broker\wxract.inc) ----------------
+   The broker keeps what an activation carries (kind, verb, launch arguments, items: any characters, any number) and
+   starts the app with WXR_ACTIVATION=<id> in its environment; DllMain takes the variable out again (g_act_id), so the
+   app's own child processes do not inherit it. The layer fetches the record once over the broker's pipe. */
+typedef struct {
+    int kind; /* ActivationKind: 0 Launch, 3 File, 4 Protocol */
+    WCHAR *verb, *args, **items;
+    int n;
+} ActRec;
+static void actrec_free(ActRec *r)
+{
+    while (r->n > 0) {
+        free(r->items[--r->n]);
+    }
+    free(r->items);
+    free(r->verb);
+    free(r->args);
+    memset(r, 0, sizeof *r);
+}
+static WCHAR *act_wdup(const char *s, int len)
+{
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, len, NULL, 0);
+    WCHAR *w = (WCHAR *)malloc((n + 1) * sizeof(WCHAR));
+    if (w) {
+        MultiByteToWideChar(CP_UTF8, 0, s, len, w, n);
+        w[n] = 0;
+    }
+    return w;
+}
+/* "getact\t<id>" -> "ok\t<kind>\t<verb>\t<args>[\t<item>]..." (UTF-8) */
+static int act_fetch(DWORD id, ActRec *r)
+{
+    WCHAR pn[64];
+    char req[40], *rep = (char *)malloc(65536), *f[4], *p;
+    DWORD n = 0, sid = 0;
+    int k, cap = 0;
+    memset(r, 0, sizeof *r);
+    if (!rep) {
+        return 0;
+    }
+    ProcessIdToSessionId(GetCurrentProcessId(), &sid);
+    _snwprintf(pn, 64, L"\\\\.\\pipe\\wxr.broker.%lu", (unsigned long)sid);
+    sprintf(req, "getact\t%lu", (unsigned long)id);
+    if (!CallNamedPipeW(pn, req, (DWORD)strlen(req), rep, 65535, &n, 5000)) {
+        slog("[shell] activation %lu: broker not reachable (%lu)", (unsigned long)id, GetLastError());
+        free(rep);
+        return 0;
+    }
+    rep[n] = 0;
+    if (strncmp(rep, "ok\t", 3)) {
+        slog("[shell] activation %lu: %s", (unsigned long)id, rep);
+        free(rep);
+        return 0;
+    }
+    /* kind, verb, args; the items follow the args field only when there are some */
+    p = rep + 3;
+    for (k = 0; k < 3; k++) {
+        f[k] = p;
+        if ((p = strchr(p, '\t'))) {
+            *p++ = 0;
+        } else if (k == 2) {
+            p = f[2] + strlen(f[2]);
+        } else {
+            free(rep);
+            return 0;
+        }
+    }
+    f[3] = p;
+    r->kind = atoi(f[0]);
+    r->verb = act_wdup(f[1], -1);
+    r->args = act_wdup(f[2], -1);
+    for (p = f[3]; *p;) {
+        char *e = strchr(p, '\t');
+        int len = e ? (int)(e - p) : (int)strlen(p);
+        if (r->n == cap) {
+            cap = cap ? cap * 2 : 8;
+            r->items = (WCHAR **)realloc(r->items, cap * sizeof *r->items);
+        }
+        if (len && (r->items[r->n] = act_wdup(p, len))) {
+            r->n++;
+        }
+        p += len + (e ? 1 : 0);
+    }
+    free(rep);
+    {
+        /* UTF-8 (msvcrt's %ls stops at the first character the C locale cannot convert) */
+        char v8[64], a8[200], i8[300];
+        WideCharToMultiByte(CP_UTF8, 0, r->verb ? r->verb : L"", -1, v8, sizeof v8, NULL, NULL);
+        WideCharToMultiByte(CP_UTF8, 0, r->args ? r->args : L"", -1, a8, sizeof a8, NULL, NULL);
+        WideCharToMultiByte(CP_UTF8, 0, r->n ? r->items[0] : L"", -1, i8, sizeof i8, NULL, NULL);
+        v8[sizeof v8 - 1] = a8[sizeof a8 - 1] = i8[sizeof i8 - 1] = 0;
+        slog("[shell] activation %lu: kind %d, %d item(s), verb '%s', args '%s', first '%s'", (unsigned long)id,
+             r->kind, r->n, v8, a8, i8);
+    }
+    return 1;
+}
+/* the event args of a record, and its contract */
+static IUnknown *act_args(const ActRec *r, void **contract)
+{
+    if (r->kind == 3 && r->n) {
+        *contract = hs_new(L"Windows.File");
+        return make_file_args_n(r->items, r->n, r->verb);
+    }
+    if (r->kind == 4 && r->n) {
+        *contract = hs_new(L"Windows.Protocol");
+        return make_protocol_args(r->items[0]);
+    }
+    *contract = hs_new(L"Windows.Launch");
+    return make_launch_args(r->args ? r->args : L"");
+}
+/* the activation this process was started with (fetched once) */
+static ActRec g_first_act;
+static int g_first_act_state; /* 0 not asked yet, 1 have it, 2 none */
+static SRWLOCK g_first_act_lk = SRWLOCK_INIT;
+static ActRec *first_activation(void)
+{
+    AcquireSRWLockExclusive(&g_first_act_lk);
+    if (!g_first_act_state) {
+        g_first_act_state = g_act_id && act_fetch(g_act_id, &g_first_act) ? 1 : 2;
+    }
+    ReleaseSRWLockExclusive(&g_first_act_lk);
+    return g_first_act_state == 1 ? &g_first_act : NULL;
+}
+/* AppInstance.GetActivatedEventArgs (the Windows App SDK / packaged-Win32 path, which does not use
+   RegisterActivatableApplication; rtstub forwards here): File/ProtocolActivatedEventArgs for those, else S_FALSE
+   (plain launch). The broker's record first; a file on the command line (wxrrun, an older broker) otherwise. */
+__declspec(dllexport) HRESULT WINAPI WxrGetActivatedEventArgs(void **out)
+{
+    WCHAR fp[MAX_PATH * 2];
+    ActRec *r;
+    IUnknown *a = NULL;
+    if (!out) {
+        return E_POINTER;
+    }
+    *out = NULL;
+    if ((r = first_activation())) {
+        if (r->kind == 3 && r->n) {
+            a = make_file_args_n(r->items, r->n, r->verb);
+        } else if (r->kind == 4 && r->n) {
+            a = make_protocol_args(r->items[0]);
+        }
+    } else if (activation_file_arg(fp, MAX_PATH * 2)) {
+        a = make_file_args(fp);
+    }
+    if (!a) {
+        return S_FALSE;
+    }
+    *out = a;
+    return S_OK;
+}
+
 /* ---------------- ActivatableApplicationRegistrar ---------------- */
 typedef struct {
     const void *vt;
@@ -899,51 +1179,71 @@ typedef struct {
     void *app, *aumid, *contract, *actid, *extra;
     HRESULT hr;
     HANDLE done;
+    int later;
 } ActCtx;
+/* the view thread while it takes a later activation: CoreApplicationViewAgileContainer::ActivateInternal asserts its
+   caller is in the MTA (IsMTA, else FailFast_Unexpected), then calls the view directly. On Windows 10 that view
+   pointer is a proxy, so the call lands on the view thread; here it is the view itself (CoreWindow's
+   CheckThreadAccess refuses other threads). So the activation runs on the view thread, and only twinapi.appcore's
+   check on it reads MTA: the app's own code still sees its real apartment. */
+static volatile DWORD g_view_as_mta_tid;
+HRESULT WINAPI WxrCoGetApartmentType(APTTYPE *t, APTTYPEQUALIFIER *q)
+{
+    typedef HRESULT(WINAPI * F)(APTTYPE *, APTTYPEQUALIFIER *);
+    static F real;
+    if (!real) {
+        real = (F)GetProcAddress(ole32_mod(), "CoGetApartmentType");
+    }
+    if (g_view_as_mta_tid && g_view_as_mta_tid == GetCurrentThreadId() && t && q) {
+        HMODULE from = NULL;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCWSTR)__builtin_return_address(0), &from) &&
+            from == GetModuleHandleW(L"twinapi.appcore.dll")) {
+            *t = APTTYPE_MTA;
+            *q = APTTYPEQUALIFIER_NONE;
+            return S_OK;
+        }
+    }
+    return real ? real(t, q) : E_NOTIMPL;
+}
 /* runs on the view thread: CoreApplicationView and DXamlCore are per-thread. Delivered from the view thread's
    dispatcher wait (view_call_poll in CoMsgWaitInProcessEvents); an APC only if the thread never gets there. */
 static VOID CALLBACK shell_activate_apc(ULONG_PTR p)
 {
     ActCtx *c = (ActCtx *)p;
-    slog("[shell] Activate on view thread %lu", GetCurrentThreadId());
+    slog("[shell] Activate on view thread %lu%s", GetCurrentThreadId(), c->later ? " (running app)" : "");
+    if (c->later) {
+        g_view_as_mta_tid = GetCurrentThreadId();
+    }
     c->hr = app_Activate(c->app, c->aumid, c->contract, c->actid, c->extra, c->args, 0, 0);
+    g_view_as_mta_tid = 0;
     SetEvent(c->done);
 }
-static DWORD WINAPI shell_activate_thread(void *arg)
+/* hands one activation to the app (IActivatableApplication::Activate on its view thread); later = the app is
+   already running (see g_view_as_mta_tid) */
+static HRESULT shell_deliver(Registrar *r, IUnknown *args, void *contract, int later)
 {
-    Registrar *r = (Registrar *)arg;
-    HRESULT hr, hrc = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    HRESULT hr;
     ActCtx c;
     int tries;
     WCHAR au[300] = L"App";
     UINT32 n = 300;
     memset(&c, 0, sizeof c);
     c.r = r;
+    c.args = args;
+    c.contract = contract;
     if (GetCurrentApplicationUserModelId(&n, au)) {
         lstrcpyW(au, L"App");
     }
     hr = r->app->lpVtbl->QueryInterface(r->app, &SH_IID_IActivatableApplication, &c.app);
     if (FAILED(hr)) {
         slog("[shell] app does not expose IActivatableApplication: 0x%08lX", (unsigned long)hr);
-        goto done;
-    }
-    {
-        WCHAR fp[MAX_PATH * 2];
-        IUnknown *fa = NULL;
-        if (activation_file_arg(fp, MAX_PATH * 2)) {
-            fa = make_file_args(fp);
-        }
-        if (fa) {
-            c.args = fa;
-            c.contract = hs_new(L"Windows.File");
-        } else {
-            c.args = make_launch_args(L"");
-            c.contract = hs_new(L"Windows.Launch");
-        }
+        return hr;
     }
     c.aumid = hs_new(au);
     c.actid = hs_new(L"");
     c.extra = hs_new(L"");
+    c.later = later;
     c.done = CreateEventW(NULL, FALSE, FALSE, NULL);
     for (tries = 0; tries < 200 && !g_view_tid; tries++) {
         Sleep(50);
@@ -986,8 +1286,74 @@ static DWORD WINAPI shell_activate_thread(void *arg)
         hr = app_Activate(c.app, c.aumid, c.contract, c.actid, c.extra, c.args, 0, 0);
     }
     slog("[shell] Activate returned 0x%08lX", (unsigned long)hr);
+    return hr;
+}
+/* later activations of this running app: a single-instance UWP app gets them here instead of a second process
+   starting. \\.\pipe\wxr.app.<pid>: the broker sends "activate\t<id>" (its record), the reply is "ok". */
+static DWORD WINAPI shell_app_pipe_thread(void *arg)
+{
+    Registrar *r = (Registrar *)arg;
+    WCHAR pn[64];
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    _snwprintf(pn, 64, L"\\\\.\\pipe\\wxr.app.%lu", (unsigned long)GetCurrentProcessId());
+    for (;;) {
+        HANDLE p = CreateNamedPipeW(pn, PIPE_ACCESS_DUPLEX,
+                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
+                                            0x8 /* PIPE_REJECT_REMOTE_CLIENTS */,
+                                    1, 512, 512, 0, NULL);
+        char req[128];
+        DWORD n = 0, id = 0;
+        if (p == INVALID_HANDLE_VALUE) {
+            slog("[shell] app activation pipe: CreateNamedPipe failed %lu", GetLastError());
+            return 0;
+        }
+        if ((ConnectNamedPipe(p, NULL) || GetLastError() == ERROR_PIPE_CONNECTED) &&
+            ReadFile(p, req, sizeof req - 1, &n, NULL)) {
+            req[n] = 0;
+            if (!strncmp(req, "activate\t", 9)) {
+                id = strtoul(req + 9, NULL, 10);
+            }
+            WriteFile(p, id ? "ok" : "error", id ? 2 : 5, &n, NULL);
+            FlushFileBuffers(p);
+        }
+        DisconnectNamedPipe(p);
+        CloseHandle(p);
+        if (id) {
+            ActRec rec;
+            if (act_fetch(id, &rec)) {
+                void *contract = NULL;
+                IUnknown *args = act_args(&rec, &contract);
+                slog("[shell] activation %lu for the running app", (unsigned long)id);
+                if (args) {
+                    shell_deliver(r, args, contract, 1);
+                }
+                actrec_free(&rec);
+            }
+        }
+    }
+}
+static DWORD WINAPI shell_activate_thread(void *arg)
+{
+    Registrar *r = (Registrar *)arg;
+    HRESULT hrc = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IUnknown *args = NULL;
+    void *contract = NULL;
+    ActRec *rec = first_activation();
+    WCHAR fp[MAX_PATH * 2];
+    HANDLE t;
+    if (rec) {
+        args = act_args(rec, &contract);
+    } else if (activation_file_arg(fp, MAX_PATH * 2) && (args = make_file_args(fp))) {
+        contract = hs_new(L"Windows.File");
+    } else {
+        args = make_launch_args(L"");
+        contract = hs_new(L"Windows.Launch");
+    }
+    shell_deliver(r, args, contract, 0);
     wxr_splash_activated();
-done:
+    if ((t = CreateThread(NULL, 0, shell_app_pipe_thread, r, 0, NULL))) {
+        CloseHandle(t);
+    }
     if (SUCCEEDED(hrc)) {
         CoUninitialize();
     }
@@ -4400,9 +4766,104 @@ static void *shell_builtin_factory(const WCHAR *cls)
     ucf_obj[1] = ucf_vt_st;
     return &ucf_obj[0];
 }
+/* ---------------- the shell's view broker hub {228826AF-02E1-4226-A9E0-99A855E455A6} ----------------
+   twinapi.appcore's GetBrokerInterface creates it (interface {9767060C-9476-42E2-8F7B-2F10FD13765C}) and asks slot
+   12 (service GUID, riid, out) for the broker an ApplicationView property needs; the result is cached in the view.
+   Win7 has no such class: every ApplicationView.IsFullScreenMode then failed through WIL's failure logging, with
+   nothing cached. Minesweeper reads it every frame on Unity's main thread: input lag and slow screen changes. Here
+   the hub hands out a full-screen broker ({796BE4B3-0FB1-415D-9984-0BC8B72E5FA2}) whose slot 3 IsFullScreenMode
+   (view id, BOOL *) says "not full screen", true for a WXR window; its other slots and other brokers fail as before. */
+static const GUID SH_CLSID_ViewBrokerHub = {
+        0x228826AF, 0x02E1, 0x4226, {0xA9, 0xE0, 0x99, 0xA8, 0x55, 0xE4, 0x55, 0xA6}};
+static const GUID SH_IID_IViewBrokerHub = {
+        0x9767060C, 0x9476, 0x42E2, {0x8F, 0x7B, 0x2F, 0x10, 0xFD, 0x13, 0x76, 0x5C}};
+static const GUID SH_IID_IFullScreenBroker = {
+        0x796BE4B3, 0x0FB1, 0x415D, {0x99, 0x84, 0x0B, 0xC8, 0xB7, 0x2E, 0x5F, 0xA2}};
+/* both stand-ins are stateless singletons */
+static const void *const *g_vbh_obj, *const *g_fsb_obj;
+static HRESULT WINAPI vb_notimpl(void *i)
+{
+    (void)i;
+    return E_NOTIMPL;
+}
+static ULONG WINAPI vb_ref(void *i)
+{
+    (void)i;
+    return 1;
+}
+static HRESULT WINAPI fsb_qi(void *i, REFIID iid, void **o)
+{
+    if (!memcmp(iid, &SH_IID_IUnknown, 16) || !memcmp(iid, &SH_IID_IFullScreenBroker, 16) ||
+        !memcmp(iid, &SH_IID_IAgileObject, 16)) {
+        *o = i;
+        return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI fsb_is_full_screen(void *i, ULONG_PTR view, BOOL *full)
+{
+    (void)i;
+    (void)view;
+    if (!full) {
+        return E_POINTER;
+    }
+    *full = FALSE;
+    return S_OK;
+}
+static const void *const fsb_vt[] = {fsb_qi,     vb_ref,     vb_ref,     fsb_is_full_screen, vb_notimpl, vb_notimpl,
+                                     vb_notimpl, vb_notimpl, vb_notimpl, vb_notimpl,         vb_notimpl, vb_notimpl};
+static HRESULT WINAPI vbh_qi(void *i, REFIID iid, void **o)
+{
+    if (!memcmp(iid, &SH_IID_IUnknown, 16) || !memcmp(iid, &SH_IID_IViewBrokerHub, 16) ||
+        !memcmp(iid, &SH_IID_IAgileObject, 16)) {
+        *o = i;
+        return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI vbh_get_broker(void *i, const GUID *service, REFIID iid, void **o)
+{
+    (void)i;
+    (void)service;
+    if (!o) {
+        return E_POINTER;
+    }
+    *o = NULL;
+    if (!memcmp(iid, &SH_IID_IFullScreenBroker, 16)) {
+        *o = (void *)&g_fsb_obj;
+        return S_OK;
+    }
+    {
+        static GUID seen[8];
+        static LONG n;
+        LONG k;
+        for (k = 0; k < n && k < 8; k++) {
+            if (!memcmp(&seen[k], iid, 16)) {
+                break;
+            }
+        }
+        if (k == n && n < 8) {
+            char g[48];
+            seen[n++] = *iid;
+            guid_str(iid, g);
+            slog("[shell] view broker %s: none on Win7", g);
+        }
+    }
+    return E_NOINTERFACE;
+}
+/* slots 3-11 unknown; 12 GetBroker */
+static const void *const vbh_vt[] = {vbh_qi,         vb_ref,     vb_ref,     vb_notimpl, vb_notimpl, vb_notimpl,
+                                     vb_notimpl,     vb_notimpl, vb_notimpl, vb_notimpl, vb_notimpl, vb_notimpl,
+                                     vbh_get_broker, vb_notimpl, vb_notimpl, vb_notimpl, vb_notimpl, vb_notimpl};
+static const void *const *g_vbh_obj = vbh_vt, *const *g_fsb_obj = fsb_vt;
 /* called from com_inproc(): built-in shell classes */
 static HRESULT shell_create(const GUID *clsid, const GUID *iid, void **ppv)
 {
+    if (!memcmp(clsid, &SH_CLSID_ViewBrokerHub, 16)) {
+        return vbh_qi((void *)&g_vbh_obj, iid, ppv);
+    }
     if (!memcmp(clsid, &SH_CLSID_ActivatableApplicationRegistrar, 16)) {
         return reg_qi(&g_registrar, iid, ppv);
     }

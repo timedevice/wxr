@@ -398,9 +398,14 @@ static int eff_graph(IUnknown *e, EffFact *f, EffGraph *g, int depth)
         }
         sp->lpVtbl->Release(sp);
         k = eff_param(f, name);
+        if (k < 0) {
+            comp_log("effect graph: source parameter '%ls' not kept\n", name);
+        }
         return k < 0 ? EFFG_FAIL : -(k + 1);
     }
     if (g->n >= EFFG_MAXNODE || FAILED(e->lpVtbl->QueryInterface(e, &IID_GfxEffectD2D1Interop_, (void **)&ip)) || !ip) {
+        comp_log("effect graph: node at depth %d refused (%s)\n", depth,
+                 g->n >= EFFG_MAXNODE ? "too many nodes" : "no D2D interop");
         return EFFG_FAIL;
     }
     k = g->n++;
@@ -457,6 +462,10 @@ static int eff_graph(IUnknown *e, EffFact *f, EffGraph *g, int depth)
     }
     r = k;
 out:
+    if (r == EFFG_FAIL) {
+        comp_log("effect graph: {%08lX-%04X} at depth %d not translated (%u source(s))\n",
+                 (unsigned long)nd->clsid.Data1, nd->clsid.Data2, depth, n);
+    }
     ip->lpVtbl->Release(ip);
     return r;
 }
@@ -494,6 +503,17 @@ static void eff_build_graph(EffFact *f, IUnknown *graph)
     }
     g->root = root;
     f->graph = g;
+    {
+        static LONG nb;
+        int i, bd = 0;
+        for (i = 0; i < f->nsrc; i++) {
+            bd |= wcsstr(f->names[i], L"Backdrop") != NULL;
+        }
+        /* graphs over a backdrop are few, and worth seeing whenever one is made */
+        if (bd && InterlockedIncrement(&nb) <= 30) {
+            nl = 0;
+        }
+    }
     if (InterlockedIncrement(&nl) <= 6) {
         comp_log(
                 "effect factory: graph of %d D2D effect(s) kept (drawn with real effects over the blurred wallpaper)\n",
@@ -683,6 +703,23 @@ HRESULT STDMETHODCALLTYPE CI_(ICompositionEffectBrush, SetSourceParameter)(W(ICo
         return S_OK;
     }
     comp_assign(&b->srcs[i], source ? comp_obj_of_any(source, "EffectBrush.SetSourceParameter") : NULL);
+    {
+        static LONG nl;
+        CObj *s = b->srcs[i];
+        if (InterlockedIncrement(&nl) <= 40) {
+            char d[160] = "";
+            if (s && s->cls == CLS_CompositionColorBrush) {
+                Col c = ((ColorBrush *)s)->color;
+                _snprintf(d, sizeof d - 1, " #%02X%02X%02X%02X", c.A, c.R, c.G, c.B);
+            } else if (s && s->cls == CLS_CompositionEffectBrush && ((EffBrush *)s)->fact) {
+                EffFact *sf = (EffFact *)((EffBrush *)s)->fact;
+                _snprintf(d, sizeof d - 1, " (factory %p: graph %p, %d source(s), first '%ls')", (void *)sf,
+                          (void *)sf->graph, sf->nsrc, sf->nsrc ? sf->names[0] : L"");
+            }
+            comp_log("EffectBrush %p.SetSourceParameter('%ls') = %p %s%s\n", (void *)b,
+                     WindowsGetStringRawBuffer(name, NULL), (void *)s, s ? g_cd[s->cls].sname : "null", d);
+        }
+    }
     INVALIDATE(OBJ_OF(This));
     return S_OK;
 }

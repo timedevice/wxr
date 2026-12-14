@@ -712,6 +712,179 @@ __declspec(dllexport) HANDLE WINAPI CreateFileW(LPCWSTR n, DWORD acc, DWORD shar
     SetLastError(le);
     return h;
 }
+/* Thread descriptions (Win10 1607): VxKex passes SetThreadDescription to NtSetInformationThread(ThreadNameInformation),
+   which Win7's kernel refuses (HRESULT_FROM_NT(STATUS_INVALID_INFO_CLASS)). Win10 never fails it, and FMOD treats the
+   failure as fatal: System::init gave up on its stream thread and Minecraft ran without sound. Kept here per thread
+   id, so GetThreadDescription returns what was set (LocalAlloc'ed, as Win10 does). */
+static SRWLOCK g_tdesc_lock = SRWLOCK_INIT;
+static struct {
+    DWORD tid;
+    WCHAR *name;
+} g_tdesc[128];
+__declspec(dllexport) HRESULT WINAPI SetThreadDescription(HANDLE th, PCWSTR desc)
+{
+    DWORD tid = GetThreadId(th);
+    int i, freei = -1;
+    WCHAR *copy = NULL;
+    if (!tid) {
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+    if (desc && *desc) {
+        size_t n = (wcslen(desc) + 1) * sizeof(WCHAR);
+        if (!(copy = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, n))) {
+            return E_OUTOFMEMORY;
+        }
+        memcpy(copy, desc, n);
+    }
+    AcquireSRWLockExclusive(&g_tdesc_lock);
+    for (i = 0; i < 128; i++) {
+        if (g_tdesc[i].tid == tid) {
+            break;
+        }
+        if (freei < 0 && !g_tdesc[i].tid) {
+            freei = i;
+        }
+    }
+    if (i == 128) {
+        /* a full table: thread ids are reused, so the oldest slot goes */
+        static int next;
+        i = freei >= 0 ? freei : (next++ & 127);
+    }
+    if (g_tdesc[i].name) {
+        HeapFree(GetProcessHeap(), 0, g_tdesc[i].name);
+    }
+    g_tdesc[i].tid = copy ? tid : 0;
+    g_tdesc[i].name = copy;
+    ReleaseSRWLockExclusive(&g_tdesc_lock);
+    return S_OK;
+}
+__declspec(dllexport) HRESULT WINAPI GetThreadDescription(HANDLE th, PWSTR *desc)
+{
+    DWORD tid = GetThreadId(th);
+    const WCHAR *s = L"";
+    size_t n;
+    int i;
+    if (!desc) {
+        return E_INVALIDARG;
+    }
+    *desc = NULL;
+    if (!tid) {
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+    AcquireSRWLockShared(&g_tdesc_lock);
+    for (i = 0; i < 128; i++) {
+        if (g_tdesc[i].tid == tid && g_tdesc[i].name) {
+            s = g_tdesc[i].name;
+            break;
+        }
+    }
+    n = (wcslen(s) + 1) * sizeof(WCHAR);
+    if ((*desc = (PWSTR)LocalAlloc(LMEM_FIXED, n)) != NULL) {
+        memcpy(*desc, s, n);
+    }
+    ReleaseSRWLockShared(&g_tdesc_lock);
+    return *desc ? S_OK : E_OUTOFMEMORY;
+}
+/* Win8 added directory listing by handle (FileFullDirectoryInfo 14, FileFullDirectoryRestartInfo 15); Win7 refuses the
+   classes with ERROR_INVALID_PARAMETER. .NET's FileSystemEnumerator (IL2CPP/UWP) lists folders only this way. Its
+   FILE_FULL_DIR_INFO is ntdll's FILE_FULL_DIR_INFORMATION, which Win7 does return. */
+__declspec(dllexport) BOOL WINAPI GetFileInformationByHandleEx(HANDLE h, FILE_INFO_BY_HANDLE_CLASS cls, LPVOID buf, DWORD size)
+{
+    typedef BOOL(WINAPI * F)(HANDLE, FILE_INFO_BY_HANDLE_CLASS, LPVOID, DWORD);
+    typedef LONG(NTAPI * Q)(HANDLE, HANDLE, void *, void *, ULONG_PTR *, void *, ULONG, int, BOOLEAN, void *,
+                            BOOLEAN);
+    typedef ULONG(NTAPI * S)(LONG);
+    static F f;
+    static Q q;
+    static S st;
+    ULONG_PTR iosb[2] = {0, 0}; /* IO_STATUS_BLOCK: Status/Pointer, Information */
+    LONG s;
+    if ((int)cls != 14 && (int)cls != 15) {
+        if (!f) {
+            f = (F)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetFileInformationByHandleEx");
+        }
+        if (!f) {
+            SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+            return FALSE;
+        }
+        return f(h, cls, buf, size);
+    }
+    if (!q) {
+        HMODULE nt = GetModuleHandleA("ntdll.dll");
+        st = (S)GetProcAddress(nt, "RtlNtStatusToDosError");
+        q = (Q)GetProcAddress(nt, "NtQueryDirectoryFile");
+    }
+    s = q(h, NULL, NULL, NULL, iosb, buf, size, 2 /* FileFullDirectoryInformation */, FALSE, NULL, (int)cls == 15);
+    if (s == 0x00000103L /* STATUS_PENDING: handle opened for overlapped I/O */) {
+        WaitForSingleObject(h, INFINITE);
+        s = (LONG)iosb[0];
+    }
+    if (s < 0) {
+        SetLastError(s == (LONG)0x80000006L /* STATUS_NO_MORE_FILES */ ? ERROR_NO_MORE_FILES : st(s));
+        return FALSE;
+    }
+    return TRUE;
+}
+/* api-ms-win-core-file-fromapp-l1-1-0 (Win10 1803+; neither Win7 nor VxKex has it): Win10 tries the plain call first
+   and asks the storage broker only when an app container is denied. Our processes are never app containers, so the
+   plain call is the whole function. IL2CPP opens global-metadata.dat with CreateFileFromAppW. */
+__declspec(dllexport) HANDLE WINAPI CreateFileFromAppW(LPCWSTR n, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa,
+                                                       DWORD disp, DWORD fl, HANDLE tmpl)
+{
+    return CreateFileW(n, acc, share, sa, disp, fl, tmpl);
+}
+typedef struct {
+    DWORD dwSize, dwFileAttributes, dwFileFlags, dwSecurityQosFlags;
+    LPSECURITY_ATTRIBUTES lpSecurityAttributes;
+    HANDLE hTemplateFile;
+} WXR_CREATEFILE2_PARAMS_;
+__declspec(dllexport) HANDLE WINAPI CreateFile2FromAppW(LPCWSTR n, DWORD acc, DWORD share, DWORD disp,
+                                                        WXR_CREATEFILE2_PARAMS_ *p)
+{
+    if (p) {
+        return CreateFileW(n, acc, share, p->lpSecurityAttributes, disp,
+                           p->dwFileAttributes | p->dwFileFlags | p->dwSecurityQosFlags, p->hTemplateFile);
+    }
+    return CreateFileW(n, acc, share, NULL, disp, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+__declspec(dllexport) BOOL WINAPI CopyFileFromAppW(LPCWSTR from, LPCWSTR to, BOOL fail_if_exists)
+{
+    return CopyFileW(from, to, fail_if_exists);
+}
+__declspec(dllexport) BOOL WINAPI CreateDirectoryFromAppW(LPCWSTR n, LPSECURITY_ATTRIBUTES sa)
+{
+    return CreateDirectoryW(n, sa);
+}
+__declspec(dllexport) BOOL WINAPI DeleteFileFromAppW(LPCWSTR n)
+{
+    return DeleteFileW(n);
+}
+__declspec(dllexport) HANDLE WINAPI FindFirstFileExFromAppW(LPCWSTR n, FINDEX_INFO_LEVELS lv, void *data,
+                                                            FINDEX_SEARCH_OPS op, void *filter, DWORD fl)
+{
+    return FindFirstFileExW(n, lv, data, op, filter, fl);
+}
+__declspec(dllexport) BOOL WINAPI GetFileAttributesExFromAppW(LPCWSTR n, GET_FILEEX_INFO_LEVELS lv, void *info)
+{
+    return GetFileAttributesExW(n, lv, info);
+}
+__declspec(dllexport) BOOL WINAPI MoveFileFromAppW(LPCWSTR from, LPCWSTR to)
+{
+    return MoveFileW(from, to);
+}
+__declspec(dllexport) BOOL WINAPI RemoveDirectoryFromAppW(LPCWSTR n)
+{
+    return RemoveDirectoryW(n);
+}
+__declspec(dllexport) BOOL WINAPI ReplaceFileFromAppW(LPCWSTR to, LPCWSTR from, LPCWSTR backup, DWORD fl, void *ex,
+                                                      void *res)
+{
+    return ReplaceFileW(to, from, backup, fl, ex, res);
+}
+__declspec(dllexport) BOOL WINAPI SetFileAttributesFromAppW(LPCWSTR n, DWORD attr)
+{
+    return SetFileAttributesW(n, attr);
+}
 /* WNF subscriptions: nothing ever publishes, so a subscription is just a handle that never fires */
 __declspec(dllexport) NTSTATUS NTAPI RtlSubscribeWnfStateChangeNotification(void **sub, void *name, ULONG stamp,
                                                                             void *cb, void *ctx, void *type, ULONG grp,

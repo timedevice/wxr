@@ -214,6 +214,7 @@ static LONG CALLBACK svc_veh(PEXCEPTION_POINTERS e)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #include "wxrbroker.inc" /* WXR: activation by AUMID */
+#include "wxrexec.inc"   /* WXR: DelegateExecute handler for file types and protocols */
 int main(int argc, char **argv)
 {
     AddVectoredExceptionHandler(1, svc_veh);
@@ -339,6 +340,7 @@ int main(int argc, char **argv)
     }
     if (g_broker_root[0]) {
         broker_start(g_broker_root); /* after the registrar is up: apps may start now */
+        wx_exec_start();
     }
     {
         MSG m;
