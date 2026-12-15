@@ -189,6 +189,7 @@ static void as_undo_app(const WCHAR *ini, const WCHAR *keep, const WCHAR *keepp)
         if (!as_listed(keepp, id)) {
             as_undo_protocol(id, cls, aumid);
             WritePrivateProfileStringW(L"protocols", id, NULL, ini);
+            WritePrivateProfileStringW(L"protocolparams", id, NULL, ini);
         }
     }
     GetPrivateProfileStringW(L"progids", NULL, L"", ids, 32768, ini);
@@ -401,6 +402,53 @@ static int as_logo_ico(const WCHAR dirs[][MAX_PATH], int nd, const char *logo8, 
     return write_ico(ico, (const WCHAR(*)[MAX_PATH])bd, nd, leaf);
 }
 
+/* XML entities of an attribute value, in place */
+static void as_unescape(char *s)
+{
+    static const char *const ent[][2] = {{"&quot;", "\""}, {"&apos;", "'"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&amp;", "&"}};
+    char *o = s;
+    int i;
+    while (*s) {
+        for (i = 0; i < 5; i++) {
+            size_t l = strlen(ent[i][0]);
+            if (!strncmp(s, ent[i][0], l)) {
+                *o++ = ent[i][1][0];
+                s += l;
+                break;
+            }
+        }
+        if (i == 5) {
+            *o++ = *s++;
+        }
+    }
+    *o = 0;
+}
+
+/* HKCU\Software\Classes\<scheme> written by the package itself: its open command runs an exe inside the package
+   (Electron's setAsDefaultProtocolClient - the Claude app writes "<pkg>\app\Claude.exe" -- "%1" on its first run). That
+   command starts the exe without the layer, so WXR takes the scheme over. Not when HKLM has the scheme too. */
+static int as_self_registered(const WCHAR *scheme, const WCHAR *pkgdir)
+{
+    WCHAR key[600], cmd[1200], *exe = cmd;
+    int n = lstrlenW(pkgdir);
+    HKEY k;
+    _snwprintf(key, 600, L"Software\\Classes\\%ls", scheme);
+    key[599] = 0;
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &k)) {
+        RegCloseKey(k);
+        return 0;
+    }
+    _snwprintf(key, 600, L"%ls\\%ls\\shell\\open\\command", AS_CLASSES, scheme);
+    key[599] = 0;
+    if (!n || !as_get(HKEY_CURRENT_USER, key, NULL, cmd, 1200)) {
+        return 0;
+    }
+    if (*exe == L'"') {
+        exe++;
+    }
+    return !_wcsnicmp(exe, pkgdir, n) && exe[n] == L'\\';
+}
+
 /* one <uap:Protocol Name="scheme"> of an app ([p, end) is the element). Windows 10 writes the scheme's own key
    (HKCU\Software\Classes\<scheme>) in the shape of a file ProgID, with "URL Protocol" and ContractId =
    Windows.Protocol; WXR does the same, plus a WXR value (the root's handler CLSID) that marks the key as WXR's, and
@@ -439,7 +487,9 @@ static int as_protocol(const WCHAR *root, const char *p, const char *text, const
         HKEY k;
         if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, scheme, 0, KEY_READ, &k)) {
             RegCloseKey(k);
-            return 0;
+            if (!as_self_registered(scheme, dirs[0])) {
+                return 0;
+            }
         }
     }
     for (q = text; q < end && (q = as_next_tag(q, end, ttag, sizeof ttag, &tt)); q = tt) {
@@ -515,7 +565,21 @@ static int as_app(const WCHAR *root, const WCHAR *self, const GUID *clsid, const
             if (as_protocol(root, p, text, pend, dirs, nd, full, aumid, appid, appname, appico, cls,
                             GetFileAttributesW(tmpl) != INVALID_FILE_ATTRIBUTES ? exe : self, assocd, fn, scheme) &&
                 nkeepp + 100 < 4090) {
+                char par8[600];
+                WCHAR par[600];
                 WritePrivateProfileStringW(L"protocols", scheme, L"1", ini);
+                /* uap3:Protocol Parameters: a desktop app's command line for the URI (the broker puts the URI in
+                   for %1). Quoted, because GetPrivateProfileString strips one pair of outer quotes. */
+                if (xml_attr(p, "Parameters", par8, sizeof par8) && par8[0]) {
+                    WCHAR q[604];
+                    as_unescape(par8);
+                    MultiByteToWideChar(CP_UTF8, 0, par8, -1, par, 600);
+                    _snwprintf(q, 604, L"\"%ls\"", par);
+                    q[603] = 0;
+                    WritePrivateProfileStringW(L"protocolparams", scheme, q, ini);
+                } else {
+                    WritePrivateProfileStringW(L"protocolparams", scheme, NULL, ini);
+                }
                 lstrcpyW(keepp + nkeepp, scheme);
                 nkeepp += lstrlenW(scheme) + 1;
                 keepp[nkeepp] = 0;

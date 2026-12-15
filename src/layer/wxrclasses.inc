@@ -122,6 +122,10 @@ static const struct {
         /* ConditionFactory (IConditionFactory2): Win7's gave E_INVALIDARG to Windows.Storage's StorageFile checks */
         {{0x95E15D0A, 0x66E6, 0x93D9, {0xC5, 0x3C, 0x76, 0xE6, 0x21, 0x9D, 0x33, 0x41}},
          L"OneCoreUAPCommonProxyStub.dll"}, /* StorageItem custom marshaler (CoUnmarshalInterface fallback) */
+        /* UIViewSettings for an HWND (IUIViewSettingsInterop::GetForWindow, Chromium's tablet-mode check): when this
+           class is not registered, twinapi.appcore falls back to CoreWindow.GetForCurrentThread and dereferences the
+           null it gets in a desktop app (Claude crashed on it) */
+        {{0x2E1271D5, 0x2FF2, 0x4EA4, {0x96, 0x47, 0xC6, 0x7A, 0x82, 0xA2, 0xD8, 0x5C}}, L"twinapi.dll"},
 };
 /* outer != NULL: CoCreateInstance; outer == NULL and called from CoGetClassObject: returns the class factory (iid),
    else creates an instance Win10 Media Foundation codecs Win7's registry knows nothing about: registered for this

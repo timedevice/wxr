@@ -50,3 +50,4 @@ LoadStringW = WxrLoadStringW
 SHGetKnownFolderPath = shell32.SHGetKnownFolderPath
 WxrGetActivatedEventArgs
 CoGetApartmentType = WxrCoGetApartmentType
+CreateProcessW = WxrCreateProcessW

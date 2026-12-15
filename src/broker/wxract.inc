@@ -238,6 +238,49 @@ static DWORD act_start(const WCHAR *aumid, const char *exe, const WCHAR *cmdargs
     AllowSetForegroundWindow(pid);
     return pid;
 }
+/* a desktop app's command line for a URI: its uap3:Protocol Parameters with %1 = the URI (wxr sync records them in
+   ProgramData\Shell\Assoc\<aumid>.ini [protocolparams]); without them the quoted URI, as Windows 10 does. malloc'd. */
+static WCHAR *act_protocol_cmd(const WCHAR *aumid, const WCHAR *uri)
+{
+    WCHAR ini[MAX_PATH], wroot[MAX_PATH], fn[400], scheme[100], par[600], *cmd, *s;
+    const WCHAR *p;
+    size_t cl;
+    int i, o = 0;
+    for (i = 0; uri[i] && uri[i] != L':' && i < 99; i++) {
+        scheme[i] = uri[i];
+    }
+    scheme[i] = 0;
+    lstrcpynW(fn, aumid, 400);
+    for (s = fn; *s; s++) {
+        if (wcschr(L"\\/:*?\"<>|", *s)) {
+            *s = L'_';
+        }
+    }
+    MultiByteToWideChar(CP_ACP, 0, g_broker_root, -1, wroot, MAX_PATH);
+    _snwprintf(ini, MAX_PATH, L"%ls\\ProgramData\\Shell\\Assoc\\%ls.ini", wroot, fn);
+    ini[MAX_PATH - 1] = 0;
+    if (uri[i] != L':' || !GetPrivateProfileStringW(L"protocolparams", scheme, L"", par, 600, ini)) {
+        lstrcpyW(par, L"\"%1\"");
+    }
+    cl = lstrlenW(par) + 1;
+    for (p = par; (p = wcsstr(p, L"%1")); p += 2) {
+        cl += lstrlenW(uri);
+    }
+    if (!(cmd = (WCHAR *)malloc(cl * sizeof(WCHAR)))) {
+        return NULL;
+    }
+    for (p = par; *p;) {
+        if (p[0] == L'%' && p[1] == L'1') {
+            lstrcpyW(cmd + o, uri);
+            o += lstrlenW(uri);
+            p += 2;
+        } else {
+            cmd[o++] = *p++;
+        }
+    }
+    cmd[o] = 0;
+    return cmd;
+}
 /* one activation: start the app or hand it to the running one. reply "ok <pid>" or "error <message>" */
 static void broker_activate_w(const WCHAR *aumid, int kind, const WCHAR *verb, const WCHAR *args, int n,
                               const WCHAR *const *items, char *reply, int cap)
@@ -292,7 +335,11 @@ static void broker_activate_w(const WCHAR *aumid, int kind, const WCHAR *verb, c
             if (one) {
                 _snwprintf(cmd, cl, L"\"%ls\"", one);
             } else if (kind == 4 && n) {
-                _snwprintf(cmd, cl, L"\"%ls\"", items[0]);
+                free(cmd);
+                if (!(cmd = act_protocol_cmd(aumid, items[0]))) {
+                    break;
+                }
+                cl = lstrlenW(cmd) + 1;
             } else {
                 _snwprintf(cmd, cl, L"%ls", args ? args : L"");
             }

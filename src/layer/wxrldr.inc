@@ -86,7 +86,7 @@ static const char *const g_wxr_forced[] = {
         "GetPointerCursorId", "GetPointerFrameInfo", "GetPointerInfoHistory", "GetPointerFrameInfoHistory",
         "SkipPointerFrameMessages", "EnableMouseInPointer", "IsMouseInPointerEnabled", "WindowsConcatString",
         "WindowsDuplicateString", "WindowsIsStringEmpty", "CoIncrementMTAUsage", "CoGetApartmentType",
-        "CreateProcessAsUserW", "CM_Register_Notification", "CM_Unregister_Notification", "SHCoCreateInstance",
+        "CreateProcessAsUserW", "CreateProcessW", "CM_Register_Notification", "CM_Unregister_Notification", "SHCoCreateInstance",
         "CoCreateInstanceEx", "CoWaitForMultipleHandles", "MFCreateAudioRenderer", "MFCreateAudioRendererActivate",
         "ActivateAudioInterfaceAsync", "SetThreadpoolTimer", "WaitForThreadpoolWorkCallbacks",
         "WaitForThreadpoolTimerCallbacks", "WaitForThreadpoolWaitCallbacks", "WaitForThreadpoolIoCallbacks",
