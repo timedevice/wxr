@@ -200,6 +200,7 @@ static void *wxr_tls_block(volatile LONG *idx, SIZE_T size)
         return p ? p : &dead;                                        \
     }
 static void obj_type_name(HANDLE h, char *out, size_t n);
+#include "../launcher/wxrpipe.inc" /* a root's broker pipe and registrar names */
 #include "wxrntdll.inc"
 #include "wxrdevquery.inc"
 #include "wxrapisets.inc"

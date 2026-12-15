@@ -565,12 +565,7 @@ static int do_sync(const char *root8, const char *self8)
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     return napps;
 }
-static void pipe_name(char *out, size_t cap)
-{
-    DWORD sid = 0;
-    ProcessIdToSessionId(GetCurrentProcessId(), &sid);
-    _snprintf(out, cap, "\\\\.\\pipe\\wxr.broker.%lu", (unsigned long)sid);
-}
+#include "wxrpipe.inc" /* the root's broker pipe */
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int show)
 {
@@ -707,7 +702,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int show)
         }
         LocalFree(wv);
     }
-    pipe_name(pn, sizeof pn);
+    wxr_broker_pipe_a(root, pn, sizeof pn);
     /* the app's frame comes from the broker (its early frame) and then the app: this foreground launch passes on
        (until the next input), as Explorer's activation does on Win10 */
     AllowSetForegroundWindow(ASFW_ANY);

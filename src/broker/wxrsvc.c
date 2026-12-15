@@ -1,5 +1,5 @@
 /* wxrsvc.exe - hosts the CoreMessagingRegistrar service (ServiceMain of the image's CoreMessaging.dll) in an ordinary process on Windows 7.
-   usage: wxrsvc.exe <systemdir>      leave it running; stop with Ctrl+C or by creating the event "Local\wxrsvc.stop" (wxrsvc.exe <systemdir> stop). */
+   usage: wxrsvc.exe <systemdir>      leave it running; stop with Ctrl+C or by creating the event "Local\wxrsvc.stop.<root tag>" (wxrsvc.exe --wxr <root> stop; wxrpipe.inc). */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -247,7 +247,7 @@ int main(int argc, char **argv)
     LPWSTR sv[2] = {L"CoreMessagingRegistrar", NULL};
     /* wxrsvc --wxr [<root>] [stop]: the pristine CoreMessaging.dll of <root>\Windows\System32, bound by the loader
        layer in <root>\Layer\wxrsys.dll, plus the activation endpoint (wxrbroker.inc). Root: the argument, else
-       WXR_ROOT, else C:\WXR. One broker per session. */
+       WXR_ROOT, else C:\WXR. One broker per root and session. */
     {
         char root[MAX_PATH] = "C:\\WXR";
         int stopa = 2;
@@ -261,8 +261,10 @@ int main(int argc, char **argv)
         } else if (GetEnvironmentVariableA("WXR_ROOT", p, MAX_PATH)) {
             lstrcpynA(root, p, MAX_PATH);
         }
+        char ev[80];
+        wxr_broker_stop_event(root, ev, sizeof ev);
         if (argc > stopa && !strcmp(argv[stopa], "stop")) {
-            HANDLE e = OpenEventA(EVENT_MODIFY_STATE, FALSE, "Local\\wxrsvc.stop");
+            HANDLE e = OpenEventA(EVENT_MODIFY_STATE, FALSE, ev);
             if (e) {
                 SetEvent(e);
                 puts("stop signalled");
@@ -271,9 +273,9 @@ int main(int argc, char **argv)
             }
             return 0;
         }
-        /* one broker per session */
+        /* one broker per root and session */
         {
-            HANDLE e = OpenEventA(SYNCHRONIZE, FALSE, "Local\\wxrsvc.stop");
+            HANDLE e = OpenEventA(SYNCHRONIZE, FALSE, ev);
             if (e) {
                 puts("already running");
                 CloseHandle(e);
@@ -325,7 +327,11 @@ int main(int argc, char **argv)
         L("calling SvchostPushServiceGlobals(globals)");
         push(globals);
     }
-    stop = CreateEventA(NULL, TRUE, FALSE, "Local\\wxrsvc.stop");
+    {
+        char ev[80];
+        wxr_broker_stop_event(g_broker_root, ev, sizeof ev);
+        stop = CreateEventA(NULL, TRUE, FALSE, ev);
+    }
     g_smain = smain;
     g_sv = sv;
     {

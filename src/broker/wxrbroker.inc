@@ -1,6 +1,6 @@
 /* wxrbroker.inc - app activation in the WXR broker (wxrsvc --wxr). Included by wxrsvc.c after L(). Role: what
    Windows 10's activation service does for ApplicationActivationManager::ActivateApplication. wxr.exe (or any local
-   client of the same user) sends "activate\t<AUMID>\t<arguments>" over the pipe \\.\pipe\wxr.broker.<session>; the
+   client of the same user) sends "activate\t<AUMID>\t<arguments>" over the pipe \\.\pipe\wxr.broker.<session>.<root tag>; the
    broker looks the AUMID up in the root's registered packages and starts the app (wxrlaunch.inc). Reply: "ok <pid>"
    or "error <message>". Only packages registered in the root can be started; remote clients are refused; the pipe
    keeps the default DACL (this user, SYSTEM, administrators). Apps started here inherit VxKex from the broker. */
@@ -8,12 +8,12 @@
 #define WXR_OUT(...) L(__VA_ARGS__)
 #include "../launcher/wxrlaunch.inc"
 
+#include "../launcher/wxrpipe.inc"
+
 static char g_broker_root[MAX_PATH];
 static void broker_pipe_name(char *out, size_t cap)
 {
-    DWORD sid = 0;
-    ProcessIdToSessionId(GetCurrentProcessId(), &sid);
-    _snprintf(out, cap, "\\\\.\\pipe\\wxr.broker.%lu", (unsigned long)sid);
+    wxr_broker_pipe_a(g_broker_root, out, (int)cap);
 }
 /* The stand-in frame and splash screen of a starting UWP app (wxrsys WxrEarlyFrame, one thread per app). wxrsys is
    loaded with WXR_LOADER cleared, so the loader layer stays off in the broker. */
@@ -245,7 +245,10 @@ static DWORD WINAPI broker_idle_thread(LPVOID x)
             continue;
         }
         {
-            HANDLE e = OpenEventA(EVENT_MODIFY_STATE, FALSE, "Local\\wxrsvc.stop");
+            char ev[80];
+            HANDLE e;
+            wxr_broker_stop_event(g_broker_root, ev, sizeof ev);
+            e = OpenEventA(EVENT_MODIFY_STATE, FALSE, ev);
             L("no WXR app running for %lu s: broker exits", (unsigned long)idle);
             if (e) {
                 SetEvent(e);

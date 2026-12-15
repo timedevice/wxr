@@ -1040,16 +1040,16 @@ static WCHAR *act_wdup(const char *s, int len)
 /* "getact\t<id>" -> "ok\t<kind>\t<verb>\t<args>[\t<item>]..." (UTF-8) */
 static int act_fetch(DWORD id, ActRec *r)
 {
-    WCHAR pn[64];
+    WCHAR pn[96];
     char req[40], *rep = (char *)malloc(65536), *f[4], *p;
-    DWORD n = 0, sid = 0;
+    DWORD n = 0;
     int k, cap = 0;
     memset(r, 0, sizeof *r);
     if (!rep) {
         return 0;
     }
-    ProcessIdToSessionId(GetCurrentProcessId(), &sid);
-    _snwprintf(pn, 64, L"\\\\.\\pipe\\wxr.broker.%lu", (unsigned long)sid);
+    /* this root's broker: the one that started us and set WXR_ROOT */
+    wxr_broker_pipe_w(g_wxr_root, pn, 96);
     sprintf(req, "getact\t%lu", (unsigned long)id);
     if (!CallNamedPipeW(pn, req, (DWORD)strlen(req), rep, 65535, &n, 5000)) {
         slog("[shell] activation %lu: broker not reachable (%lu)", (unsigned long)id, GetLastError());

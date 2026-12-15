@@ -51,7 +51,7 @@ static void pattr_str(char *o, size_t n, const void *pa)
               (unsigned long long)*(SIZE_T *)(u + 12), (unsigned long long)*(SIZE_T *)(u + 14), *(ULONG *)(u + 16));
 }
 /* ALPC port names: a non-elevated user cannot create ports in (Sessions\N\)BaseNamedObjects
-   (STATUS_PRIVILEGE_NOT_HELD); \RPC Control is where Win7 user-mode ALPC servers live */
+   (STATUS_PRIVILEGE_NOT_HELD); \RPC Control is where Win7 user-mode ALPC servers live. Plus .<root tag> (wxrpipe.inc). */
 static OBJA *alpc_remap(const OBJA *in, OBJA *out, USTR_ *us, WCHAR *buf, size_t cap)
 {
     USTR_ *n = in ? (USTR_ *)in->ObjectName : NULL;
@@ -77,12 +77,23 @@ static OBJA *alpc_remap(const OBJA *in, OBJA *out, USTR_ *us, WCHAR *buf, size_t
         return (OBJA *)in;
     }
     len = len - (size_t)(rest - w);
-    if (len + 14 >= cap) {
+    if (len + 14 + 18 >= cap) {
         return (OBJA *)in;
     }
     memcpy(buf, L"\\RPC Control\\", 13 * 2);
     memcpy(buf + 13, rest, len * 2);
     buf[13 + len] = 0;
+    /* one set of ports per root: the brokers of two roots (C:\WXR2 beside a development root) both host
+       CoreMessagingRegistrar and CoreUISystemWindowIDManager, and the second one failed fast in ServiceMain while the
+       first one's ports existed. Server and clients both come through here; only WXR's Win10 code uses these. */
+    {
+        WCHAR root[MAX_PATH];
+        if (GetEnvironmentVariableW(L"WXR_ROOT", root, MAX_PATH) && root[0]) {
+            _snwprintf(buf + 13 + len, 18, L".%016llX", wxr_root_tag(root));
+            buf[13 + len + 17] = 0;
+            len += 17;
+        }
+    }
     us->Buffer = buf;
     us->Length = (USHORT)((13 + len) * 2);
     us->MaximumLength = (USHORT)(us->Length + 2);
