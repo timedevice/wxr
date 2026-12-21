@@ -1,4 +1,4 @@
-/* wxractivation.inc - WinRT activation: the class catalog of the image and the package graph, a "registry in code".
+﻿/* wxractivation.inc - WinRT activation: the class catalog of the image and the package graph, a "registry in code".
    Resolution order: built-in stand-ins (wxrbuiltin.inc) -> wxrstub.dll -> the catalog of the image's DLLs that
    export DllGetActivationFactory (and the app's manifests) -> the host's own implementation (VxKex). */
 typedef struct {
@@ -139,7 +139,7 @@ static void scan_file(const WCHAR *path, int dll)
             const WCHAR *e;
             WCHAR tmp[160];
             int k = 0, dots = 0;
-            if (wcsncmp(w, L"Windows.", 8) && wcsncmp(w, L"Microsoft.", 10)) {
+            if (wcsncmp(w, L"Windows.", 8) && wcsncmp(w, L"Microsoft.", 10) && wcsncmp(w, L"MicrosoftAccount.", 17)) {
                 continue;
             }
             for (e = w; (const BYTE *)e + 2 <= b + got && *e && k < 158; e++, k++) {
@@ -356,17 +356,67 @@ static void act_manifest(void)
 /* Scanning the image's DLLs reads them whole (about 145 MB, most of a second per start), and they change only when the
    image or the layer is updated. So the class names found per DLL are kept in <root>\Layer\catalog.cache, with each
    DLL's name, size and write time; a DLL that still matches takes its names from there, any other is scanned and the
-   cache rewritten (to a temporary file, then moved over the old one). Format: "WXRCAT1", then per DLL: name (64
+   cache rewritten (to a temporary file, then moved over the old one). Format: "WXRCAT2", then per DLL: name (64
    WCHARs), size, write time, class count, the names NUL-terminated. */
 typedef struct {
     WCHAR name[64];
     ULONGLONG size, time;
     DWORD ncls;
 } CatCacheDll;
-static const char g_catmagic[8] = "WXRCAT1";
-static void act_scan_image(int n0)
+static const char g_catmagic[8] = "WXRCAT2";
+static int g_nimg; /* the first g_nimg DLLs are the image's: the ones the cache holds */
+/* writes <root>\Layer\catalog.cache: every image DLL with the names the catalog now holds for it */
+static void cat_save(void)
 {
     WCHAR path[MAX_PATH], tmp[MAX_PATH];
+    HANDLE f;
+    int i;
+    _snwprintf(path, MAX_PATH, L"%ls\\Layer\\catalog.cache", g_wxr_root);
+    _snwprintf(tmp, MAX_PATH, L"%ls.%lu.%lu", path, GetCurrentProcessId(), GetCurrentThreadId());
+    f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD w;
+        BOOL ok = WriteFile(f, g_catmagic, 8, &w, NULL);
+        for (i = 0; i < g_nimg && ok; i++) {
+            CatCacheDll d;
+            int k;
+            memset(&d, 0, sizeof d);
+            lstrcpynW(d.name, g_dllname[i], 64);
+            d.size = g_dllsize[i];
+            d.time = g_dlltime[i];
+            for (k = 0; k < g_ncat; k++) {
+                d.ncls += g_cat[k].dll == i;
+            }
+            ok = WriteFile(f, &d, sizeof d, &w, NULL);
+            for (k = 0; k < g_ncat && ok; k++) {
+                if (g_cat[k].dll == i) {
+                    ok = WriteFile(f, g_cat[k].cls, (DWORD)(wcslen(g_cat[k].cls) + 1) * sizeof(WCHAR), &w, NULL);
+                }
+            }
+        }
+        CloseHandle(f);
+        if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(tmp);
+        }
+    }
+}
+/* a DLL the catalog listed for a class (it only mentions the name) answered class-not-registered: it is no candidate
+   for that class any more in this process. A DLL with no DllGetActivationFactory at all (TokenBroker.dll, a service)
+   can never serve one, so that is kept in the cache for the next processes too (until the DLL changes); a DLL that has
+   one may serve the class another time (Windows.AccountsControl.dll refused TokenBrokerHelper once). */
+static void cat_drop(int i, int persist)
+{
+    int d = g_cat[i].dll;
+    g_cat[i].dll = -1;
+    if (persist && g_wxr_on && d >= 0 && d < g_nimg) {
+        alock(1);
+        cat_save();
+        alock(0);
+    }
+}
+static void act_scan_image(int n0)
+{
+    WCHAR path[MAX_PATH];
     BYTE *b = NULL;
     DWORD sz = 0, got = 0;
     const BYTE **from = (const BYTE **)calloc(n0 ? n0 : 1, sizeof *from);
@@ -427,35 +477,9 @@ static void act_scan_image(int n0)
             scanned++;
         }
     }
+    g_nimg = n0;
     if (g_wxr_on && (scanned || cached != total)) {
-        /* rewrite: every image DLL with the names the catalog now holds for it */
-        _snwprintf(tmp, MAX_PATH, L"%ls.%lu", path, GetCurrentProcessId());
-        f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-        if (f != INVALID_HANDLE_VALUE) {
-            DWORD w;
-            BOOL ok = WriteFile(f, g_catmagic, 8, &w, NULL);
-            for (i = 0; i < n0 && ok; i++) {
-                CatCacheDll d;
-                int k;
-                memset(&d, 0, sizeof d);
-                lstrcpynW(d.name, g_dllname[i], 64);
-                d.size = g_dllsize[i];
-                d.time = g_dlltime[i];
-                for (k = 0; k < g_ncat; k++) {
-                    d.ncls += g_cat[k].dll == i;
-                }
-                ok = WriteFile(f, &d, sizeof d, &w, NULL);
-                for (k = 0; k < g_ncat && ok; k++) {
-                    if (g_cat[k].dll == i) {
-                        ok = WriteFile(f, g_cat[k].cls, (DWORD)(wcslen(g_cat[k].cls) + 1) * sizeof(WCHAR), &w, NULL);
-                    }
-                }
-            }
-            CloseHandle(f);
-            if (!ok || !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
-                DeleteFileW(tmp);
-            }
-        }
+        cat_save();
     }
     slog("[act] image DLLs: %d from catalog.cache, %d scanned", cached, scanned);
     free(b);
@@ -775,6 +799,20 @@ static int token_win8_class(int cls, void *buf, ULONG len, ULONG *ret, void *cal
     }
     return 0;
 }
+/* CheckTokenCapability (Windows 8): does the token carry this capability SID. Win7 tokens carry no capabilities:
+   answered "no", successfully (the UserManager service asks it about its RPC callers; the generated thunk failed the
+   call). */
+__declspec(dllexport) BOOL WINAPI CheckTokenCapability(HANDLE token, PSID cap, PBOOL has)
+{
+    (void)token;
+    (void)cap;
+    if (!has) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *has = FALSE;
+    return TRUE;
+}
 __declspec(dllexport) LONG WINAPI NtQueryInformationToken(HANDLE h, int cls, void *buf, ULONG len, ULONG *ret)
 {
     typedef LONG(WINAPI * F)(HANDLE, int, void *, ULONG, ULONG *);
@@ -849,3 +887,4 @@ __declspec(dllexport) BOOL WINAPI GetTokenInformation(HANDLE h, TOKEN_INFORMATIO
     SetLastError(le);
     return ok;
 }
+

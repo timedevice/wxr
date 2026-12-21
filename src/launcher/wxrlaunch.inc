@@ -378,7 +378,13 @@ static int wxr_resolve_aumid(const char *root, const char *aumid, char *exe, cha
             fulltrust = !_stricmp(bar + 1, "Windows.FullTrustApplication");
             *bar = 0;
         }
-        if (!ent[0]) {
+        /* CloudExperienceHost's App is a web app (StartPage default.html, no executable; Windows 10 runs it in wwahost on
+           EdgeHTML). Its Microsoft account sign-in window is src\msa\ui (wxrmsaui.exe: WebView2), started in its place */
+        if (!ent[0] && !strncmp(best, "Microsoft.Windows.CloudExperienceHost_", 38)) {
+            _snprintf(exe, MAX_PATH, "%s\\Layer\\wxrmsaui.exe", root);
+            server[0] = 0;
+            return 1;
+        }        if (!ent[0]) {
             _snprintf(err, ecap, "%s!%s has no executable (not supported yet)", best, app);
             return 0;
         }

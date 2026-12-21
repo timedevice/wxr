@@ -232,7 +232,613 @@ __declspec(dllexport) NTSTATUS NTAPI NtAlpcCreatePort(PHANDLE h, OBJA *oa, PVOID
 }
 NTSTUB(RtlGetTokenNamedObjectPath)
 NTSTUB(RtlAllocateWnfSerializationGroup)
-NTSTUB(RtlDeriveCapabilitySidsFromName)
+/* RtlCapabilityCheck (Windows 10): does the token hold the capability (name or SID)? Windows 10's services (UserManager's
+   queries, the token broker) check their callers' capabilities with it. No process here is an AppContainer; the capability
+   declarations of the packages were granted when they were installed, so the answer is yes. (Unimplemented, the check
+   was a silent "no": UserManager answered a package's user query with no token handle.) */
+__declspec(dllexport) NTSTATUS NTAPI RtlCapabilityCheck(HANDLE token, void *capability, BOOLEAN *has)
+{
+    (void)token;
+    (void)capability;
+    if (has) {
+        *has = TRUE;
+    }
+    return 0;
+}
+/* LsaLookupUserAccountType (Windows 10): what kind of account a SID is (LSA_USER_ACCOUNT_TYPE: 0 unknown, 1 local, 2 primary
+   domain, 3 external domain, 4 local connected, 5 AAD, 6 internet, 7 MSA). wlidsvc asks it for the user it serves; unknown
+   (what the unimplemented thunk left in the out value) made every request fail with ERROR_NO_SUCH_USER. The accounts here are
+   local accounts. */
+__declspec(dllexport) NTSTATUS NTAPI LsaLookupUserAccountType(PSID sid, ULONG *type)
+{
+    (void)sid;
+    if (!type) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    *type = 1;
+    slog("[lsa] LsaLookupUserAccountType -> local account");
+    return 0;
+}
+/* _vscprintf, _wcslwr_s, _wcsupr_s: ntdll exports of Windows 10 (the image's DLLs import them from there), absent from
+   Windows 7's ntdll. Exported under those names through wxrsys.def (+ the forced list in wxrldr.inc). _vscprintf is the
+   C runtime's own (msvcrt.dll): ATL's CString::Format uses it to size the result, and the generated thunk's 0 left every
+   formatted string empty. */
+int __cdecl WxrVscprintf(const char *fmt, va_list ap)
+{
+    typedef int(__cdecl * F)(const char *, va_list);
+    static F f;
+    if (!f) {
+        f = (F)GetProcAddress(GetModuleHandleA("msvcrt.dll"), "_vscprintf");
+    }
+    return f ? f(fmt, ap) : -1;
+}
+static int wxr_wcscase(WCHAR *s, size_t n, int up)
+{
+    size_t len;
+    if (!s || !n) {
+        return 22; /* EINVAL */
+    }
+    for (len = 0; len < n && s[len]; len++) {
+    }
+    if (len == n) {
+        s[0] = 0; /* not terminated within the buffer: what the C runtime does */
+        return 22;
+    }
+    if (len) {
+        if (up) {
+            CharUpperBuffW(s, (DWORD)len);
+        } else {
+            CharLowerBuffW(s, (DWORD)len);
+        }
+    }
+    return 0;
+}
+int __cdecl WxrWcslwrS(WCHAR *s, size_t n)
+{
+    return wxr_wcscase(s, n, 0);
+}
+int __cdecl WxrWcsuprS(WCHAR *s, size_t n)
+{
+    return wxr_wcscase(s, n, 1);
+}
+/* ext-ms-win-msa-device-l1-1-0 (MsaDevice_*): the XToken / ECDSA device authentication. Desktop Windows 10 has no host for
+   this contract (wlidsvc keeps to the legacy device credentials). UseXTokenBasedSessionKey / ...RequestSigning take no
+   arguments and return a BOOL (non-zero = use the XToken way): they must answer 0 - an HRESULT failure is non-zero and
+   made wlidsvc's service main give up. The calls that really need the device's XToken fail; the query/free ones are
+   no-ops. (wxrsys.def aliases, forced names in wxrldr.inc) */
+HRESULT WINAPI WxrMsaDeviceFail(void)
+{
+    return E_NOTIMPL;
+}
+HRESULT WINAPI WxrMsaDeviceNop(void)
+{
+    return S_OK;
+}
+/* cryptngc!NgcEnumContainers (Windows Hello containers): this machine has none. wlidsvc (ShouldCreateNgcKey) calls it in a
+   loop that ends on NTE_NO_MORE_ITEMS (or on a state that is not a container): the generated thunk answered 0 and left the
+   state pointer as it was, so the loop ran for ever or stopped by luck of what the stack held. */
+HRESULT WINAPI WxrNgcEnumContainers(void *a, void **state, DWORD *count)
+{
+    (void)a;
+    if (state) {
+        *state = NULL;
+    }
+    (void)count;
+    return (HRESULT)0x8009002A; /* NTE_NO_MORE_ITEMS */
+}
+/* CNG's SP800_108_CTR_HMAC key derivation (Windows 8+): Windows 7's bcrypt has neither the algorithm provider nor
+   BCryptKeyDerivation. wlidsvc derives the keys that sign its requests with it (LiteCryptUtilities::DeriveKeyWithSP800108:
+   open the provider, generate a "symmetric key" from the secret, derive with a label and a context): the not-found status
+   of the open made every signed request fail with 0x80048504. NIST SP 800-108 in counter mode, HMAC as the PRF:
+   K(i) = HMAC(secret, [i]32 big-endian || Label || 0x00 || Context || [L]32 big-endian), L = output bits, as CNG does.
+   The HMAC is Windows 7's own. The five bcrypt functions are forced (wxrldr.inc): handles that are not these fake ones, and
+   every other algorithm, go straight to the real bcrypt.dll. */
+#define WXR_KDF_MAGIC 0x464B5857 /* "WXKF" */
+typedef struct {
+    DWORD magic; /* WXR_KDF_MAGIC */
+    int is_key;
+    BYTE *secret;
+    DWORD secret_len;
+} WxrKdf;
+typedef struct {
+    ULONG cbBuffer;
+    ULONG BufferType;
+    PVOID pvBuffer;
+} WxrBcBuf;
+typedef struct {
+    ULONG ulVersion;
+    ULONG cBuffers;
+    WxrBcBuf *pBuffers;
+} WxrBcDesc;
+static CRITICAL_SECTION g_kdf_cs;
+static LONG g_kdf_cs_init;
+static WxrKdf *g_kdf_list[64];
+static void kdf_lock(int on)
+{
+    if (!g_kdf_cs_init) {
+        if (InterlockedCompareExchange(&g_kdf_cs_init, 2, 0) == 0) {
+            InitializeCriticalSection(&g_kdf_cs);
+            g_kdf_cs_init = 1;
+        }
+        while (g_kdf_cs_init != 1) {
+            Sleep(0);
+        }
+    }
+    if (on) {
+        EnterCriticalSection(&g_kdf_cs);
+    } else {
+        LeaveCriticalSection(&g_kdf_cs);
+    }
+}
+static WxrKdf *kdf_new(int is_key)
+{
+    WxrKdf *k = (WxrKdf *)calloc(1, sizeof *k);
+    int i;
+    if (!k) {
+        return NULL;
+    }
+    k->magic = WXR_KDF_MAGIC;
+    k->is_key = is_key;
+    kdf_lock(1);
+    for (i = 0; i < 64 && g_kdf_list[i]; i++) {
+    }
+    if (i < 64) {
+        g_kdf_list[i] = k;
+    } else {
+        free(k);
+        k = NULL;
+    }
+    kdf_lock(0);
+    return k;
+}
+static WxrKdf *kdf_find(void *h)
+{
+    int i;
+    WxrKdf *r = NULL;
+    if (!h) {
+        return NULL;
+    }
+    kdf_lock(1);
+    for (i = 0; i < 64; i++) {
+        if (g_kdf_list[i] == (WxrKdf *)h) {
+            r = g_kdf_list[i];
+            break;
+        }
+    }
+    kdf_lock(0);
+    return r;
+}
+static void kdf_free(WxrKdf *k)
+{
+    int i;
+    kdf_lock(1);
+    for (i = 0; i < 64; i++) {
+        if (g_kdf_list[i] == k) {
+            g_kdf_list[i] = NULL;
+        }
+    }
+    kdf_lock(0);
+    if (k->secret) {
+        SecureZeroMemory(k->secret, k->secret_len);
+        free(k->secret);
+    }
+    free(k);
+}
+typedef LONG(WINAPI *PBcOpen)(void **, LPCWSTR, LPCWSTR, ULONG);
+typedef LONG(WINAPI *PBcClose)(void *, ULONG);
+typedef LONG(WINAPI *PBcGenSym)(void *, void **, PUCHAR, ULONG, PUCHAR, ULONG, ULONG);
+typedef LONG(WINAPI *PBcDestroy)(void *);
+typedef LONG(WINAPI *PBcCreateHash)(void *, void **, PUCHAR, ULONG, PUCHAR, ULONG, ULONG);
+typedef LONG(WINAPI *PBcHashData)(void *, PUCHAR, ULONG, ULONG);
+typedef LONG(WINAPI *PBcFinish)(void *, PUCHAR, ULONG, ULONG);
+typedef LONG(WINAPI *PBcDestroyHash)(void *);
+static HMODULE g_bcrypt;
+static PBcOpen p_bc_open;
+static PBcClose p_bc_close;
+static PBcGenSym p_bc_gensym;
+static PBcDestroy p_bc_destroy;
+static PBcCreateHash p_bc_createhash;
+static PBcHashData p_bc_hashdata;
+static PBcFinish p_bc_finish;
+static PBcDestroyHash p_bc_destroyhash;
+static void kdf_bind(void)
+{
+    if (g_bcrypt) {
+        return;
+    }
+    {
+        HMODULE m = LoadLibraryA("bcrypt.dll");
+        p_bc_open = (PBcOpen)GetProcAddress(m, "BCryptOpenAlgorithmProvider");
+        p_bc_close = (PBcClose)GetProcAddress(m, "BCryptCloseAlgorithmProvider");
+        p_bc_gensym = (PBcGenSym)GetProcAddress(m, "BCryptGenerateSymmetricKey");
+        p_bc_destroy = (PBcDestroy)GetProcAddress(m, "BCryptDestroyKey");
+        p_bc_createhash = (PBcCreateHash)GetProcAddress(m, "BCryptCreateHash");
+        p_bc_hashdata = (PBcHashData)GetProcAddress(m, "BCryptHashData");
+        p_bc_finish = (PBcFinish)GetProcAddress(m, "BCryptFinishHash");
+        p_bc_destroyhash = (PBcDestroyHash)GetProcAddress(m, "BCryptDestroyHash");
+        g_bcrypt = m;
+    }
+}
+LONG WINAPI WxrBCryptOpenAlgorithmProvider(void **ph, LPCWSTR id, LPCWSTR impl, ULONG flags)
+{
+    kdf_bind();
+    if (id && !_wcsicmp(id, L"SP800_108_CTR_HMAC")) {
+        WxrKdf *k = kdf_new(0);
+        if (!ph || !k) {
+            return (LONG)0xC000000D; /* STATUS_INVALID_PARAMETER */
+        }
+        *ph = k;
+        slog("[bcrypt] SP800_108_CTR_HMAC provider (stand-in)");
+        return 0;
+    }
+    return p_bc_open ? p_bc_open(ph, id, impl, flags) : (LONG)0xC00000BB;
+}
+LONG WINAPI WxrBCryptCloseAlgorithmProvider(void *h, ULONG flags)
+{
+    WxrKdf *k = kdf_find(h);
+    kdf_bind();
+    if (k) {
+        kdf_free(k);
+        return 0;
+    }
+    return p_bc_close ? p_bc_close(h, flags) : (LONG)0xC00000BB;
+}
+LONG WINAPI WxrBCryptGenerateSymmetricKey(void *hAlg, void **phKey, PUCHAR obj, ULONG objlen, PUCHAR secret, ULONG secretlen,
+                                          ULONG flags)
+{
+    WxrKdf *a = kdf_find(hAlg);
+    kdf_bind();
+    if (a) {
+        WxrKdf *k = kdf_new(1);
+        if (!k || !phKey || !secret) {
+            return (LONG)0xC000000D;
+        }
+        k->secret = (BYTE *)malloc(secretlen ? secretlen : 1);
+        if (!k->secret) {
+            kdf_free(k);
+            return (LONG)0xC0000017; /* STATUS_NO_MEMORY */
+        }
+        memcpy(k->secret, secret, secretlen);
+        k->secret_len = secretlen;
+        *phKey = k;
+        return 0;
+    }
+    return p_bc_gensym ? p_bc_gensym(hAlg, phKey, obj, objlen, secret, secretlen, flags) : (LONG)0xC00000BB;
+}
+LONG WINAPI WxrBCryptDestroyKey(void *h)
+{
+    WxrKdf *k = kdf_find(h);
+    kdf_bind();
+    if (k) {
+        kdf_free(k);
+        return 0;
+    }
+    return p_bc_destroy ? p_bc_destroy(h) : (LONG)0xC00000BB;
+}
+/* HMAC(key, a || b || c || d || e) with the named hash (BCRYPT_ALG_HANDLE_HMAC_FLAG on Windows 7's provider) */
+static LONG kdf_hmac(LPCWSTR hash, const BYTE *key, DWORD keylen, const BYTE *p1, DWORD n1, const BYTE *p2, DWORD n2,
+                     const BYTE *p3, DWORD n3, const BYTE *p4, DWORD n4, const BYTE *p5, DWORD n5, BYTE *out, DWORD outlen)
+{
+    void *alg = NULL, *h = NULL;
+    LONG st = p_bc_open ? p_bc_open(&alg, hash, NULL, 0x8 /* BCRYPT_ALG_HANDLE_HMAC_FLAG */) : (LONG)0xC00000BB;
+    if (st < 0) {
+        return st;
+    }
+    st = p_bc_createhash(alg, &h, NULL, 0, (PUCHAR)key, keylen, 0);
+    if (st >= 0) {
+        const BYTE *pp[5] = {p1, p2, p3, p4, p5};
+        DWORD nn[5];
+        int i;
+        nn[0] = n1; nn[1] = n2; nn[2] = n3; nn[3] = n4; nn[4] = n5;
+        for (i = 0; i < 5 && st >= 0; i++) {
+            if (pp[i] && nn[i]) {
+                st = p_bc_hashdata(h, (PUCHAR)pp[i], nn[i], 0);
+            }
+        }
+        if (st >= 0) {
+            st = p_bc_finish(h, out, outlen, 0);
+        }
+        p_bc_destroyhash(h);
+    }
+    p_bc_close(alg, 0);
+    return st;
+}
+LONG WINAPI WxrBCryptKeyDerivation(void *hKey, WxrBcDesc *params, PUCHAR out, ULONG outlen, ULONG *pres, ULONG flags)
+{
+    WxrKdf *k = kdf_find(hKey);
+    const BYTE *label = NULL, *ctx = NULL;
+    DWORD labellen = 0, ctxlen = 0, got = 0, counter = 1, lbits;
+    LPCWSTR hash = L"SHA256";
+    ULONG i;
+    BYTE zero = 0, be[4], lb[4];
+    DWORD hlen;
+    (void)flags;
+    if (!k) {
+        return (LONG)0xC00000BB; /* STATUS_NOT_SUPPORTED: Windows 7's bcrypt has no BCryptKeyDerivation */
+    }
+    kdf_bind();
+    if (!out || !k->is_key) {
+        return (LONG)0xC000000D;
+    }
+    for (i = 0; params && params->pBuffers && i < params->cBuffers; i++) {
+        WxrBcBuf *b = &params->pBuffers[i];
+        if (b->BufferType == 0) { /* KDF_HASH_ALGORITHM */
+            hash = (LPCWSTR)b->pvBuffer;
+        } else if (b->BufferType == 13) { /* KDF_LABEL */
+            label = (const BYTE *)b->pvBuffer;
+            labellen = b->cbBuffer;
+        } else if (b->BufferType == 14) { /* KDF_CONTEXT */
+            ctx = (const BYTE *)b->pvBuffer;
+            ctxlen = b->cbBuffer;
+        }
+    }
+    hlen = !_wcsicmp(hash, L"SHA1") ? 20 : !_wcsicmp(hash, L"SHA384") ? 48 : !_wcsicmp(hash, L"SHA512") ? 64 : 32;
+    lbits = outlen * 8;
+    lb[0] = (BYTE)(lbits >> 24); lb[1] = (BYTE)(lbits >> 16); lb[2] = (BYTE)(lbits >> 8); lb[3] = (BYTE)lbits;
+    slog("[bcrypt] KDF SP800-108 CTR HMAC(%ls): %lu bytes, label %lu, context %lu", hash, (unsigned long)outlen, (unsigned long)labellen,
+         (unsigned long)ctxlen);
+    while (got < outlen) {
+        BYTE blk[64];
+        DWORD n;
+        LONG st;
+        be[0] = (BYTE)(counter >> 24); be[1] = (BYTE)(counter >> 16); be[2] = (BYTE)(counter >> 8); be[3] = (BYTE)counter;
+        st = kdf_hmac(hash, k->secret, k->secret_len, be, 4, label, labellen, &zero, 1, ctx, ctxlen, lb, 4, blk, hlen);
+        if (st < 0) {
+            return st;
+        }
+        n = outlen - got < hlen ? outlen - got : hlen;
+        memcpy(out + got, blk, n);
+        got += n;
+        counter++;
+    }
+    if (pres) {
+        *pres = outlen;
+    }
+    return 0;
+}
+/* GetVersionExW for the Windows 10 services the broker hosts (wxrsvc.exe only: apps and every other process keep the real
+   answer). wlidsvc puts the OS version into the user agent it sends to login.live.com ("Windows NT 10.0", "IDCRL 24.10.0.
+   19041.0.0"); Windows 7's 6.1.7601 made it a client that never existed, and the server refused the device registration. */
+BOOL WINAPI WxrGetVersionExW(OSVERSIONINFOW *p)
+{
+    static int broker = -1;
+    BOOL r = GetVersionExW(p);
+    if (broker < 0) {
+        WCHAR n[MAX_PATH];
+        size_t l;
+        GetModuleFileNameW(NULL, n, MAX_PATH);
+        l = wcslen(n);
+        broker = l >= 10 && !_wcsicmp(n + l - 10, L"wxrsvc.exe");
+    }
+    if (r && broker && p && p->dwOSVersionInfoSize >= sizeof(OSVERSIONINFOW)) {
+        p->dwMajorVersion = 10;
+        p->dwMinorVersion = 0;
+        p->dwBuildNumber = 19041;
+        p->dwPlatformId = 2;
+        p->szCSDVersion[0] = 0;
+        if (p->dwOSVersionInfoSize >= sizeof(OSVERSIONINFOEXW)) {
+            ((OSVERSIONINFOEXW *)p)->wServicePackMajor = 0;
+            ((OSVERSIONINFOEXW *)p)->wServicePackMinor = 0;
+        }
+    }
+    return r;
+}/* RpcServerInterfaceGroup{CreateW,Activate,Deactivate,Close} (Windows 8): the services' way to register their RPC interfaces
+   and endpoints in one call (wlidsvc's liveidsvc). Win7's rpcrt4 has the pieces: register each interface, use the
+   protocol sequences, put the endpoints in the endpoint mapper, listen. Layouts: RPC_INTERFACE_TEMPLATEW (0x50 bytes) and
+   RPC_ENDPOINT_TEMPLATEW. The stubs are taken to NDR 0x60002 by ndr_compat (wxrmarshal.inc) when the service's DLL binds. */
+typedef struct {
+    ULONG Version;
+    RPC_IF_HANDLE IfSpec;
+    UUID *MgrTypeUuid;
+    void *MgrEpv;
+    UINT Flags, MaxCalls, MaxRpcSize;
+    void *IfCallback;
+    void *UuidVector;
+    WCHAR *Annotation;
+    void *SecurityDescriptor;
+} WXR_IFTEMPLATE;
+typedef struct {
+    ULONG Version;
+    WCHAR *ProtSeq, *Endpoint;
+    void *SecurityDescriptor;
+    ULONG Backlog;
+} WXR_EPTEMPLATE;
+typedef struct {
+    ULONG n;
+    WXR_IFTEMPLATE ifs[16];
+    void *bindings;
+    int active;
+} WXR_IFGROUP;
+static FARPROC rpc_fn(const char *n)
+{
+    HMODULE h = GetModuleHandleA("rpcrt4.dll");
+    return h ? GetProcAddress(h, n) : NULL;
+}
+__declspec(dllexport) LONG WINAPI RpcServerInterfaceGroupCreateW(WXR_IFTEMPLATE *ifs, ULONG nifs, WXR_EPTEMPLATE *eps, ULONG neps,
+                                                                 ULONG idle, void *idlefn, void *idlectx, void **group)
+{
+    typedef LONG(WINAPI * PUseEp)(WCHAR *, UINT, WCHAR *, void *);
+    typedef LONG(WINAPI * PUse)(WCHAR *, UINT, void *);
+    typedef LONG(WINAPI * PInq)(void **);
+    PUseEp use_ep = (PUseEp)rpc_fn("RpcServerUseProtseqEpW");
+    PUse use = (PUse)rpc_fn("RpcServerUseProtseqW");
+    PInq inq = (PInq)rpc_fn("RpcServerInqBindings");
+    WXR_IFGROUP *g;
+    ULONG i;
+    LONG st = 0;
+    (void)idle;
+    (void)idlefn;
+    (void)idlectx;
+    if (!ifs || !nifs || nifs > 16 || !group || !use_ep || !use || !inq) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    g = (WXR_IFGROUP *)LocalAlloc(LPTR, sizeof *g);
+    if (!g) {
+        return ERROR_OUTOFMEMORY;
+    }
+    g->n = nifs;
+    for (i = 0; i < nifs; i++) {
+        g->ifs[i] = ifs[i];
+    }
+    for (i = 0; i < neps; i++) {
+        LONG e = eps[i].Endpoint ? use_ep(eps[i].ProtSeq, eps[i].Backlog ? eps[i].Backlog : 10, eps[i].Endpoint, eps[i].SecurityDescriptor)
+                                 : use(eps[i].ProtSeq, eps[i].Backlog ? eps[i].Backlog : 10, eps[i].SecurityDescriptor);
+        slog("[rpc] interface group: %ls %ls -> %ld", eps[i].ProtSeq ? eps[i].ProtSeq : L"?", eps[i].Endpoint ? eps[i].Endpoint : L"(dynamic)", e);
+        if (e && e != RPC_S_DUPLICATE_ENDPOINT) {
+            st = e;
+        }
+    }
+    if (!st) {
+        st = inq(&g->bindings);
+    }
+    if (st) {
+        LocalFree(g);
+        return st;
+    }
+    *group = g;
+    return 0;
+}
+__declspec(dllexport) LONG WINAPI RpcServerInterfaceGroupActivate(void *group)
+{
+    typedef LONG(WINAPI * PReg2)(RPC_IF_HANDLE, UUID *, void *, UINT, UINT, UINT, void *);
+    typedef LONG(WINAPI * PEpReg)(RPC_IF_HANDLE, void *, void *, WCHAR *);
+    typedef LONG(WINAPI * PListen)(UINT, UINT, UINT);
+    PReg2 reg = (PReg2)rpc_fn("RpcServerRegisterIf2");
+    PEpReg epreg = (PEpReg)rpc_fn("RpcEpRegisterW");
+    PListen listen = (PListen)rpc_fn("RpcServerListen");
+    WXR_IFGROUP *g = (WXR_IFGROUP *)group;
+    ULONG i;
+    LONG st;
+    if (!g || !reg || !epreg || !listen) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    for (i = 0; i < g->n; i++) {
+        WXR_IFTEMPLATE *t = &g->ifs[i];
+        st = reg(t->IfSpec, t->MgrTypeUuid, t->MgrEpv, t->Flags & ~0x8u /* ALLOW_SECURE_ONLY: callers need no RPC auth here */,
+                 t->MaxCalls, t->MaxRpcSize ? t->MaxRpcSize : (UINT)-1, t->IfCallback);
+        slog("[rpc] interface group: register #%lu -> %ld", i, st);
+        if (st && st != RPC_S_ALREADY_REGISTERED) {
+            return st;
+        }
+        st = epreg(t->IfSpec, g->bindings, t->UuidVector, t->Annotation);
+        slog("[rpc] interface group: endpoint mapper #%lu -> %ld", i, st);
+    }
+    st = listen(1, 1234, TRUE);
+    if (st == RPC_S_ALREADY_LISTENING) {
+        st = 0;
+    }
+    g->active = 1;
+    slog("[rpc] interface group: listening -> %ld", st);
+    return st;
+}
+__declspec(dllexport) LONG WINAPI RpcServerInterfaceGroupDeactivate(void *group, ULONG force)
+{
+    typedef LONG(WINAPI * PUnreg)(RPC_IF_HANDLE, UUID *, UINT);
+    typedef LONG(WINAPI * PEpUnreg)(RPC_IF_HANDLE, void *, void *);
+    PUnreg unreg = (PUnreg)rpc_fn("RpcServerUnregisterIf");
+    PEpUnreg epunreg = (PEpUnreg)rpc_fn("RpcEpUnregister");
+    WXR_IFGROUP *g = (WXR_IFGROUP *)group;
+    ULONG i;
+    (void)force;
+    if (!g || !g->active) {
+        return 0;
+    }
+    for (i = 0; i < g->n; i++) {
+        if (epunreg) {
+            epunreg(g->ifs[i].IfSpec, g->bindings, g->ifs[i].UuidVector);
+        }
+        if (unreg) {
+            unreg(g->ifs[i].IfSpec, g->ifs[i].MgrTypeUuid, FALSE);
+        }
+    }
+    g->active = 0;
+    return 0;
+}
+__declspec(dllexport) LONG WINAPI RpcServerInterfaceGroupClose(void *group)
+{
+    typedef LONG(WINAPI * PFree)(void **);
+    PFree vfree = (PFree)rpc_fn("RpcBindingVectorFree");
+    WXR_IFGROUP *g = (WXR_IFGROUP *)group;
+    if (g) {
+        if (g->bindings && vfree) {
+            vfree(&g->bindings);
+        }
+        LocalFree(g);
+    }
+    return 0;
+}/* RtlDeriveCapabilitySidsFromName (Windows 10): a capability name -> its group SID S-1-5-32-<h0..h7> and its
+   capability SID S-1-15-3-1024-<h0..h7>, h = SHA-256 of the upper-cased name (UTF-16LE) as 8 DWORDs. The caller
+   gives both buffers (kernelbase's DeriveCapabilitySidsFromName passes SECURITY_MAX_SID_SIZE each). The UserManager
+   service builds its security descriptors with it and stops when it fails. Hashing: Windows 7's CNG (bcrypt). */
+__declspec(dllexport) NTSTATUS NTAPI RtlDeriveCapabilitySidsFromName(const USTR_ *name, PSID group, PSID cap)
+{
+    typedef LONG(WINAPI * POpen)(void **, LPCWSTR, LPCWSTR, ULONG);
+    typedef LONG(WINAPI * PHash)(void *, BYTE *, ULONG, BYTE *, ULONG, BYTE *, ULONG);
+    typedef LONG(WINAPI * PClose)(void *, ULONG);
+    static POpen open;
+    static PHash hash;
+    static PClose close_;
+    static SID_IDENTIFIER_AUTHORITY nt = {SECURITY_NT_AUTHORITY}, app = {SECURITY_APP_PACKAGE_AUTHORITY};
+    WCHAR up[256];
+    DWORD h[8];
+    void *alg = NULL;
+    USHORT n, i;
+    LONG st;
+    if (!name || !name->Buffer || !group || !cap || name->Length / 2 > 256) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (!open) {
+        HMODULE b = LoadLibraryW(L"bcrypt.dll");
+        hash = b ? (PHash)GetProcAddress(b, "BCryptHash") : NULL;
+        close_ = b ? (PClose)GetProcAddress(b, "BCryptCloseAlgorithmProvider") : NULL;
+        open = b ? (POpen)GetProcAddress(b, "BCryptOpenAlgorithmProvider") : NULL;
+    }
+    n = name->Length / 2;
+    for (i = 0; i < n; i++) {
+        up[i] = name->Buffer[i];
+    }
+    CharUpperBuffW(up, n);
+    /* BCryptHash is Windows 10's; Windows 7 has the CreateHash/HashData/FinishHash steps */
+    if (!open || open(&alg, L"SHA256", NULL, 0) < 0) {
+        return (NTSTATUS)0xC00000BB; /* STATUS_NOT_SUPPORTED */
+    }
+    if (hash) {
+        st = hash(alg, NULL, 0, (BYTE *)up, n * 2, (BYTE *)h, sizeof h);
+    } else {
+        typedef LONG(WINAPI * PCreate)(void *, void **, BYTE *, ULONG, BYTE *, ULONG, ULONG);
+        typedef LONG(WINAPI * PData)(void *, BYTE *, ULONG, ULONG);
+        typedef LONG(WINAPI * PFinish)(void *, BYTE *, ULONG, ULONG);
+        typedef LONG(WINAPI * PDestroy)(void *);
+        HMODULE b = GetModuleHandleW(L"bcrypt.dll");
+        PCreate cr = (PCreate)GetProcAddress(b, "BCryptCreateHash");
+        PData da = (PData)GetProcAddress(b, "BCryptHashData");
+        PFinish fi = (PFinish)GetProcAddress(b, "BCryptFinishHash");
+        PDestroy de = (PDestroy)GetProcAddress(b, "BCryptDestroyHash");
+        void *hh = NULL;
+        st = cr && da && fi && de ? cr(alg, &hh, NULL, 0, NULL, 0, 0) : (LONG)0xC00000BB;
+        if (st >= 0) {
+            st = da(hh, (BYTE *)up, n * 2, 0);
+            if (st >= 0) {
+                st = fi(hh, (BYTE *)h, sizeof h, 0);
+            }
+            de(hh);
+        }
+    }
+    close_(alg, 0);
+    if (st < 0) {
+        return st;
+    }
+    InitializeSid(group, &nt, 9);
+    InitializeSid(cap, &app, 10);
+    *GetSidSubAuthority(group, 0) = SECURITY_BUILTIN_DOMAIN_RID;
+    *GetSidSubAuthority(cap, 0) = SECURITY_CAPABILITY_BASE_RID;
+    *GetSidSubAuthority(cap, 1) = 1024; /* SECURITY_CAPABILITY_APP_RID */
+    for (i = 0; i < 8; i++) {
+        *GetSidSubAuthority(group, 1 + i) = h[i];
+        *GetSidSubAuthority(cap, 2 + i) = h[i];
+    }
+    return 0;
+}
 NTSTUB(RtlIsParentOfChildAppContainer)
 
 /* ---------------- feature staging [impl]: "no overrides, use compiled-in defaults" ---------------- */
@@ -818,6 +1424,32 @@ __declspec(dllexport) HRESULT WINAPI CoRegisterServerShutdownDelay(DWORD ms)
 {
     (void)ms;
     return S_OK;
+}
+/* combase's count of a shared (svchost) service's clients, imported by ordinal (66-68, names from the public PDB):
+   a service stops itself when CoReleaseSharedService returns 0 (TokenBroker did, right after starting). Here the
+   broker hosts the service for its whole life (wxroop.inc), so the count never drops below 1. */
+static LONG g_svc_refs = 1;
+__declspec(dllexport) HRESULT WINAPI CoGetSharedServiceId(DWORD *id)
+{
+    if (!id) {
+        return E_POINTER;
+    }
+    *id = 1;
+    return S_OK;
+}
+__declspec(dllexport) ULONG WINAPI CoAddRefSharedService(DWORD id)
+{
+    (void)id;
+    return (ULONG)InterlockedIncrement(&g_svc_refs);
+}
+__declspec(dllexport) ULONG WINAPI CoReleaseSharedService(DWORD id)
+{
+    LONG n = g_svc_refs;
+    (void)id;
+    while (n > 1 && InterlockedCompareExchange(&g_svc_refs, n - 1, n) != n) {
+        n = g_svc_refs;
+    }
+    return (ULONG)(n > 1 ? n - 1 : 1);
 }
 __declspec(dllexport) void WINAPI CoSignalPendingGitRegistrationWaits(void)
 {}

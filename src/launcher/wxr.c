@@ -1,7 +1,7 @@
 /* wxr.exe - starts a WXR app the way Windows 10's shell does: by AUMID, through the broker. wxr activate
    <PackageFamilyName!AppId> [arguments] Starts the broker (wxrsvc.exe --wxr <root>, next to this exe) when it is not
-   running yet, sends the request and exits. Root: WXR_ROOT, else the parent of this exe's folder when that holds
-   environment.ini (<root>\Layer\wxr.exe), else C:\WXR. Errors are shown in a message box (no console). Exit code 0 =
+   running yet, sends the request and exits. Root: the parent of this exe's folder when that holds environment.ini
+   (<root>\Layer\wxr.exe), else WXR_ROOT, else C:\WXR. Errors are shown in a message box (no console). Exit code 0 =
    started. */
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0601
@@ -582,14 +582,17 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cl, int show)
     if ((s = strrchr(dir, '\\'))) {
         *s = 0;
     }
-    if (!GetEnvironmentVariableA("WXR_ROOT", root, MAX_PATH)) {
+    /* the root this exe is installed in comes first: WXR apps pass WXR_ROOT on to their children (the Claude app in
+       C:\WXR2), and C:\WXR\Layer\wxr.exe started from one of them must still reach C:\WXR's broker */
+    {
         char ini[MAX_PATH];
         lstrcpyA(root, dir);
         if ((s = strrchr(root, '\\'))) {
             *s = 0;
         }
         _snprintf(ini, MAX_PATH, "%s\\environment.ini", root);
-        if (GetFileAttributesA(ini) == INVALID_FILE_ATTRIBUTES) {
+        if (GetFileAttributesA(ini) == INVALID_FILE_ATTRIBUTES &&
+            !GetEnvironmentVariableA("WXR_ROOT", root, MAX_PATH)) {
             lstrcpyA(root, "C:\\WXR");
         }
     }

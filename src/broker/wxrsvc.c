@@ -213,6 +213,7 @@ static LONG CALLBACK svc_veh(PEXCEPTION_POINTERS e)
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#include "wxroop.inc"    /* WXR: Win10 services that serve WinRT classes out of process (TokenBroker) */
 #include "wxrbroker.inc" /* WXR: activation by AUMID */
 #include "wxrexec.inc"   /* WXR: DelegateExecute handler for file types and protocols */
 int main(int argc, char **argv)
@@ -345,6 +346,7 @@ int main(int argc, char **argv)
         }
     }
     if (g_broker_root[0]) {
+        oop_start(g_broker_root);
         broker_start(g_broker_root); /* after the registrar is up: apps may start now */
         wx_exec_start();
     }
@@ -364,5 +366,9 @@ int main(int argc, char **argv)
         }
     }
     L("stop requested");
+    if (g_oop_state == 2) {
+        /* the account services were started: their DLLs (wlidsvc) can deadlock in the process exit's detach, so end now */
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
     return 0;
 }

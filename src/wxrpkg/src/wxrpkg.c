@@ -1117,6 +1117,10 @@ static int stage_from_zip(Pkg *p, const WCHAR *dir, WCHAR *why)
    map if it has one. Files the block map does not list were added after install (by hand or by other tools) and are
    left out, so the staged copy is the package. */
 static int g_extra;
+/* a system app of the root's own Windows 10 image (<root>\Windows\SystemApps\...): Windows ships these with a block
+   map that lists only some of their files (Microsoft.AccountsControl: 3 of 19, not resources.pri or Assets), so every
+   file of the folder is part of the package */
+static int g_sysapp;
 static int copy_dir_verified(const WCHAR *src, const WCHAR *dst, const WCHAR *rel, BlockMap *bm, BYTE *buf, int *nfiles,
                              WCHAR *why)
 {
@@ -1153,7 +1157,7 @@ static int copy_dir_verified(const WCHAR *src, const WCHAR *dst, const WCHAR *re
             Sink sk;
             DWORD got;
             /* added to the folder after install: not part of the package */
-            if (bm && !bf && !is_footprint_file(r)) {
+            if (bm && !bf && !is_footprint_file(r) && !g_sysapp) {
                 g_extra++;
                 dbg(L"left out %ls (not in the block map)", r);
                 continue;
@@ -1229,6 +1233,11 @@ static int stage_from_dir(Pkg *p, const WCHAR *dir, WCHAR *why)
         warn(L"%ls has no AppxBlockMap.xml: its files are copied without checking", p->src);
     }
     g_extra = 0;
+    {
+        WCHAR sa[MAX_PATH];
+        int n = _snwprintf(sa, MAX_PATH, L"%ls\\Windows\\SystemApps\\", g_root);
+        g_sysapp = n > 0 && !_wcsnicmp(p->src, sa, n);
+    }
     ok = copy_dir_verified(p->src, dir, L"", pbm, buf, &nfiles, why);
     if (ok && g_extra) {
         warn(L"%ls: %d file(s) in the folder are not part of the package (not in its block map) and were left out; see "

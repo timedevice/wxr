@@ -82,8 +82,48 @@ HANDLE WINAPI WxrOpenFileMappingW(DWORD acc, BOOL inh, const WCHAR *name)
    redirected, so a real HKLM key always wins (Bedrock finds GameInputRedist.dll this way). */
 LONG WINAPI WxrRegOpenKeyExW(HKEY root, LPCWSTR sub, DWORD opt, REGSAM sam, PHKEY out)
 {
-    LONG r = RegOpenKeyExW(root, sub, opt, sam, out);
+    LONG r;
     WCHAR p[512];
+    /* wlidsvc builds the user agent it sends to login.live.com from HKLM\...\Internet Settings\5.0\User Agent\Post Platform:
+       Windows 7's list (.NET CLR 2.0, SLCC2, Media Center PC 6.0, InfoPath.3, Tablet PC 2.0) next to "Windows NT 10.0"
+       is a client that never existed. In the broker process that one key is answered from the overlay (Windows 10's
+       list) when the overlay has it, even though the real key exists. */
+    if (root == HKEY_LOCAL_MACHINE && sub && wcsstr(sub, L"\\5.0\\User Agent") && lstrlenW(sub) < 400) {
+        static int broker = -1;
+        if (broker < 0) {
+            WCHAR n[MAX_PATH];
+            size_t l;
+            GetModuleFileNameW(NULL, n, MAX_PATH);
+            l = wcslen(n);
+            broker = l >= 10 && !_wcsicmp(n + l - 10, L"wxrsvc.exe");
+        }
+        if (broker) {
+            lstrcpyW(p, L"Software\\WXR\\Machine\\");
+            lstrcatW(p, sub);
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, p, 0, sam & ~(KEY_WOW64_32KEY | KEY_WOW64_64KEY), out) == ERROR_SUCCESS) {
+                return ERROR_SUCCESS;
+            }
+        }
+    }
+    r = RegOpenKeyExW(root, sub, opt, sam, out);
+    /* Windows 10 services (hosted by the broker, wxroop.inc) run as SYSTEM there and open HKLM keys for writing
+       too (usermgr.dll: Winlogon with KEY_CREATE_SUB_KEY). As this user the open is denied: opened read-only
+       instead, so reads work and the writes fail on their own. */
+    if (r == ERROR_ACCESS_DENIED && root == HKEY_LOCAL_MACHINE && (sam & ~(KEY_READ | KEY_WOW64_32KEY | KEY_WOW64_64KEY)) &&
+        RegOpenKeyExW(root, sub, opt, KEY_READ | (sam & (KEY_WOW64_32KEY | KEY_WOW64_64KEY)), out) == ERROR_SUCCESS) {
+        static volatile LONG nl;
+        if (InterlockedIncrement(&nl) <= 20) {
+            slog("[reg] HKLM\\%ls: write access 0x%lx denied, opened read-only", sub ? sub : L"", (unsigned long)sam);
+        }
+        return ERROR_SUCCESS;
+    }
+    if (r == ERROR_ACCESS_DENIED) {
+        static volatile LONG nl;
+        if (InterlockedIncrement(&nl) <= 20) {
+            slog("[reg] %s\\%ls: access 0x%lx denied", root == HKEY_LOCAL_MACHINE ? "HKLM" : "key", sub ? sub : L"",
+                 (unsigned long)sam);
+        }
+    }
     if (r != ERROR_FILE_NOT_FOUND || root != HKEY_LOCAL_MACHINE || !sub || !*sub || lstrlenW(sub) > 470) {
         return r;
     }
@@ -96,6 +136,37 @@ LONG WINAPI WxrRegOpenKeyExW(HKEY root, LPCWSTR sub, DWORD opt, REGSAM sam, PHKE
         static volatile LONG nl;
         if (InterlockedIncrement(&nl) <= 20) {
             slog("[reg] HKLM\\%ls -> HKCU\\%ls (WXR machine overlay)", sub, p);
+        }
+    }
+    return ERROR_SUCCESS;
+}
+/* RegOpenKeyW (the old API, forced): the same overlay (the token broker reads its extension list with it) */
+LONG WINAPI WxrRegOpenKeyW(HKEY root, LPCWSTR sub, PHKEY out)
+{
+    return WxrRegOpenKeyExW(root, sub, 0, MAXIMUM_ALLOWED, out);
+}
+/* RegCreateKeyExW (forced): the same overlay for keys Windows 10 services create under HKLM as SYSTEM (usermgr.dll's
+   user store Software\Microsoft\UserManager\Users). As this user the create is denied: the key is created (or
+   opened) as HKCU\Software\WXR\Machine\<path> instead, without the service's security descriptor (written for
+   SYSTEM, it would lock this user out). WxrRegOpenKeyExW finds it there afterwards. */
+LONG WINAPI WxrRegCreateKeyExW(HKEY root, LPCWSTR sub, DWORD res, LPWSTR cls, DWORD opt, REGSAM sam,
+                               const SECURITY_ATTRIBUTES *sa, PHKEY out, LPDWORD disp)
+{
+    LONG r = RegCreateKeyExW(root, sub, res, cls, opt, sam, (SECURITY_ATTRIBUTES *)sa, out, disp);
+    WCHAR p[512];
+    if (r != ERROR_ACCESS_DENIED || root != HKEY_LOCAL_MACHINE || !sub || !*sub || lstrlenW(sub) > 470) {
+        return r;
+    }
+    lstrcpyW(p, L"Software\\WXR\\Machine\\");
+    lstrcatW(p, sub);
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, p, 0, cls, opt, sam & ~(KEY_WOW64_32KEY | KEY_WOW64_64KEY), NULL, out,
+                        disp) != ERROR_SUCCESS) {
+        return r;
+    }
+    {
+        static volatile LONG nl;
+        if (InterlockedIncrement(&nl) <= 20) {
+            slog("[reg] create HKLM\\%ls denied -> HKCU\\%ls (WXR machine overlay)", sub, p);
         }
     }
     return ERROR_SUCCESS;

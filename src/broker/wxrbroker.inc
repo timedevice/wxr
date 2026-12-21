@@ -80,11 +80,16 @@ static WCHAR *broker_wdup(const char *s, int len, UINT cp)
 /* requests (one per pipe message; replies "ok ..." or "error <message>"):
      act\t<AUMID>\t<kind>\t<verb>\t<args>[\t<item>]...   UTF-8: an activation (wxr.exe)
      getact\t<id>                                          the record an app was started with (its layer)
+     factory\t<class>\t<iid>                               a hosted service's factory, marshaled (wxroop.inc)
      activate\t<AUMID>\t<arguments>                        ANSI, older wxr.exe: one quoted existing path = a file */
 static void broker_request(char *req, char *reply, int cap)
 {
     if (!strncmp(req, "getact\t", 7)) {
         act_reply(strtoul(req + 7, NULL, 10), reply, cap);
+        return;
+    }
+    if (!strncmp(req, "factory\t", 8)) {
+        oop_factory_reply(req + 8, reply, cap);
         return;
     }
     if (!strncmp(req, "act\t", 4)) {

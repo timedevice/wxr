@@ -23,7 +23,7 @@ Please consider lowering your expectations. A sizeable amount of apps, UI parts,
 Custom install (and Repair or Change later) lets you choose:
 - **UWP apps** (on by default): Windows' own XAML, which most Store apps use. WinUI 3 apps are always supported and don't need it.
 - **GDK games**: the runtime of PC games built with Microsoft's Game Development Kit. Setup downloads Microsoft's Gaming Services package (about 200 MB, internet needed) and keeps only the three runtime files it needs.
-- **Microsoft account sign-in** (experimental): adds WXR Sign-in, so the Microsoft Store can use your account.
+- **Microsoft account sign-in** (experimental): adds WXR Sign-in, so the Microsoft Store can use your account. How it works: [docs/msa-signin.md](docs/msa-signin.md).
 
 ### After installing
 

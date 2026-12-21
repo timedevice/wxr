@@ -73,19 +73,19 @@ static const char *const g_wxr_forced[] = {
         "CoCreateInstanceFromApp", "CoGetClassObject", "RoRegisterActivationFactories", "RoRevokeActivationFactories",
         "RoGetAgileReference", "CreateFileW", "GetFileInformationByHandleEx", "SetThreadDescription",
         "GetThreadDescription", "RtlSubscribeWnfStateChangeNotification", "RtlUnsubscribeWnfStateChangeNotification",
-        "RtlUnsubscribeWnfNotificationWaitForCompletion", "NtUpdateWnfStateData", "RtlGetDeviceFamilyInfoEnum",
+        "RtlUnsubscribeWnfNotificationWaitForCompletion", "NtUpdateWnfStateData", "RtlPublishWnfStateData", "RtlGetDeviceFamilyInfoEnum",
         "ApiSetQueryApiSetPresence", "ApiSetQueryApiSetPresenceEx", "GetProcessMitigationPolicy",
         "SetProcessMitigationPolicy", "SetProcessValidCallTargets", "CoMarshalInterface", "CoUnmarshalInterface",
         "CoGetMarshalSizeMax", "CoGetInterfaceAndReleaseStream", "CoMarshalInterThreadInterfaceInStream",
         "CoGetStandardMarshal", "CoGetStdMarshalEx", "SHManagedCreateStreamOnFile", "GetProcAddress", "LoadLibraryExW",
         "GetModuleHandleW", "NtQueryInformationToken", "GetTokenInformation", "D3D11CreateDevice",
         "D3DKMTOpenAdapterFromLuid", "D3DKMTQueryAdapterInfo", "RegGetValueW", "CreateWindowExW", "CreateFileMappingW",
-        "OpenFileMappingW", "RegOpenKeyExW", "WindowsPreallocateStringBuffer", "WindowsPromoteStringBuffer",
+        "OpenFileMappingW", "RegOpenKeyExW", "RegOpenKeyW", "RegCreateKeyExW", "RpcBindingSetAuthInfoExW", "WTSQueryUserToken", "PrivilegeCheck", "LoadUserProfileW", "UnloadUserProfile", "WindowsPreallocateStringBuffer", "WindowsPromoteStringBuffer",
         "WindowsDeleteStringBuffer", "EnumSystemGeoID", "GetLocaleInfoEx", "RoReportUnhandledError",
         "RoGetMatchingRestrictedErrorInfo", "RtlQueryWnfStateData", "GetPointerInfo", "GetPointerType",
         "GetPointerCursorId", "GetPointerFrameInfo", "GetPointerInfoHistory", "GetPointerFrameInfoHistory",
         "SkipPointerFrameMessages", "EnableMouseInPointer", "IsMouseInPointerEnabled", "WindowsConcatString",
-        "WindowsDuplicateString", "WindowsIsStringEmpty", "CoIncrementMTAUsage", "CoGetApartmentType",
+        "WindowsDuplicateString", "WindowsIsStringEmpty", "CoIncrementMTAUsage", "CoGetApartmentType", "CoGetCallContext", "OpenProcessToken", "DuplicateTokenEx", "OutputDebugStringW", "IsDebuggerPresent", "OpenThreadToken", "ImpersonateLoggedOnUser", "SetThreadToken",
         "CreateProcessAsUserW", "CreateProcessW", "CM_Register_Notification", "CM_Unregister_Notification", "SHCoCreateInstance",
         "CoCreateInstanceEx", "CoWaitForMultipleHandles", "MFCreateAudioRenderer", "MFCreateAudioRendererActivate",
         "ActivateAudioInterfaceAsync", "SetThreadpoolTimer", "WaitForThreadpoolWorkCallbacks",
@@ -109,7 +109,15 @@ static const char *const g_wxr_forced[] = {
         "SetProcessDpiAwarenessInternal", "GetWindowDpiAwarenessContext", "AreDpiAwarenessContextsEqual",
         "GetAwarenessFromDpiAwarenessContext", "LoadPackagedLibrary",
         /* delay loads of WXR modules bind through these rules */
-        "ResolveDelayLoadedAPI", "ResolveDelayLoadsFromDll", "LoadLibraryExA", 0};
+        "ResolveDelayLoadedAPI", "ResolveDelayLoadsFromDll", "LoadLibraryExA",
+        /* Windows 10's ntdll exports these C runtime functions, Windows 7's does not (ATL's CString::Format sizes its output
+           with _vscprintf: the generated thunk's 0 made wlidsvc's user agent lose every formatted part) */
+        "_vscprintf", "_wcslwr_s", "_wcsupr_s", "GetVersionExW", "BCryptOpenAlgorithmProvider",
+        "BCryptCloseAlgorithmProvider", "BCryptGenerateSymmetricKey", "BCryptDestroyKey", "BCryptKeyDerivation",
+"NgcEnumContainers", "MsaDevice_UseXTokenBasedSessionKey",
+        "MsaDevice_UseXTokenBasedRequestSigning", "MsaDevice_GenerateEcsdaP256Signature", "MsaDevice_GetDeviceAuthXToken",
+        "MsaDevice_IsDeviceProvisionedDuringAuthentication", "MsaDevice_OverrideTokenPersistence",
+        "MsaDevice_IsRstrUnencryptedInServiceRequestReponseOverSSL", "MsaDevice_FreeDeviceAuthXToken", 0};
 static int wxr_forced(const char *n)
 {
     int i;
@@ -123,13 +131,31 @@ static int wxr_forced(const char *n)
 /* Win10-only api sets whose host DLL is in the image (Win7 has no schema entry for them) */
 static const char *const g_wxr_apisib[][2] = {
         {"ext-ms-win-rometadata-dispenser-l1-1-0.dll", "rometadata.dll"},
+        /* the Microsoft account user/UI contracts: Windows 10's apiset schema hosts them in msauserext.dll (wlidsvc's
+           MsaUser_GetDeviceTypeParameterValue, GetDeviceTelemetryInformation, FormatUserDisplayName...: logging thunks
+           returned 0 with no output) */
+        {"ext-ms-win-msa-user-l1-1-0.dll", "msauserext.dll"},
+        {"ext-ms-win-msa-user-l1-1-1.dll", "msauserext.dll"},
+        {"ext-ms-win-msa-ui-l1-1-0.dll", "msauserext.dll"},
         {"api-ms-win-shell-namespace-l1-1-0.dll", "windows.storage.dll"},
         /* the resource-manager apiset forwards to MrmCoreR's export: a logging thunk turned resource references into
            empty strings */
         {"ext-ms-win-mrmcorer-resmanager-l1-1-0.dll", "mrmcorer.dll"},
         /* SearchFolder.dll imports the search set; with logging thunks every indexer query came back empty */
         {"api-ms-win-winrt-search-folder-l1-1-0.dll", "windows.storage.search.dll"},
-        {"ext-ms-win-search-folder-l1-1-0.dll", "searchfolder.dll"}};
+        {"ext-ms-win-search-folder-l1-1-0.dll", "searchfolder.dll"},
+        /* the UserManager service's client (UMgrQueryUserContext...): RPC to the service the broker hosts */
+        {"ext-ms-win-session-usermgr-l1-1-0.dll", "usermgrcli.dll"},
+        /* usermgr.dll lists the logged-on users with WTSEnumerateSessions/WTSQueryUserToken */
+        {"ext-ms-win-session-wtsapi32-l1-1-0.dll", "wtsapi32.dll"},
+        /* RoCreatePropertySetSerializer (vaultcli's account and token-request serializer): a logging thunk answered
+           success with no serializer and the caller crashed */
+        {"api-ms-win-core-winrt-propertysetprivate-l1-1-0.dll", "wintypes.dll"},
+        {"api-ms-win-core-winrt-propertysetprivate-l1-1-1.dll", "wintypes.dll"},
+        /* the identity providers list (EnumerateIdentityProviders, GetDefaultIdentityProvider...: the Microsoft account extension of the token
+           provider asks it which providers there are, and without one reports ERROR_NO_SUCH_USER): Windows 10's sechost.dll answers from its
+           own cache of HKLM\SOFTWARE\Microsoft\IdentityStore. It is bound from an api set only: sechost.dll stays Win7's for every direct import */
+        {"api-ms-win-security-lsalookup-l1-1-1.dll", "sechost.dll"}};
 /* never bound to the image's copy: Win7's own core DLLs */
 static const char *const g_wxr_never[] = {"kernelbase.dll", "kernel32.dll", "ntdll.dll",   "user32.dll",
                                           "gdi32.dll",      "advapi32.dll", "msvcrt.dll",  "ole32.dll",
@@ -582,14 +608,16 @@ static WxrDll_ *wxr_dll(const char *name0)
             break;
         }
     }
-    if (!g_wxr_never[k] && wxr_find_file(tgt, path)) {
+    /* (an api set's image host is taken whatever it is called) */
+    if ((!g_wxr_never[k] || strcmp(tgt, name)) && wxr_find_file(tgt, path)) {
         m = r_LoadLibraryExW(path, NULL, 0);
         wxr = 1;
         if (!m) {
             slog("[ldr] LoadLibrary %ls FAILED %lu", path, GetLastError());
         }
     } else {
-        m = wxr_host_load(name);
+        /* a mapped set whose host is Win7's own DLL (wtsapi32.dll): load that */
+        m = wxr_host_load(tgt);
     }
     /* pinned as Windows pins static imports: WinUI 3's Windowing frees Windowing.Core after GetModuleHandleW, which
        unloaded it under live objects */
@@ -751,7 +779,7 @@ static void wxr_bind(BYTE *base, const WCHAR *path, DWORD rva)
 {
     IMAGE_IMPORT_DESCRIPTOR *id;
     WxrFile_ wf;
-    int nd = 0, nf = 0;
+    int nd = 0, nf = 0, ndr = 0;
     if (!rva) {
         return;
     }
@@ -786,7 +814,12 @@ static void wxr_bind(BYTE *base, const WCHAR *path, DWORD rva)
             if (v >> 63) {
                 p = wxr_proc(d, NULL, (int)(v & 0xFFFF), 0);
             } else {
-                p = wxr_proc(d, (const char *)(base + (DWORD)v + 2), 0, 0);
+                const char *fn = (const char *)(base + (DWORD)v + 2);
+                p = wxr_proc(d, fn, 0, 0);
+                if (!strncmp(fn, "NdrClientCall", 13) || !strncmp(fn, "NdrServerCall", 13) ||
+                    !strncmp(fn, "ObjectStublessClient", 20) || !strcmp(fn, "NdrDllGetClassObject")) {
+                    ndr = 1;
+                }
             }
             if (g_wxr_log) {
                 slog("[ldr]   %s!%s%s -> %p", dn, (v >> 63) ? "#" : (const char *)(base + (DWORD)v + 2),
@@ -798,6 +831,10 @@ static void wxr_bind(BYTE *base, const WCHAR *path, DWORD rva)
         VirtualProtect(iat, n * 8, old, &old);
     }
     wxr_file_close(&wf);
+    /* RPC clients, servers and proxy DLLs: their stub descriptors say a newer NDR than Win7's rpcrt4 takes */
+    if (ndr) {
+        ndr_compat((HMODULE)base);
+    }
     InterlockedExchangeAdd(&g_wxr_nbind, nf);
     slog("[ldr] bound %ls: %d DLLs, %d functions", wcsrchr(path, L'\\') ? wcsrchr(path, L'\\') + 1 : path, nd, nf);
 }
@@ -1137,6 +1174,14 @@ static FARPROC wxr_delay_one(BYTE *base, const WXRDLY_ *dd, ULONGLONG *thunk)
     }
     v = intb[thunk - iat];
     p = (v >> 63) ? wxr_proc(d, NULL, (int)(v & 0xFFFF), 0) : wxr_proc(d, (const char *)(base + (DWORD)v + 2), 0, 0);
+    if (!(v >> 63)) {
+        /* an RPC client that delay-loads rpcrt4 (MicrosoftAccountWAMExtension's wlidsvc client): its stub descriptors say a
+           newer NDR than Win7's rpcrt4 takes (as for static imports, above), before its first call goes out */
+        const char *fn = (const char *)(base + (DWORD)v + 2);
+        if (!strncmp(fn, "Ndr", 3) || !strncmp(fn, "ObjectStublessClient", 20)) {
+            ndr_compat((HMODULE)base);
+        }
+    }
     if (d->m && dd->ModuleHandleRVA && VirtualProtect(slot, 8, PAGE_READWRITE, &old)) {
         *slot = d->m;
         VirtualProtect(slot, 8, old, &old);
@@ -2414,3 +2459,4 @@ static void wxr_fixups(WxrMod_ *r)
         wxr_fix_customdevice(r);
     }
 }
+

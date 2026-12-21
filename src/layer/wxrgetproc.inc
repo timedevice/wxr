@@ -239,8 +239,21 @@ __declspec(dllexport) NTSTATUS NTAPI RtlDisownModuleHeapAllocation(HANDLE heap, 
 /* kernelbase (Win8+): like CheckTokenMembership, plus flags (CTMF_INCLUDE_APPCONTAINER) which do not apply here */
 __declspec(dllexport) BOOL WINAPI CheckTokenMembershipEx(HANDLE tok, PSID sid, DWORD flags, PBOOL is)
 {
+    BOOL r;
+    DWORD e;
     (void)flags;
-    return CheckTokenMembership(tok, sid, is);
+    /* Win8 token pseudo-handles (-4 process, -5 thread, -6 effective): Win7 rejects them; NULL is "the calling thread's
+       impersonation token, else a copy of the process token" */
+    if (tok == (HANDLE)-4 || tok == (HANDLE)-5 || tok == (HANDLE)-6) {
+        tok = NULL;
+    }
+    r = CheckTokenMembership(tok, sid, is);
+    e = GetLastError();
+    if (!r) {
+        slog("[token] CheckTokenMembershipEx(token %p, flags %lx) failed: %lu", tok, (unsigned long)flags, (unsigned long)e);
+        SetLastError(e);
+    }
+    return r;
 }
 /* WinRT apartment / error helpers used by the app-side contract stand-ins (wxr-winrt-l1-1-0.dll etc., real mode) */
 __declspec(dllexport) HRESULT WINAPI RoGetApartmentIdentifier(unsigned long long *id)

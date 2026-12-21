@@ -516,6 +516,13 @@ static int apiset_present(void *name)
     if (u && u->B && u->L >= 42 && !_wcsnicmp(u->B, L"ext-ms-win-tsf-msctf", 20)) {
         return 0;
     }
+    /* ext-ms-win-msa-device (the XToken / ECDSA device authentication wlidsvc can use): no host on desktop Windows 10 (its
+       apiset schema maps the contract to nothing), so wlidsvc's IsMsaDevice_*Present checks find it absent and keep to the
+       legacy device credentials. Claimed present, it called the logging thunks: a 0 with no output, and every request that
+       needed the device's signature failed with 0x80048504. */
+    if (u && u->B && u->L >= 42 && !_wcsnicmp(u->B, L"ext-ms-win-msa-device", 21)) {
+        return 0;
+    }
     return 1;
 }
 __declspec(dllexport) LONG WINAPI ApiSetQueryApiSetPresence(void *name, unsigned char *present)
@@ -929,6 +936,18 @@ __declspec(dllexport) NTSTATUS NTAPI RtlUnsubscribeWnfNotificationWithCompletion
     (void)cb;
     return 0;
 }
+/* RtlPublishWnfStateData(name, type, data, len, scope): NtUpdateWnfStateData's wrapper. Nothing subscribes on Win7, so a
+   publish is accepted and goes nowhere (usermgr.dll publishes WNF_UMGR_USER_LOGIN when a user logs on) */
+__declspec(dllexport) NTSTATUS NTAPI RtlPublishWnfStateData(ULONGLONG name, void *type, const void *data, ULONG len,
+                                                            const void *scope)
+{
+    (void)name;
+    (void)type;
+    (void)data;
+    (void)len;
+    (void)scope;
+    return 0;
+}
 /* out-of-process activation servers do not exist here: a plain app has no server classes (the in-proc ones come from
    the manifest via the pseudo-registry) */
 __declspec(dllexport) NTSTATUS NTAPI NtUpdateWnfStateData(void *name, void *data, ULONG len, void *type, void *scope,
@@ -955,25 +974,56 @@ __declspec(dllexport) HRESULT WINAPI RoGetServerActivatableClasses(void *server,
     (void)server;
     return S_OK;
 }
+/* factories a process serves itself: the Win10 services the broker hosts (TokenBroker, wxroop.inc) register their
+   classes this way; get_factory looks here before anything else, and the broker hands them to apps */
+typedef HRESULT(WINAPI *PGetAF)(void *hs, void **factory);
+static struct {
+    WCHAR cls[128];
+    PGetAF get;
+} g_regaf[128];
+static LONG g_nregaf;
+static const WCHAR *hs_raw(void *hs);
 __declspec(dllexport) HRESULT WINAPI RoRegisterActivationFactories(void **ids, void **factories, UINT32 n,
                                                                    void **cookie)
 {
-    typedef HRESULT(WINAPI * F)(void **, void **, UINT32, void **);
-    static F f;
-    HRESULT hr;
-    if (!n) {
-        if (cookie) {
-            *cookie = (void *)(ULONG_PTR)1;
+    UINT32 i;
+    for (i = 0; i < n; i++) {
+        LONG k = InterlockedIncrement(&g_nregaf) - 1;
+        if (k >= (LONG)(sizeof g_regaf / sizeof g_regaf[0])) {
+            InterlockedDecrement(&g_nregaf);
+            slog("[impl] RoRegisterActivationFactories: table full");
+            return E_OUTOFMEMORY;
         }
-        slog("[impl] RoRegisterActivationFactories(0) -> S_OK");
-        return S_OK;
+        lstrcpynW(g_regaf[k].cls, hs_raw(ids[i]), 128);
+        g_regaf[k].get = (PGetAF)factories[i];
+        {
+            HMODULE m = NULL;
+            char nm[MAX_PATH] = "?", *b;
+            GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)factories[i], &m);
+            if (m) {
+                GetModuleFileNameA(m, nm, MAX_PATH);
+            }
+            b = strrchr(nm, '\\');
+            slog("[impl] RoRegisterActivationFactories: %ls (%s+0x%llx)", g_regaf[k].cls, b ? b + 1 : nm,
+                 m ? (unsigned long long)((char *)factories[i] - (char *)m) : 0ULL);
+        }
     }
-    if (!f) {
-        f = (F)GetProcAddress(LoadLibraryA("kxcom.dll"), "RoRegisterActivationFactories");
+    if (cookie) {
+        *cookie = (void *)(ULONG_PTR)1; /* kept for the process's life */
     }
-    hr = f ? f(ids, factories, n, cookie) : E_NOTIMPL;
-    slog("[impl] RoRegisterActivationFactories(%u) -> 0x%08lX", n, (unsigned long)hr);
-    return hr;
+    return S_OK;
+}
+/* a class this process registered: its factory (S_OK), or S_FALSE when it registered none by that name */
+static HRESULT regaf_get(void *hs, const WCHAR *cls, void **f)
+{
+    LONG i, n = g_nregaf;
+    for (i = 0; i < n; i++) {
+        if (g_regaf[i].get && !lstrcmpW(g_regaf[i].cls, cls)) {
+            return g_regaf[i].get(hs, f);
+        }
+    }
+    return S_FALSE;
 }
 __declspec(dllexport) void WINAPI RoRevokeActivationFactories(void *cookie)
 {
@@ -989,7 +1039,6 @@ __declspec(dllexport) void WINAPI RoRevokeActivationFactories(void *cookie)
         f(cookie);
     }
 }
-PKGSTUB(GetStateRootFolder)
 PKGSTUB(GetSystemAppDataKey)
 PKGSTUB(PsmGetKeyFromToken)
 PKGSTUB(PsmGetKeyFromProcess)
@@ -1023,6 +1072,11 @@ static int hs_init(void)
         }
     }
     return p_create && p_raw;
+}
+static const WCHAR *hs_raw(void *hs)
+{
+    const WCHAR *s = hs && hs_init() ? p_raw(hs, NULL) : NULL;
+    return s ? s : L"";
 }
 static HRESULT hs_make(const WCHAR *s, void **out)
 {
@@ -1087,20 +1141,90 @@ __declspec(dllexport) HRESULT WINAPI WindowsTrimStringEnd(HS s, HS t, HS *o)
 {
     return trim(s, t, o, 0, 1);
 }
-#define HSSTUB(name)                              \
-    __declspec(dllexport) ULONG WINAPI name(void) \
-    {                                             \
-        STUB_LOG(#name);                          \
-        return 0;                                 \
+/* HSTRING's user-marshal routines (Win8 combase; neither Win7 nor VxKex has them). Every proxy/stub that passes an
+   HSTRING between apartments or to a broker-hosted service calls them, with the layer on both ends, so the wire is the
+   layer's: 4-aligned, ULONG length in characters, then the characters (no terminator). An empty string is NULL.
+   The 64 forms (NDR64) take the same arguments. */
+typedef HRESULT(WINAPI *PWDS)(HS);
+static PWDS p_hsfree;
+static void hs_del(HS s)
+{
+    if (s && hs_init()) {
+        if (!p_hsfree) {
+            HMODULE m = GetModuleHandleA("combase.dll");
+            if (!m) {
+                m = GetModuleHandleA("api-ms-win-core-winrt-string-l1-1-0.dll");
+            }
+            p_hsfree = m ? (PWDS)GetProcAddress(m, "WindowsDeleteString") : NULL;
+        }
+        if (p_hsfree) {
+            p_hsfree(s);
+        }
     }
-HSSTUB(HSTRING_UserSize)
-HSSTUB(HSTRING_UserMarshal)
-HSSTUB(HSTRING_UserUnmarshal)
-HSSTUB(HSTRING_UserFree)
-HSSTUB(HSTRING_UserSize64)
-HSSTUB(HSTRING_UserMarshal64)
-HSSTUB(HSTRING_UserUnmarshal64)
-HSSTUB(HSTRING_UserFree64)
+}
+static UINT32 hs_len(HS s, const WCHAR **chars)
+{
+    UINT32 n = 0;
+    *chars = s && hs_init() ? p_raw(s, &n) : NULL;
+    return *chars ? n : 0;
+}
+__declspec(dllexport) ULONG WINAPI HSTRING_UserSize(ULONG *flags, ULONG start, HS *ph)
+{
+    const WCHAR *c;
+    (void)flags;
+    return ((start + 3) & ~3u) + 4 + hs_len(ph ? *ph : NULL, &c) * 2;
+}
+__declspec(dllexport) unsigned char *WINAPI HSTRING_UserMarshal(ULONG *flags, unsigned char *buf, HS *ph)
+{
+    const WCHAR *c;
+    UINT32 n = hs_len(ph ? *ph : NULL, &c);
+    (void)flags;
+    buf = (unsigned char *)(((ULONG_PTR)buf + 3) & ~(ULONG_PTR)3);
+    *(ULONG *)buf = n;
+    if (n) {
+        memcpy(buf + 4, c, n * 2);
+    }
+    return buf + 4 + n * 2;
+}
+__declspec(dllexport) unsigned char *WINAPI HSTRING_UserUnmarshal(ULONG *flags, unsigned char *buf, HS *ph)
+{
+    ULONG n;
+    HS s = NULL;
+    (void)flags;
+    buf = (unsigned char *)(((ULONG_PTR)buf + 3) & ~(ULONG_PTR)3);
+    n = *(ULONG *)buf;
+    if (n && hs_init()) {
+        p_create((const WCHAR *)(buf + 4), n, &s);
+    }
+    if (ph) {
+        *ph = s; /* not freed first: a server's [in] slot is not initialized */
+    }
+    return buf + 4 + n * 2;
+}
+__declspec(dllexport) void WINAPI HSTRING_UserFree(ULONG *flags, HS *ph)
+{
+    (void)flags;
+    if (ph) {
+        hs_del(*ph);
+        *ph = NULL;
+    }
+}
+__declspec(dllexport) ULONG WINAPI HSTRING_UserSize64(ULONG *flags, ULONG start, HS *ph)
+{
+    return HSTRING_UserSize(flags, start, ph);
+}
+__declspec(dllexport) unsigned char *WINAPI HSTRING_UserMarshal64(ULONG *flags, unsigned char *buf, HS *ph)
+{
+    return HSTRING_UserMarshal(flags, buf, ph);
+}
+__declspec(dllexport) unsigned char *WINAPI HSTRING_UserUnmarshal64(ULONG *flags, unsigned char *buf, HS *ph)
+{
+    return HSTRING_UserUnmarshal(flags, buf, ph);
+}
+__declspec(dllexport) void WINAPI HSTRING_UserFree64(ULONG *flags, HS *ph)
+{
+    HSTRING_UserFree(flags, ph);
+}
 
 /* ---------------- winrt error ---------------- */
 __declspec(dllexport) BOOL WINAPI IsErrorPropagationEnabled(void)

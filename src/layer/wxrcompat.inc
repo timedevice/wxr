@@ -197,13 +197,15 @@ __declspec(dllexport) UINT WINAPI GetSystemDirectoryW(LPWSTR buf, UINT cch)
     return real(buf, cch);
 }
 /* GetSystemWindowsDirectoryW: Win10's icu.dll loads <windows dir>\Globalization\ICU\icudtl.dat, which Win7 lacks (no
-   time zones, so every Calendar threw). For icu.dll only, the Windows directory is the image's <root>\Windows. */
+   time zones, so every Calendar threw); MrmCoreR.dll loads system PRI files from <windows dir>\SystemResources\<name>\
+   (the account pane's strings: Windows.UI.AccountsControl). For those two only, the Windows directory is the image's
+   <root>\Windows. */
 __declspec(dllexport) UINT WINAPI GetSystemWindowsDirectoryW(LPWSTR buf, UINT cch)
 {
     typedef UINT(WINAPI * F)(LPWSTR, UINT);
     static F real;
-    static HMODULE icu;
-    static WCHAR root[MAX_PATH];
+    static HMODULE icu, mrm;
+    static WCHAR root[MAX_PATH], img[MAX_PATH];
     static LONG init;
     HMODULE from = NULL;
     UINT n;
@@ -213,6 +215,12 @@ __declspec(dllexport) UINT WINAPI GetSystemWindowsDirectoryW(LPWSTR buf, UINT cc
     if (!InterlockedExchange(&init, 1)) {
         WCHAR t[MAX_PATH + 48];
         _snwprintf(root, MAX_PATH, L"%ls\\Windows", g_wxr_root); /* <root>\Windows\Globalization\ICU */
+        lstrcpyW(img, root);
+        lstrcpyW(t, root);
+        lstrcatW(t, L"\\SystemResources");
+        if (!g_wxr_root[0] || GetFileAttributesW(t) == INVALID_FILE_ATTRIBUTES) {
+            img[0] = 0;
+        }
         lstrcpyW(t, root);
         lstrcatW(t, L"\\Globalization\\ICU\\icudtl.dat");
         if (!root[0] || GetFileAttributesW(t) == INVALID_FILE_ATTRIBUTES) {
@@ -222,15 +230,25 @@ __declspec(dllexport) UINT WINAPI GetSystemWindowsDirectoryW(LPWSTR buf, UINT cc
             slog("[icu] icu.dll reads its data from %ls", t);
         }
     }
-    if (root[0] &&
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCWSTR)__builtin_return_address(0), &from) &&
-        from && (from == icu || (!icu && mod_export_name_is(from, "icu.dll") && (icu = from)))) {
+    if ((root[0] || img[0]) &&
+        !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)__builtin_return_address(0), &from)) {
+        from = NULL;
+    }
+    if (root[0] && from && (from == icu || (!icu && mod_export_name_is(from, "icu.dll") && (icu = from)))) {
         n = (UINT)lstrlenW(root);
         if (!buf || cch <= n) {
             return n + 1;
         }
         lstrcpyW(buf, root);
+        return n;
+    }
+    if (img[0] && from && (from == mrm || (!mrm && mod_export_name_is(from, "MrmCoreR.dll") && (mrm = from)))) {
+        n = (UINT)lstrlenW(img);
+        if (!buf || cch <= n) {
+            return n + 1;
+        }
+        lstrcpyW(buf, img);
         return n;
     }
     return real(buf, cch);
@@ -928,12 +946,7 @@ __declspec(dllexport) void WINAPI SHWeakReleaseInterface(IUnknown *outer, IUnkno
         *pp = NULL;
     }
 }
-__declspec(dllexport) LONG WINAPI GetPackageFamilyName(HANDLE p, UINT32 *len, PWSTR out); /* wxrpackage.inc */
-__declspec(dllexport) LONG WINAPI GetPackageFamilyNameFromToken(HANDLE tok, UINT32 *len, PWSTR out)
-{
-    (void)tok;
-    return GetPackageFamilyName(GetCurrentProcess(), len, out);
-}
+/* GetPackageFamilyNameFromToken: wxrpackage.inc */
 /* CoWaitForMultipleHandles: COWAIT_DISPATCH_CALLS (8) and DISPATCH_WINDOW_MESSAGES (0x10) are Win8+ and Win7 answers
    E_INVALIDARG (Win10 mfplat waits with 0x18). Win7 knows WAITALL 1, ALERTABLE 2, INPUTAVAILABLE 4; its wait
    dispatches anyway. */

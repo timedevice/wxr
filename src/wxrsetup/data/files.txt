@@ -15,6 +15,7 @@
 \Windows\System32\CryptoWinRT.dll
 \Windows\System32\d2d1.dll
 \Windows\System32\DataExchange.dll
+\Windows\System32\dui70.dll
 \Windows\System32\dcomp.dll
 \Windows\System32\directmanipulation.dll
 \Windows\System32\DWrite.dll
@@ -99,6 +100,7 @@
 
 # --- their en-US resources
 \Windows\System32\en-US\d2d1.dll.mui
+\Windows\System32\en-US\dui70.dll.mui
 \Windows\System32\en-US\DWrite.dll.mui
 \Windows\System32\en-US\mfcore.dll.mui
 \Windows\System32\en-US\msxml6r.dll.mui
@@ -171,3 +173,64 @@
 \Windows\System32\en-US\Windows.UI.Xaml.InkControls.dll.mui
 \Windows\System32\en-US\Windows.UI.Xaml.Maps.dll.mui
 \Windows\System32\en-US\Windows.UI.Xaml.Phone.dll.mui
+
+[msa]
+# Microsoft account sign-in with Windows' own UI: WAM (Windows.Security.Authentication.Web.Core) and the token broker,
+# which show the Microsoft.AccountsControl app (registered by "wxrsetup components" through wxrpkg).
+\Windows\System32\Windows.Security.Authentication.Web.Core.dll
+\Windows\System32\en-US\Windows.Security.Authentication.Web.Core.dll.mui
+\Windows\System32\TokenBroker.dll
+\Windows\System32\en-US\TokenBroker.dll.mui
+\Windows\System32\TokenBrokerUI.dll
+\Windows\System32\TokenBrokerCookies.exe
+\Windows\System32\tbauth.dll
+\Windows\System32\tokenbinding.dll
+# proxy/stubs of the token broker's interfaces: apps reach it out of process (the broker hosts it)
+\Windows\System32\OneCoreCommonProxyStub.dll
+# the UserManager service (the pane asks it for the signed-in users; hosted by the broker), its RPC client (the
+# ext-ms-win-session-usermgr API set: UMgrQueryUserContext) and its proxy/stubs
+\Windows\System32\usermgr.dll
+\Windows\System32\usermgrcli.dll
+\Windows\System32\usermgrproxy.dll
+# wlidsvc: the Microsoft account service the WAM extension calls over RPC (liveidsvc); hosted by the broker (wxroop.inc)
+\Windows\System32\sechost.dll
+\Windows\System32\wlidsvc.dll
+\Windows\System32\msauserext.dll
+\Windows\System32\en-US\shcore.dll.mui
+\Windows\System32\CLIPC.dll
+\Windows\System32\wlidcli.dll
+\Windows\System32\WLIDRes.dll
+\Windows\System32\en-US\WLIDRes.dll.mui
+# the platform extension that opens the AccountsControl app as a modal window, and the AccountsSettingsPane
+\Windows\System32\windows.internal.shellcommon.AccountsControlExperience.dll
+\Windows\System32\windows.internal.shellcommon.TokenBrokerModal.dll
+# ModalExperienceOptions, which the platform extension fills in for the shell's modal launch of the app (the broker
+# stands in for that launch: wxrmodal.inc)
+\Windows\System32\CoreShellAPI.dll
+\Windows\System32\Windows.AccountsControl.dll
+\Windows\System32\Windows.UI.Logon.dll
+# C++/CX runtime: AccountsControlHost.exe stops at startup without it
+\Windows\System32\wincorlib.dll
+# the sign-in app itself (AccountsControlHost.exe, AccountsControlUI.dll, resources.pri, Assets)
+\Windows\SystemApps\Microsoft.AccountsControl_cw5n1h2txyewy
+# the Microsoft account provider. Windows 10 declares it in the CloudExperienceHost system app (windows.webAccountProvider,
+# https://login.live.com); only what a Microsoft account sign-in uses is taken, none of the app's Windows setup (OOBE)
+# pages: its manifest, the background token provider, the names and logos the account list shows. Registered by
+# "wxrsetup components" through wxrpkg like the AccountsControl app.
+\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\AppxManifest.xml
+\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\MicrosoftAccount.TokenProvider.dll
+\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\resources.pri
+\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\pris\resources.en-US.pri
+\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\images\logo.png
+\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\images\smalllogo.png
+\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\images\storelogo.png
+\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\images\AccountSmallLogo.png
+# what the provider runs: its token logic (TokenProviderExecutor), the Microsoft account WAM extension it calls, and
+# Windows 10's credential vault client (WebAccountProviderInternal, the provider object the token broker hands out)
+\Windows\System32\MicrosoftAccount.TokenProvider.Core.dll
+\Windows\System32\MicrosoftAccountWAMExtension.dll
+\Windows\System32\vaultcli.dll
+# ContractBrokerStore (the token broker looks up the provider's contract through it): Windows.ApplicationModel.Contracts.Internal
+\Windows\System32\AppContracts.dll
+\Windows\System32\en-US\AppContracts.dll.mui
+\Windows\System32\en-US\VaultCli.dll.mui

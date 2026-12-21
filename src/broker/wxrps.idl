@@ -16,3 +16,24 @@ interface IWxrApplicationActivationManager : IUnknown
     HRESULT ActivateForProtocol([in] LPCWSTR appUserModelId, [in] IShellItemArray *itemArray,
                                 [out] DWORD *processId);
 }
+
+/* IInspectable and IActivationFactory: on Windows 10 combase holds their proxy/stub; Windows 7 has none. Every Win10
+   proxy of a WinRT interface (OneCoreCommonProxyStub.dll: the token broker's, wxroop.inc) delegates the IInspectable
+   methods to it, so without it nothing WinRT crosses a process. The declarations are the SDK's (inspectable.idl,
+   activation.idl), under other names; the layer registers them in-process where a process deals with a hosted
+   service (ps_map_oop). HSTRING crosses with this DLL's own wire form (wxrps.c), which only this proxy reads. */
+import "inspectable.idl";
+
+[object, uuid(af86e2e0-b12d-4c6a-9c5a-d7aa65101e90), pointer_default(unique)]
+interface IWxrInspectable : IUnknown
+{
+    HRESULT GetIids([out] ULONG *iidCount, [out, size_is(, *iidCount)] IID **iids);
+    HRESULT GetRuntimeClassName([out] HSTRING *className);
+    HRESULT GetTrustLevel([out] TrustLevel *trustLevel);
+}
+
+[object, uuid(00000035-0000-0000-c000-000000000046), pointer_default(unique)]
+interface IWxrActivationFactory : IWxrInspectable
+{
+    HRESULT ActivateInstance([out] IWxrInspectable **instance);
+}

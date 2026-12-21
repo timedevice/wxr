@@ -1013,7 +1013,7 @@ static IUnknown *make_launch_args(const WCHAR *arguments)
    starts the app with WXR_ACTIVATION=<id> in its environment; DllMain takes the variable out again (g_act_id), so the
    app's own child processes do not inherit it. The layer fetches the record once over the broker's pipe. */
 typedef struct {
-    int kind; /* ActivationKind: 0 Launch, 3 File, 4 Protocol */
+    int kind; /* ActivationKind: 0 Launch, 3 File, 4 Protocol; ACT_KIND_OBJECT (wxrmodal.inc) */
     WCHAR *verb, *args, **items;
     int n;
 } ActRec;
@@ -1104,9 +1104,48 @@ static int act_fetch(DWORD id, ActRec *r)
     }
     return 1;
 }
+/* ACT_KIND_OBJECT (wxrmodal.inc): the caller's own IActivatedEventArgs, marshaled in hex; NULL when it does not
+   unmarshal */
+static IUnknown *act_unmarshal(const WCHAR *hex)
+{
+    SIZE_T len = (SIZE_T)lstrlenW(hex) / 2, k;
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, len ? len : 1);
+    BYTE *b = g ? (BYTE *)GlobalLock(g) : NULL;
+    IStream *s = NULL;
+    IUnknown *o = NULL;
+    HRESULT hr = E_OUTOFMEMORY;
+    if (!b) {
+        if (g) {
+            GlobalFree(g);
+        }
+        return NULL;
+    }
+    for (k = 0; k < len; k++) {
+        unsigned v = 0;
+        swscanf(hex + k * 2, L"%2x", &v);
+        b[k] = (BYTE)v;
+    }
+    GlobalUnlock(g);
+    if (SUCCEEDED(hr = CreateStreamOnHGlobal(g, TRUE, &s))) {
+        ps_ensure();
+        hr = CoUnmarshalInterface(s, &mx_iid_actargs, (void **)&o);
+        s->lpVtbl->Release(s);
+    } else {
+        GlobalFree(g);
+    }
+    slog("[shell] the caller's args object (%u bytes): unmarshal 0x%08lX", (unsigned)len, (unsigned long)hr);
+    return SUCCEEDED(hr) ? o : NULL;
+}
 /* the event args of a record, and its contract */
 static IUnknown *act_args(const ActRec *r, void **contract)
 {
+    if (r->kind == ACT_KIND_OBJECT && r->n) {
+        IUnknown *o = act_unmarshal(r->items[0]);
+        if (o) {
+            *contract = hs_new(r->verb && *r->verb ? r->verb : L"Windows.Launch");
+            return o;
+        }
+    }
     if (r->kind == 3 && r->n) {
         *contract = hs_new(L"Windows.File");
         return make_file_args_n(r->items, r->n, r->verb);
@@ -1131,7 +1170,22 @@ static ActRec *first_activation(void)
     ReleaseSRWLockExclusive(&g_first_act_lk);
     return g_first_act_state == 1 ? &g_first_act : NULL;
 }
-/* AppInstance.GetActivatedEventArgs (the Windows App SDK / packaged-Win32 path, which does not use
+/* the caller's own args object of an ACT_KIND_OBJECT activation (the sign-in window, src\msa\ui, is started that way by the modal
+   launch): the unmarshaled IActivatedEventArgs, S_FALSE when this process was not started with one */
+__declspec(dllexport) HRESULT WINAPI WxrGetActivationObject(void **out)
+{
+    ActRec *r = first_activation();
+    IUnknown *o;
+    if (!out) {
+        return E_POINTER;
+    }
+    *out = NULL;
+    if (!r || r->kind != ACT_KIND_OBJECT || !r->n || !(o = act_unmarshal(r->items[0]))) {
+        return S_FALSE;
+    }
+    *out = o;
+    return S_OK;
+}/* AppInstance.GetActivatedEventArgs (the Windows App SDK / packaged-Win32 path, which does not use
    RegisterActivatableApplication; rtstub forwards here): File/ProtocolActivatedEventArgs for those, else S_FALSE
    (plain launch). The broker's record first; a file on the command line (wxrrun, an older broker) otherwise. */
 __declspec(dllexport) HRESULT WINAPI WxrGetActivatedEventArgs(void **out)

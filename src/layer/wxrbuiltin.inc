@@ -512,6 +512,7 @@ static const void *const *bi_cur_pool[8];
 static HRESULT WINAPI bi_net_noprofile(void *t, void **o)
 {
     (void)t;
+    slog("[net] NetworkInformation: no Internet connection profile reported");
     if (o) {
         *o = NULL;
     }
@@ -633,6 +634,242 @@ static const void *const vt_net1[] = {BI_BASE,        bi_net_notimpl, bi_net_nop
 static const void *const vt_net2[] = {BI_BASE, bi_net_notimpl};
 static const GUID bi_iid_net1 = {0x5074F851, 0x950D, 0x4165, {0x9C, 0x15, 0x36, 0x56, 0x19, 0x48, 0x1E, 0xEA}},
                   bi_iid_net2 = {0x459CED14, 0x2832, 0x49B6, {0xBA, 0x6E, 0xE2, 0x65, 0xF0, 0x47, 0x86, 0xA8}};
+#include "wxrmodal.inc" /* Windows.Internal.Shell.ModalExperience.ModalExperienceManager */
+/* Windows.Internal.StateRepository.User / .ApplicationExtension: Windows 10's StateRepository service (the package
+   database) is not hosted; WXR's own package list is the one package store. TokenBroker asks it only which packages
+   declare a "windows.webAccountProvider" extension (ExtensionRegistrationResolver::InitializeWamExtensions, before
+   any provider list): the answer here is none, as on a Windows 10 with no account-provider plugin installed. The
+   built-in providers (Microsoft account) are registered apart from this. User statics {84103CCB} slot 10 (user SID
+   string -> user, used only as the argument below); ApplicationExtension statics {B94B62A2} slot 20 (user, category ->
+   IVectorView<ApplicationExtension>). The other slots answer E_NOTIMPL, logged. */
+static const void *const vt_sr_user_obj[] = {bi_ev_qi, bi_ev_ref, bi_ev_ref, bi_ev_iids, bi_ev_name, bi_ev_trust};
+static const void *const *const g_sr_user = vt_sr_user_obj;
+static HRESULT WINAPI bi_sr_user(void *t, void *sid, void **o)
+{
+    (void)t;
+    (void)sid;
+    if (!o) {
+        return E_POINTER;
+    }
+    *o = (void *)&g_sr_user;
+    return S_OK;
+}
+/* The StateRepository objects of the Microsoft account provider that TokenBroker asks for (the "windows.webAccountProvider"
+   extension, its application and package, the resource resolvers): answered slot by slot with what the provider's
+   registration says (CloudExperienceHost's BackgroundTokenProvider); the slots nobody asks for answer E_NOTIMPL, logged
+   with their slot number. Kinds: 0 extension, 1 application, 2 package, 3/4 resource resolvers. */
+__declspec(dllexport) HRESULT WINAPI RoActivateInstance(void *hs, void **inst);
+__declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID *iid, void **f);
+typedef struct {
+    const void *const *vt;
+    int kind;
+} SpyObj;
+static SpyObj g_spyobj[5];
+static HRESULT WINAPI spy_qi(void *t, const GUID *r, void **o)
+{
+    static const GUID com = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+    char g[48];
+    guid_str(r, g);
+    if (!o) {
+        return E_POINTER;
+    }
+    if (!memcmp(&r->Data2, &com.Data2, 12) && r->Data1 != 0) {
+        *o = NULL;
+        return E_NOINTERFACE;
+    }
+    slog("[act] StateRepository kind %d QI %s", ((SpyObj *)t)->kind, g);
+    *o = t;
+    return S_OK;
+}
+static const GUID wap_iid_map = {0x1B0D3570, 0x0877, 0x5EC2, {0x8A, 0x2C, 0x3B, 0x95, 0x39, 0x50, 0x6A, 0xCA}},
+                  wap_iid_pvs = {0x629BDBC8, 0xD932, 0x4FF4, {0x96, 0xB9, 0x8D, 0x96, 0xC5, 0xC1, 0xE8, 0x58}};
+/* a new PropertySet, as its IMap<String, Object> */
+static IUnknown *wap_propset(void)
+{
+    void *hs = NULL, *ins = NULL;
+    IUnknown *m = NULL;
+    if (SUCCEEDED(hs_make(L"Windows.Foundation.Collections.PropertySet", &hs)) &&
+        SUCCEEDED(RoActivateInstance(hs, &ins)) && ins) {
+        ((IUnknown *)ins)->lpVtbl->QueryInterface((IUnknown *)ins, &wap_iid_map, (void **)&m);
+        ((IUnknown *)ins)->lpVtbl->Release((IUnknown *)ins);
+    }
+    return m;
+}
+/* map.Insert(key, value) (IMap slot 10) */
+static HRESULT wap_put(IUnknown *map, const WCHAR *key, IUnknown *val)
+{
+    typedef HRESULT(WINAPI * PIns)(void *, void *, void *, BYTE *);
+    void *k = NULL;
+    BYTE rep = 0;
+    HRESULT hr = hs_make(key, &k);
+    return SUCCEEDED(hr) ? WXR_SLOT(map, 10, PIns)(map, k, val, &rep) : hr;
+}
+/* PropertyValue.CreateString (IPropertyValueStatics slot 18) */
+static IUnknown *wap_str(const WCHAR *s)
+{
+    typedef HRESULT(WINAPI * PStr)(void *, void *, void **);
+    static void *pvs;
+    void *hs = NULL, *v = NULL;
+    if (!pvs && SUCCEEDED(hs_make(L"Windows.Foundation.PropertyValue", &hs))) {
+        RoGetActivationFactory(hs, &wap_iid_pvs, &pvs);
+    }
+    hs = NULL;
+    if (pvs && SUCCEEDED(hs_make(s, &hs))) {
+        WXR_SLOT(pvs, 18, PStr)(pvs, hs, &v);
+    }
+    return (IUnknown *)v;
+}
+static HRESULT spy_call(SpyObj *o, int n, void *a, void *b, void *c)
+{
+    (void)b, (void)c;
+    if (o->kind == 0 && n == 80) {
+        IUnknown *outer = wap_propset(), *el = wap_propset();
+        if (!outer || !el) {
+            return E_FAIL;
+        }
+        wap_put(el, L"@Url", wap_str(L"https://login.live.com"));
+        wap_put(el, L"@BackgroundEntryPoint", wap_str(L"MicrosoftAccount.TokenProvider.BackgroundTokenProvider"));
+        wap_put(outer, L"WebAccountProvider", el);
+        el->lpVtbl->Release(el);
+        *(void **)a = outer;
+        return S_OK;
+    }
+    if (o->kind <= 1 && n == 12) {
+        *(void **)a = &g_spyobj[o->kind + 1];
+        return S_OK;
+    }
+    if (o->kind == 2 && n == 22) {
+        return hs_make(L"Microsoft.Windows.CloudExperienceHost_10.0.19041.3636_neutral_neutral_cw5n1h2txyewy", (void **)a);
+    }
+    if (o->kind == 3 && n == 6) {
+        return hs_make(L"Microsoft account", (void **)a);
+    }
+    if (o->kind == 4 && n == 7) {
+        return hs_make(L"", (void **)a);
+    }
+    if (o->kind == 1 && n == 132) {
+        return hs_make(L"C:\\WXR\\Windows\\SystemApps\\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\\images\\SmallLogo.png",
+                       (void **)a);
+    }
+    if (o->kind == 1 && n == 35) {
+        return hs_make(L"Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy!App", (void **)a);
+    }
+    if (o->kind == 2 && n == 155) {
+        *(UINT32 *)a = 0;
+        return S_OK;
+    }
+    return E_NOTIMPL;
+}
+#define SPY(n)                                                                                                         \
+    static HRESULT WINAPI spy_##n(void *t, void *a, void *b, void *c)                                                  \
+    {                                                                                                                  \
+        HRESULT hr = spy_call((SpyObj *)t, n, a, b, c);                                                                \
+        slog("[act] StateRepository kind %d slot %d -> 0x%08lX (caller %p)", ((SpyObj *)t)->kind, n, (unsigned long)hr,            \
+             __builtin_return_address(0));                                                                             \
+        return hr;                                                                                                     \
+    }
+SPY(3) SPY(4) SPY(5) SPY(6) SPY(7) SPY(8) SPY(9) SPY(10) SPY(11) SPY(12) SPY(13) SPY(14) SPY(15) SPY(16) SPY(17) SPY(18) SPY(19) SPY(20) SPY(21) SPY(22) SPY(23) SPY(24) SPY(25) SPY(26) SPY(27) SPY(28) SPY(29) SPY(30) SPY(31) SPY(32) SPY(33) SPY(34) SPY(35) SPY(36) SPY(37) SPY(38) SPY(39) SPY(40) SPY(41) SPY(42) SPY(43) SPY(44) SPY(45) SPY(46) SPY(47) SPY(48) SPY(49) SPY(50) SPY(51) SPY(52) SPY(53) SPY(54) SPY(55) SPY(56) SPY(57) SPY(58) SPY(59) SPY(60) SPY(61) SPY(62) SPY(63) SPY(64) SPY(65) SPY(66) SPY(67) SPY(68) SPY(69) SPY(70) SPY(71) SPY(72) SPY(73) SPY(74) SPY(75) SPY(76) SPY(77) SPY(78) SPY(79) SPY(80) SPY(81) SPY(82) SPY(83) SPY(84) SPY(85) SPY(86) SPY(87) SPY(88) SPY(89) SPY(90) SPY(91) SPY(92) SPY(93) SPY(94) SPY(95) SPY(96) SPY(97) SPY(98) SPY(99) SPY(100) SPY(101) SPY(102) SPY(103) SPY(104) SPY(105) SPY(106) SPY(107) SPY(108) SPY(109) SPY(110) SPY(111) SPY(112) SPY(113) SPY(114) SPY(115) SPY(116) SPY(117) SPY(118) SPY(119) SPY(120) SPY(121) SPY(122) SPY(123) SPY(124) SPY(125) SPY(126) SPY(127) SPY(128) SPY(129) SPY(130) SPY(131) SPY(132) SPY(133) SPY(134) SPY(135) SPY(136) SPY(137) SPY(138) SPY(139) SPY(140) SPY(141) SPY(142) SPY(143) SPY(144) SPY(145) SPY(146) SPY(147) SPY(148) SPY(149) SPY(150) SPY(151) SPY(152) SPY(153) SPY(154) SPY(155) SPY(156) SPY(157) SPY(158) SPY(159) SPY(160) SPY(161) SPY(162) SPY(163) SPY(164) SPY(165) SPY(166) SPY(167) SPY(168) SPY(169) SPY(170) SPY(171) SPY(172) SPY(173) SPY(174) SPY(175) SPY(176) SPY(177) SPY(178) SPY(179) SPY(180) SPY(181) SPY(182) SPY(183) SPY(184) SPY(185) SPY(186) SPY(187) SPY(188) SPY(189) SPY(190) SPY(191) SPY(192) SPY(193) SPY(194) SPY(195) SPY(196) SPY(197) SPY(198) SPY(199)
+static const void *const vt_spy[] = {spy_qi, bi_ev_ref, bi_ev_ref, spy_3, spy_4, spy_5, spy_6, spy_7, spy_8, spy_9, spy_10, spy_11, spy_12, spy_13, spy_14, spy_15, spy_16, spy_17, spy_18, spy_19, spy_20, spy_21, spy_22, spy_23, spy_24, spy_25, spy_26, spy_27, spy_28, spy_29, spy_30, spy_31, spy_32, spy_33, spy_34, spy_35, spy_36, spy_37, spy_38, spy_39, spy_40, spy_41, spy_42, spy_43, spy_44, spy_45, spy_46, spy_47, spy_48, spy_49, spy_50, spy_51, spy_52, spy_53, spy_54, spy_55, spy_56, spy_57, spy_58, spy_59, spy_60, spy_61, spy_62, spy_63, spy_64, spy_65, spy_66, spy_67, spy_68, spy_69, spy_70, spy_71, spy_72, spy_73, spy_74, spy_75, spy_76, spy_77, spy_78, spy_79, spy_80, spy_81, spy_82, spy_83, spy_84, spy_85, spy_86, spy_87, spy_88, spy_89, spy_90, spy_91, spy_92, spy_93, spy_94, spy_95, spy_96, spy_97, spy_98, spy_99, spy_100, spy_101, spy_102, spy_103, spy_104, spy_105, spy_106, spy_107, spy_108, spy_109, spy_110, spy_111, spy_112, spy_113, spy_114, spy_115, spy_116, spy_117, spy_118, spy_119, spy_120, spy_121, spy_122, spy_123, spy_124, spy_125, spy_126, spy_127, spy_128, spy_129, spy_130, spy_131, spy_132, spy_133, spy_134, spy_135, spy_136, spy_137, spy_138, spy_139, spy_140, spy_141, spy_142, spy_143, spy_144, spy_145, spy_146, spy_147, spy_148, spy_149, spy_150, spy_151, spy_152, spy_153, spy_154, spy_155, spy_156, spy_157, spy_158, spy_159, spy_160, spy_161, spy_162, spy_163, spy_164, spy_165, spy_166, spy_167, spy_168, spy_169, spy_170, spy_171, spy_172, spy_173, spy_174, spy_175, spy_176, spy_177, spy_178, spy_179, spy_180, spy_181, spy_182, spy_183, spy_184, spy_185, spy_186, spy_187, spy_188, spy_189, spy_190, spy_191, spy_192, spy_193, spy_194, spy_195, spy_196, spy_197, spy_198, spy_199};
+static SpyObj g_spyobj[5] = {{vt_spy, 0}, {vt_spy, 1}, {vt_spy, 2}, {vt_spy, 3}, {vt_spy, 4}};
+/* ApplicationResourceResolver / PackageResourceResolver statics slot 6: Create(application or package) */
+static HRESULT WINAPI spy_ars_create(void *t, void *app, void **o)
+{
+    (void)t;
+    slog("[act] ApplicationResourceResolver.Create(%p)", app);
+    *o = &g_spyobj[3];
+    return S_OK;
+}
+static HRESULT WINAPI spy_prs_create(void *t, void *pkg, void **o)
+{
+    (void)t;
+    slog("[act] PackageResourceResolver.Create(%p)", pkg);
+    *o = &g_spyobj[4];
+    return S_OK;
+}
+static const void *const vt_spy_ars[] = {BI_BASE, spy_ars_create};
+static const void *const vt_spy_prs[] = {BI_BASE, spy_prs_create};
+static const GUID spy_iid_ars = {0x84463B2A, 0xC88E, 0x4597, {0xB4, 0x1F, 0x17, 0xD3, 0xBF, 0x64, 0x86, 0xE9}},
+                  spy_iid_prs = {0xCB4720B3, 0x052A, 0x4478, {0xB3, 0x48, 0x29, 0xA7, 0xCF, 0x0D, 0x82, 0x8E}};
+static HRESULT WINAPI spy_getat(void *t, UINT32 i, void **o)
+{
+    (void)t;
+    if (!o) {
+        return E_POINTER;
+    }
+    *o = i == 0 ? (void *)&g_spyobj[0] : NULL;
+    return i == 0 ? S_OK : E_BOUNDS;
+}
+static HRESULT WINAPI spy_size(void *t, UINT32 *n)
+{
+    (void)t;
+    if (n) {
+        *n = 1;
+    }
+    return S_OK;
+}
+static HRESULT WINAPI spy_getmany(void *t, UINT32 start, UINT32 cap, void **items, UINT32 *n)
+{
+    (void)t;
+    if (start == 0 && cap && items) {
+        items[0] = (void *)&g_spyobj[0];
+        *n = 1;
+    } else if (n) {
+        *n = 0;
+    }
+    return S_OK;
+}
+static const void *const vt_spy_view[] = {bi_ev_qi,    bi_ev_ref, bi_ev_ref, bi_ev_iids,    bi_ev_name,
+                                          bi_ev_trust, spy_getat, spy_size,  bi_ev_indexof, spy_getmany};
+static const void *const *const g_spy_view = vt_spy_view;
+static HRESULT WINAPI bi_sr_extensions(void *t, void *user, void *category, void **o)
+{
+    (void)t;
+    (void)user;
+    if (!o) {
+        return E_POINTER;
+    }
+    if (hs_raw(category) && !_wcsicmp(hs_raw(category), L"windows.webAccountProvider")) {
+        slog("[act] StateRepository: extensions of category %ls -> the Microsoft account provider", hs_raw(category));
+        *o = (void *)&g_spy_view;
+        return S_OK;
+    }
+    slog("[act] StateRepository: extensions of category %ls -> none (no package database; WXR's package list)",
+         hs_raw(category));
+    *o = (void *)&g_empty_view;
+    return S_OK;
+}
+static const void *const vt_sr_user[] = {BI_BASE,    bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl,
+                                         bi_sr_user, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl};
+static const void *const vt_sr_ext[] = {BI_BASE,    bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl,
+                                        bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl,
+                                        bi_notimpl, bi_notimpl, bi_notimpl, bi_sr_extensions, bi_notimpl,
+                                        bi_notimpl, bi_notimpl, bi_notimpl};
+static const GUID bi_iid_sr_user = {0x84103CCB, 0x2FD7, 0x4D6C, {0x96, 0x2E, 0x5D, 0x85, 0x82, 0xB4, 0xC7, 0x20}},
+                  bi_iid_sr_ext = {0xB94B62A2, 0x4012, 0x4B7E, {0xA3, 0x95, 0xF2, 0x1C, 0xC6, 0x65, 0xFD, 0x12}};
+/* Windows.Internal.StateRepository.Package statics {0450CE77} slot 52: (user, package full name) -> package. Asked by an
+   app's Windows.Security.Authentication.Web.Core (CWebTokenRequestResultOperation, IsCallerMUMA) for the caller's own
+   package; it then reads package slot 155 (2 = a multi-user app). Answered with the provider's package object. */
+static HRESULT WINAPI bi_sr_pkg_find(void *t, void *user, void *name, void **o)
+{
+    (void)t;
+    (void)user;
+    slog("[act] StateRepository: package %ls", hs_raw(name) ? hs_raw(name) : L"");
+    if (!o) {
+        return E_POINTER;
+    }
+    *o = &g_spyobj[2];
+    return S_OK;
+}
+static const void *const vt_sr_pkg[] = {BI_BASE, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_notimpl, bi_sr_pkg_find};
+static const GUID bi_iid_sr_pkg = {0x0450CE77, 0xAF0D, 0x40AC, {0x93, 0xFD, 0x1E, 0x5D, 0x48, 0xC8, 0x94, 0x19}};
+static const void *const vt_mx_static[] = {BI_BASE, mx_static_get};
+static const void *bi_srp_obj[2], *bi_sru_obj[2], *bi_sre_obj[2], *bi_mx_obj[2], *bi_ars_obj[2], *bi_prs_obj[2];
+static const BiIface bi_ars_if[] = {{&bi_iid_act, vt_factory}, {&spy_iid_ars, vt_spy_ars}};
+static const BiIface bi_prs_if[] = {{&bi_iid_act, vt_factory}, {&spy_iid_prs, vt_spy_prs}};
+static const BiIface bi_mx_if[] = {{&bi_iid_act, vt_factory}, {&mx_iid_static, vt_mx_static}};
+static const BiIface bi_sru_if[] = {{&bi_iid_act, vt_factory}, {&bi_iid_sr_user, vt_sr_user}};
+static const BiIface bi_sre_if[] = {{&bi_iid_act, vt_factory}, {&bi_iid_sr_ext, vt_sr_ext}};
+static const BiIface bi_srp_if[] = {{&bi_iid_act, vt_factory}, {&bi_iid_sr_pkg, vt_sr_pkg}};
 static const void *bi_mm_obj[5], *bi_act_obj[2], *bi_net_obj[3];
 static const BiIface bi_mm_if[] = {{&bi_iid_act, vt_factory},
                                    {&bi_iid_mm1, vt_mm1},
@@ -643,11 +880,25 @@ static const BiIface bi_act_if[] = {{&bi_iid_act, vt_factory}, {&bi_iid_act1, vt
 static const BiIface bi_net_if[] = {{&bi_iid_act, vt_factory}, {&bi_iid_net1, vt_net1}, {&bi_iid_net2, vt_net2}};
 static const BiClass g_biclass[] = {{L"Windows.System.MemoryManager", bi_mm_if, 5},
                                     {L"Windows.Foundation.Diagnostics.AsyncCausalityTracer", bi_act_if, 2},
-                                    {L"Windows.Networking.Connectivity.NetworkInformation", bi_net_if, 3}};
-#define BI_NCLASS 3
+                                    {L"Windows.Networking.Connectivity.NetworkInformation", bi_net_if, 3},
+                                    {L"Windows.Internal.StateRepository.User", bi_sru_if, 2},
+                                    {L"Windows.Internal.StateRepository.ApplicationExtension", bi_sre_if, 2},
+                                    {L"Windows.Internal.Shell.ModalExperience.ModalExperienceManager", bi_mx_if, 2},
+                                    {L"Windows.Internal.StateRepository.ApplicationResourceResolver", bi_ars_if, 2},
+                                    {L"Windows.Internal.StateRepository.PackageResourceResolver", bi_prs_if, 2},
+                                    {L"Windows.Internal.StateRepository.Package", bi_srp_if, 2}};
+#define BI_NCLASS 9
 static const void **bi_slots(const BiClass *c)
 {
-    return c->ifaces == bi_mm_if ? bi_mm_obj : c->ifaces == bi_net_if ? bi_net_obj : bi_act_obj;
+    return c->ifaces == bi_mm_if    ? bi_mm_obj
+           : c->ifaces == bi_net_if ? bi_net_obj
+           : c->ifaces == bi_sru_if ? bi_sru_obj
+           : c->ifaces == bi_sre_if ? bi_sre_obj
+           : c->ifaces == bi_mx_if  ? bi_mx_obj
+           : c->ifaces == bi_ars_if ? bi_ars_obj
+           : c->ifaces == bi_prs_if ? bi_prs_obj
+           : c->ifaces == bi_srp_if ? bi_srp_obj
+                                    : bi_act_obj;
 }
 static const BiClass *bi_class_of(void *t)
 {
@@ -709,12 +960,46 @@ static void *bi_factory(const WCHAR *cls)
     }
     return NULL;
 }
+/* 1 when dll (Windows.UI.dll) is named after a namespace of cls (Windows.UI.Core.CoreWindow) */
+static int cat_ns_dll(const WCHAR *cls, const WCHAR *dll)
+{
+    int n = lstrlenW(dll);
+    if (n > 4 && !lstrcmpiW(dll + n - 4, L".dll")) {
+        n -= 4;
+    }
+    return n > 0 && !_wcsnicmp(cls, dll, n) && cls[n] == L'.';
+}
+/* environment.ini [msa] signin=windows: Windows' own sign-in (the token broker, the AccountsControl app, the Microsoft
+   account provider) serves the account classes instead of WXR Sign-in's stand-ins (the default) */
+static int msa_windows_signin(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        WCHAR p[MAX_PATH], s[16] = L"";
+        if (g_wxr_root[0]) {
+            _snwprintf(p, MAX_PATH, L"%ls\\environment.ini", g_wxr_root);
+            GetPrivateProfileStringW(L"msa", L"signin", L"", s, 16, p);
+        }
+        v = !_wcsicmp(s, L"windows");
+    }
+    return v;
+}
+/* the stand-ins WXR Sign-in has for those classes (src\rtstub\classes.txt) */
+static int msa_account_class(const WCHAR *c)
+{
+    static const WCHAR core[] = L"Windows.Security.Authentication.Web.Core.";
+    return !wcsncmp(c, core, wcslen(core)) ||
+           !wcscmp(c, L"Windows.Security.Credentials.WebAccountProvider") ||
+           !wcscmp(c, L"Windows.UI.ApplicationSettings.AccountsSettingsPane") ||
+           !wcscmp(c, L"Windows.UI.ApplicationSettings.WebAccountProviderCommand") ||
+           !wcscmp(c, L"Windows.UI.ApplicationSettings.WebAccountCommand");
+}
 static HRESULT get_factory(void *hs, void **f)
 {
     const WCHAR *c;
     UINT32 n = 0;
     WCHAR cls[200];
-    int i;
+    int i, pass;
     HRESULT hr = REGDB_E_CLASSNOTREG;
     if (!hs_init()) {
         return E_NOTIMPL;
@@ -738,6 +1023,11 @@ static HRESULT get_factory(void *hs, void **f)
             return S_OK;
         }
     }
+    hr = regaf_get(hs, cls, f);
+    if (hr != S_FALSE) {
+        slog("[act] %ls -> registered by this process (0x%08lX)", cls, (unsigned long)hr);
+        return hr;
+    }
     alock(1);
     act_init();
     alock(0);
@@ -754,13 +1044,28 @@ static HRESULT get_factory(void *hs, void **f)
             stub = m ? (PDGAF)GetProcAddress(m, "DllGetActivationFactory") : NULL;
             slog("[act] stand-in classes: %ls %s", p, stub ? "loaded" : "not loaded");
         }
-        if (stub && SUCCEEDED(stub(hs, f)) && *f) {
+        if (stub && !(msa_account_class(cls) && msa_windows_signin()) && SUCCEEDED(stub(hs, f)) && *f) {
             slog("[act] %ls -> stand-in (wxrstub)", cls);
             return S_OK;
         }
     }
+    /* the catalog lists every image DLL that merely mentions the name (TokenBroker.dll and UiaManager.dll mention
+       Windows.UI.Core.CoreWindow): a DLL named after the class's namespace (Windows.UI.dll) is tried first, so the
+       others are not loaded into every app */
+    for (pass = 0; pass < 2; pass++)
     for (i = cat_next_match(cls, -1); i >= 0; i = cat_next_match(cls, i)) {
+        if (g_cat[i].dll < 0 || cat_ns_dll(cls, g_dllname[g_cat[i].dll]) != !pass) {
+            continue;
+        }
         hr = try_dll(g_cat[i].dll, hs, f);
+        if (hr == REGDB_E_CLASSNOTREG) {
+            HMODULE m = act_load(g_cat[i].dll);
+            int none = !m || !GetProcAddress(m, "DllGetActivationFactory");
+            slog("[act] %ls: %ls does not serve it (dropped from the catalog%s)", cls, g_dllname[g_cat[i].dll],
+                 none ? ": no DllGetActivationFactory" : " for this process");
+            cat_drop(i, none);
+            continue;
+        }
         if (!(SUCCEEDED(hr) && *f) && (hr != (HRESULT)0x80040111 || wcsstr(cls, L"UIContext"))) {
             slog("[act] %ls: %ls DllGetActivationFactory -> 0x%08lX (f=%p)", cls, g_dllname[g_cat[i].dll],
                  (unsigned long)hr, *f);
@@ -785,6 +1090,12 @@ static HRESULT get_factory(void *hs, void **f)
                 }
                 break;
             }
+        }
+    }
+    if (hr == REGDB_E_CLASSNOTREG) {
+        static volatile LONG nl;
+        if (InterlockedIncrement(&nl) <= 50) {
+            slog("[act] %ls: no DLL serves it (0x%08lX)", cls, (unsigned long)hr);
         }
     }
     return hr;
@@ -873,6 +1184,124 @@ static void xaml_window_factory(IUnknown *f)
     ReleaseSRWLockExclusive(&g_win_patch);
     st->lpVtbl->Release(st);
 }
+/* Classes Windows 10 serves out of process from a service (TokenBrokerInternal: the TokenBroker service): the broker
+   hosts that service and hands out the factory's interface, marshaled ("factory" request, wxroop.inc). Asked only for
+   classes nothing in this process serves; a class the broker does not serve is asked once per process. */
+static HRESULT oop_factory(void *hs, const GUID *iid, void **out)
+{
+    static WCHAR miss[64][128];
+    static LONG nmiss;
+    static int broker = -1;
+    const WCHAR *cls = hs_raw(hs);
+    WCHAR pn[96];
+    char req[700], gs[48], *rep;
+    DWORD n = 0;
+    LONG i;
+    HRESULT hr = REGDB_E_CLASSNOTREG;
+    if (broker < 0) {
+        char exe[MAX_PATH], *b;
+        GetModuleFileNameA(NULL, exe, MAX_PATH);
+        b = strrchr(exe, '\\');
+        broker = !lstrcmpiA(b ? b + 1 : exe, "wxrsvc.exe");
+    }
+    if (broker || !g_wxr_on || !*cls) {
+        return hr;
+    }
+    for (i = 0; i < nmiss && i < 64; i++) {
+        if (!lstrcmpW(miss[i], cls)) {
+            return hr;
+        }
+    }
+    if (!(rep = (char *)malloc(65536))) {
+        return E_OUTOFMEMORY;
+    }
+    guid_str(iid, gs);
+    n = (DWORD)_snprintf(req, sizeof req - 1, "factory\t");
+    n += (DWORD)WideCharToMultiByte(CP_UTF8, 0, cls, -1, req + n, 600, NULL, NULL) - 1;
+    _snprintf(req + n, sizeof req - 1 - n, "\t%s", gs);
+    req[sizeof req - 1] = 0;
+    wxr_broker_pipe_w(g_wxr_root, pn, 96);
+    if (!CallNamedPipeW(pn, req, (DWORD)strlen(req), rep, 65535, &n, 5000)) {
+        slog("[act] %ls: broker not reachable (%lu)", cls, GetLastError());
+        n = 0;
+    }
+    rep[n] = 0;
+    if (!strncmp(rep, "ok\t", 3)) {
+        SIZE_T len = strlen(rep + 3) / 2, k;
+        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, len ? len : 1);
+        BYTE *b = g ? (BYTE *)GlobalLock(g) : NULL;
+        IStream *s = NULL;
+        if (b) {
+            for (k = 0; k < len; k++) {
+                unsigned v = 0;
+                sscanf(rep + 3 + k * 2, "%2x", &v);
+                b[k] = (BYTE)v;
+            }
+            GlobalUnlock(g);
+        }
+        if (b && SUCCEEDED(CreateStreamOnHGlobal(g, TRUE, &s))) {
+            ps_ensure();
+            hr = CoUnmarshalInterface(s, iid, out);
+            s->lpVtbl->Release(s);
+        } else if (g) {
+            GlobalFree(g);
+        }
+        slog("[act] %ls %s -> broker-hosted service (%u bytes, unmarshal 0x%08lX)", cls, gs, (unsigned)len,
+             (unsigned long)hr);
+        free(rep);
+        return hr;
+    }
+    if (n) {
+        slog("[act] %ls: broker: %s", cls, rep);
+    }
+    i = InterlockedIncrement(&nmiss) - 1;
+    if (i < 64) {
+        lstrcpynW(miss[i], cls, 128);
+    }
+    free(rep);
+    return hr;
+}
+/* the broker's side of oop_factory (wxroop.inc): a class a hosted service registered, its factory's iid interface
+   marshaled into s for another process of this machine. S_FALSE: no hosted service serves cls. */
+__declspec(dllexport) HRESULT WINAPI WxrServeFactory(const WCHAR *cls, const GUID *iid, IStream *s)
+{
+    typedef HRESULT(WINAPI * PDel)(void *);
+    void *hs = NULL;
+    IUnknown *f = NULL, *itf = NULL;
+    HRESULT hr = hs_make(cls, &hs);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    hr = regaf_get(hs, cls, (void **)&f);
+    if (hr == S_OK && f) {
+        hr = f->lpVtbl->QueryInterface(f, iid, (void **)&itf);
+        if (SUCCEEDED(hr)) {
+            ps_ensure();
+            hr = CoMarshalInterface(s, iid, itf, MSHCTX_LOCAL, NULL, MSHLFLAGS_NORMAL);
+            itf->lpVtbl->Release(itf);
+        }
+        f->lpVtbl->Release(f);
+    } else if (SUCCEEDED(hr)) {
+        hr = S_FALSE;
+    }
+    if (FAILED(hr)) {
+        char gs[48];
+        guid_str(iid, gs);
+        slog("[act] serve %ls %s -> 0x%08lX", cls, gs, (unsigned long)hr);
+    }
+    {
+        HMODULE m = GetModuleHandleA("combase.dll"); /* where hs_init found WindowsCreateString */
+        PDel del;
+        if (!m) {
+            m = GetModuleHandleA("api-ms-win-core-winrt-string-l1-1-0.dll");
+        }
+        del = m ? (PDel)GetProcAddress(m, "WindowsDeleteString") : NULL;
+        if (del && hs) {
+            del(hs);
+        }
+    }
+    return hr;
+}
 __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID *iid, void **out)
 {
     void *f = NULL;
@@ -927,6 +1356,9 @@ __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID
         slog("[act] %ls: not registered (no factory)", p_raw(hs, NULL));
         return REGDB_E_CLASSNOTREG;
     }
+    if (oop_factory(hs, iid, out) == S_OK && *out) {
+        return S_OK;
+    }
     h = host_get();
     if (h) {
         hr = h(hs, iid, out);
@@ -980,6 +1412,15 @@ __declspec(dllexport) HRESULT WINAPI CoIncrementMTAUsage(void **cookie)
         }
     }
     return hr;
+}
+/* RoActivateInstanceAsUser (Windows 10): activates a class registered "ActivateAsUser" in the context of a Windows.System.User
+   (WAM extensions: MicrosoftAccountWAMExtensionForUser). Every process here runs as the one signed-in user, so the class
+   is activated as RoActivateInstance does. */
+__declspec(dllexport) HRESULT WINAPI RoActivateInstanceAsUser(void *hs, void *user, void **inst)
+{
+    (void)user;
+    slog("[act] RoActivateInstanceAsUser %ls: as the current user", p_raw(hs, NULL));
+    return RoActivateInstance(hs, inst);
 }
 __declspec(dllexport) HRESULT WINAPI RoActivateInstance(void *hs, void **inst)
 {

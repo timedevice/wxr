@@ -777,6 +777,50 @@ static int as_sync(const WCHAR *root, const WCHAR *self, const WCHAR *keys)
                    L"Both");
         }
     }
+    /* UserMarshal (usermgrproxy.dll, msa component): Windows.System.User objects from the UserManager service the
+       broker hosts marshal themselves, and the receiving side creates this class to unmarshal them. Win7's ole32 looks
+       for a custom unmarshaler in the registry only (a registered class object is not used). The layer has loaded
+       the DLL by then (the service's proxy), so ole32 gets that bound copy. */
+    {
+        WCHAR um[MAX_PATH];
+        _snwprintf(um, MAX_PATH, L"%ls\\Windows\\System32\\UserMgrProxy.dll", root);
+        if (GetFileAttributesW(um) != INVALID_FILE_ATTRIBUTES &&
+            as_claim(root, L"CLSID\\{99B29D3B-368A-4BE6-B675-805A69114497}", cls)) {
+            as_set(L"CLSID\\{99B29D3B-368A-4BE6-B675-805A69114497}", NULL, REG_SZ, L"UserMarshal");
+            as_set(L"CLSID\\{99B29D3B-368A-4BE6-B675-805A69114497}\\InprocServer32", NULL, REG_SZ, um);
+            as_set(L"CLSID\\{99B29D3B-368A-4BE6-B675-805A69114497}\\InprocServer32", L"ThreadingModel", REG_SZ,
+                   L"Both");
+        }
+    }
+    /* the token broker's custom marshalers (msa component): the WAM objects (Web.Core.dll) and the vault's (vaultcli.dll);
+       the receiving side of a marshaled object creates the class its OBJREF names, which Win7's ole32 finds in the
+       registry only. The layer binds the DLL in the process first (WxrBindClass). */
+    {
+        static const struct {
+            const WCHAR *clsid, *dll;
+        } mc[] = {{L"{FE3C02B0-B9FF-4A45-AE19-E9A8D4893511}", L"Windows.Security.Authentication.Web.Core.dll"},
+                  {L"{DB5286F5-C166-4032-95E2-70D62C8D26DA}", L"vaultcli.dll"},
+                  {L"{CCC63AE1-56A5-4F9C-ABE8-E55674F0C0A6}", L"windows.storage.dll"},
+                  {L"{F6C29334-47DC-4397-9150-F549CF1D4861}", L"WinTypes.dll"},
+                  {L"{A64CAF32-08CD-4054-BFD5-983BEDA9264A}", L"Windows.Security.Authentication.Web.Core.dll"},
+                  {L"{2CD39202-3A2F-4935-9A86-65B919919A7F}", L"Windows.Security.Authentication.Web.Core.dll"},
+                  {L"{6B0182CC-5D01-4AA2-B295-B99C1451ECA0}", L"Windows.Security.Authentication.Web.Core.dll"},
+                  {L"{6B127DF8-E5D6-42CA-B6A8-2FDA5F7FAB17}", L"Windows.Security.Authentication.Web.Core.dll"},
+                  {L"{95CABCC9-BC57-4C12-B8DF-BA193232AA01}", L"vaultcli.dll"},
+                  {L"{D593A7D5-658F-4FE1-9D05-0B13E10D1A12}", L"Windows.Security.Authentication.Web.Core.dll"}}; /* the WinRT objects Web.Core and vaultcli marshal by value */
+        int q;
+        for (q = 0; q < (int)(sizeof mc / sizeof mc[0]); q++) {
+            WCHAR dll[MAX_PATH], key[100];
+            _snwprintf(dll, MAX_PATH, L"%ls\\Windows\\System32\\%ls", root, mc[q].dll);
+            _snwprintf(key, 100, L"CLSID\\%ls", mc[q].clsid);
+            if (GetFileAttributesW(dll) != INVALID_FILE_ATTRIBUTES && as_claim(root, key, cls)) {
+                as_set(key, NULL, REG_SZ, L"WXR marshaler");
+                _snwprintf(key, 100, L"CLSID\\%ls\\InprocServer32", mc[q].clsid);
+                as_set(key, NULL, REG_SZ, dll);
+                as_set(key, L"ThreadingModel", REG_SZ, L"Both");
+            }
+        }
+    }
     for (k = keys; *k; k += lstrlenW(k) + 1) {
         WCHAR rec[MAX_PATH], is[16], loc[MAX_PATH], fam[200], name[200], man[MAX_PATH], apps[4096], dirs[8][MAX_PATH],
                 *a;
@@ -888,3 +932,5 @@ static int as_sync(const WCHAR *root, const WCHAR *self, const WCHAR *keys)
     }
     return total;
 }
+
+

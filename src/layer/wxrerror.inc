@@ -244,6 +244,12 @@ static void crash_stack(const CONTEXT *cx0, const char *what)
     CONTEXT cx = *cx0;
     char line[900];
     int p = 0, i;
+    /* a call through a null pointer: the caller's return address is on top of the stack */
+    if (!cx.Rip && cx.Rsp && !IsBadReadPtr((void *)cx.Rsp, 8)) {
+        cx.Rip = *(DWORD64 *)cx.Rsp;
+        cx.Rsp += 8;
+        p += _snprintf(line, sizeof line, " (null call from)");
+    }
     for (i = 0; i < 24 && cx.Rip && p < 860; i++) {
         HMODULE m = NULL;
         char nm[MAX_PATH] = "?";
@@ -291,6 +297,22 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep)
                   er->NumberParameters > 1 ? (void *)er->ExceptionInformation[1] : NULL, GetCurrentThreadId());
         what[sizeof what - 1] = 0;
         crash_stack(ep->ContextRecord, what);
+        if (!ep->ContextRecord->Rip) { /* a call through a null table entry: the index is usually in a register */
+            CONTEXT *c = ep->ContextRecord;
+            slog("[crash]   rax=%llx rbx=%llx rcx=%llx rdx=%llx r8=%llx r15=%llx", c->Rax, c->Rbx, c->Rcx, c->Rdx, c->R8,
+                 c->R15);
+        }
+    }
+    /* RPC errors rpcrt4 raises (RPC_S_* / EPT_S_*, 0x6A4-0x7FF): which call met them. RPC_X_WRONG_STUB_VERSION (0x725)
+       = a Win10 proxy or stub that Win7's rpcrt4 refuses (ndr_compat, wxrmarshal.inc) */
+    {
+        static volatile LONG nv;
+        if (er->ExceptionCode >= 0x6A4 && er->ExceptionCode <= 0x7FF && InterlockedIncrement(&nv) <= 8) {
+            char what[80];
+            _snprintf(what, sizeof what, "RPC error %lu (0x%lx) on thread %lu",
+                      (unsigned long)er->ExceptionCode, (unsigned long)er->ExceptionCode, GetCurrentThreadId());
+            crash_stack(ep->ContextRecord, what);
+        }
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -299,4 +321,44 @@ static void crash_log_install(void)
 #ifndef WXR_RETAIL /* retail logs nothing: no handler */
     AddVectoredExceptionHandler(1, crash_veh);
 #endif
+}
+
+/* OutputDebugStringW (forced): with WXR_DBGLOG=1 the text also goes to the log, the only trace of wil's ReturnHr /
+   LogHr lines in a process no debugger watches (the broker and the Windows services it hosts) */
+__declspec(dllexport) void WINAPI OutputDebugStringW(LPCWSTR s)
+{
+    typedef void(WINAPI * F)(LPCWSTR);
+    static F f;
+    static int on = -1;
+    if (on < 0) {
+        on = GetEnvironmentVariableA("WXR_DBGLOG", NULL, 0) ? 1 : 0;
+    }
+    if (on && s) {
+        slog("[dbg] %.400ls", s);
+    }
+    if (!f) {
+        f = (F)GetProcAddress(GetModuleHandleA("kernel32.dll"), "OutputDebugStringW");
+    }
+    if (f) {
+        f(s);
+    }
+}
+
+/* IsDebuggerPresent (forced): with WXR_DBGLOG=1 Windows 10's DLLs are told a debugger is there, so wil writes its
+   ReturnHr / LogHr lines (it does so only for a debugger), which OutputDebugStringW above puts in the log */
+__declspec(dllexport) BOOL WINAPI IsDebuggerPresent(void)
+{
+    typedef BOOL(WINAPI * F)(void);
+    static F f;
+    static int on = -1;
+    if (on < 0) {
+        on = GetEnvironmentVariableA("WXR_DBGLOG", NULL, 0) ? 1 : 0;
+    }
+    if (on) {
+        return TRUE;
+    }
+    if (!f) {
+        f = (F)GetProcAddress(GetModuleHandleA("kernel32.dll"), "IsDebuggerPresent");
+    }
+    return f ? f() : FALSE;
 }

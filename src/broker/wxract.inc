@@ -8,7 +8,8 @@
      OnFileActivated / OnLaunched there.
    - a desktop app (Windows.FullTrustApplication) gets each file in its own process with the path on its command
      line, as Explorer starts a "%1" command for a multiple selection (at most 15).
-   Kinds as ActivationKind: 0 Launch, 3 File, 4 Protocol. */
+   Kinds as ActivationKind: 0 Launch, 3 File, 4 Protocol; and WXR's 100: the caller's own args object marshaled (its
+   OBJREF in hex as the item, the contract as the verb), for the shell's modal launch (layer\wxrmodal.inc). */
 typedef struct WxAct {
     struct WxAct *next;
     DWORD id, made;
@@ -210,7 +211,14 @@ static int act_redirect(DWORD pid, DWORD id)
     rep[n] = 0;
     return !strncmp(rep, "ok", 2);
 }
-/* starts exe with record a (WXR_ACTIVATION=<id> for the child only: the broker's activations are serialized by
+/* the manifest of an installed system package (its identity for a process started in its name: WXR_PACKAGE_MANIFEST) */
+static int act_system_manifest(const WCHAR *name, const WCHAR *pub, WCHAR *man)
+{
+    WCHAR wroot[MAX_PATH];
+    MultiByteToWideChar(CP_UTF8, 0, g_broker_root, -1, wroot, MAX_PATH);
+    _snwprintf(man, MAX_PATH, L"%ls\\Windows\\SystemApps\\%ls_%ls\\AppxManifest.xml", wroot, name, pub);
+    return GetFileAttributesW(man) != INVALID_FILE_ATTRIBUTES;
+}/* starts exe with record a (WXR_ACTIVATION=<id> for the child only: the broker's activations are serialized by
    g_act_cs) */
 static DWORD act_start(const WCHAR *aumid, const char *exe, const WCHAR *cmdargs, WxAct *a, int uwp, char *err,
                        int ecap)
@@ -220,8 +228,16 @@ static DWORD act_start(const WCHAR *aumid, const char *exe, const WCHAR *cmdargs
     DWORD pid;
     char au8[400];
     _snwprintf(v, 16, L"%lu", (unsigned long)a->id);
+    WCHAR man[MAX_PATH];
+    int sysapp = strstr(exe, "wxrmsaui.exe") && act_system_manifest(L"Microsoft.Windows.CloudExperienceHost", L"cw5n1h2txyewy", man);
     SetEnvironmentVariableW(L"WXR_ACTIVATION", v);
+    if (sysapp) {
+        SetEnvironmentVariableW(L"WXR_PACKAGE_MANIFEST", man); /* the sign-in window runs under CloudExperienceHost's identity */
+    }
     pid = wxr_start_exe_w(g_broker_root, exe, cmdargs, 0, &pi, err, ecap);
+    if (sysapp) {
+        SetEnvironmentVariableW(L"WXR_PACKAGE_MANIFEST", NULL);
+    }
     SetEnvironmentVariableW(L"WXR_ACTIVATION", NULL);
     if (!pid) {
         return 0;
@@ -367,4 +383,51 @@ static void broker_activate_w(const WCHAR *aumid, int kind, const WCHAR *verb, c
     _snprintf(reply, cap, "ok %lu", (unsigned long)pid);
 out:
     LeaveCriticalSection(&g_act_cs);
+}
+
+/* A WinRT background task of an installed package, run the way the OnDemandBrokerClient stand-in (src\msa\ondemand) is asked
+   to: wxrbgtask.exe in the layer, started under the package's identity (WXR_PACKAGE_MANIFEST). Exported so the stand-in
+   DLL, loaded into this process by TokenBroker, finds it. pkgfull = the package full name; returns the process id or 0. */
+__declspec(dllexport) DWORD WINAPI WxrBrokerStartTask(const WCHAR *pkgfull, const WCHAR *args)
+{
+    WCHAR man[MAX_PATH], name[200], pub[40], *u, wroot[MAX_PATH];
+    char exe[MAX_PATH], err[200] = "";
+    PROCESS_INFORMATION pi;
+    DWORD pid;
+    MultiByteToWideChar(CP_UTF8, 0, g_broker_root, -1, wroot, MAX_PATH);
+    lstrcpynW(name, pkgfull, 200);
+    if ((u = wcschr(name, L'_'))) {
+        *u = 0;
+    }
+    u = wcsrchr(pkgfull, L'_');
+    lstrcpynW(pub, u ? u + 1 : L"", 40);
+    _snwprintf(man, MAX_PATH, L"%ls\\Windows\\SystemApps\\%ls_%ls\\AppxManifest.xml", wroot, name, pub);
+    if (GetFileAttributesW(man) == INVALID_FILE_ATTRIBUTES) {
+        WIN32_FIND_DATAW fd;
+        WCHAR pat[MAX_PATH];
+        HANDLE h;
+        man[0] = 0;
+        _snwprintf(pat, MAX_PATH, L"%ls\\WindowsApps\\%ls_*_%ls", wroot, name, pub);
+        h = FindFirstFileW(pat, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            _snwprintf(man, MAX_PATH, L"%ls\\WindowsApps\\%ls\\AppxManifest.xml", wroot, fd.cFileName);
+            FindClose(h);
+        }
+    }
+    if (!man[0]) {
+        L("background task: package %ls is not installed", pkgfull);
+        return 0;
+    }
+    _snprintf(exe, MAX_PATH, "%s\\Layer\\wxrbgtask.exe", g_broker_root);
+    EnterCriticalSection(&g_act_cs);
+    SetEnvironmentVariableW(L"WXR_PACKAGE_MANIFEST", man);
+    pid = wxr_start_exe_w(g_broker_root, exe, args, 0, &pi, err, sizeof err);
+    SetEnvironmentVariableW(L"WXR_PACKAGE_MANIFEST", NULL);
+    LeaveCriticalSection(&g_act_cs);
+    if (pid) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    L("background task %ls (%ls): pid %lu %s", pkgfull, args, (unsigned long)pid, err);
+    return pid;
 }

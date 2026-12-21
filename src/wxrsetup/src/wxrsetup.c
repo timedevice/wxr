@@ -384,6 +384,38 @@ static int uwp_present(void)
     _snwprintf(p, MAX_PATH, L"%ls\\Windows\\System32\\Windows.UI.Xaml.dll", g_root);
     return exists(p);
 }
+/* the [msa] part of files.txt: the token broker, the Microsoft.AccountsControl sign-in app and the Microsoft account
+   provider (from the CloudExperienceHost app); both apps are registered through wxrpkg */
+#define MSA_APP_DIR L"Windows\\SystemApps\\Microsoft.AccountsControl_cw5n1h2txyewy"
+static const struct {
+    const WCHAR *dir, *full, *what;
+} k_msa_apps[] = {
+    {MSA_APP_DIR, L"Microsoft.AccountsControl_10.0.19041.3636_neutral__cw5n1h2txyewy", L"the AccountsControl sign-in app"},
+    {L"Windows\\SystemApps\\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy",
+     L"Microsoft.Windows.CloudExperienceHost_10.0.19041.3636_neutral_neutral_cw5n1h2txyewy",
+     L"the Microsoft account provider"}};
+#define MSA_NAPPS 2
+/* HKLM\SOFTWARE keys Windows' sign-in reads, copied from the image's SOFTWARE hive into the WXR machine overlay
+   (HKCU\Software\WXR\Machine\SOFTWARE\..., where the layer finds HKLM keys Win7 lacks): the platform extension that
+   shows the AccountsControl app, the token broker's Microsoft account extension (the work/school and Xbox ones are
+   left out) and the user agent tokens wlidsvc sends to login.live.com (Windows 10's list, not Windows 7's) */
+static const WCHAR *const k_msa_keys[] = {
+        L"Classes\\OneCoreContracts\\Windows.Internal.PlatformExtensions.AccountsControlExperience",
+        L"Classes\\OneCoreContracts\\Windows.Internal.PlatformExtensions.TokenBrokerExperience",
+        L"Microsoft\\Windows NT\\CurrentVersion\\TokenBroker\\Extensions\\"
+        L"Windows.Internal.Security.Authentication.OnlineId.MicrosoftAccountWAMExtension",
+        L"Microsoft\\Windows\\CurrentVersion\\Internet Settings\\5.0\\User Agent\\Post Platform"};
+#define MSA_NKEYS 4
+#define MSA_OVERLAY L"Software\\WXR\\Machine\\SOFTWARE\\"
+static int msa_files_present(void)
+{
+    WCHAR p[MAX_PATH], a[MAX_PATH], s[MAX_PATH];
+    _snwprintf(p, MAX_PATH, L"%ls\\Windows\\System32\\TokenBroker.dll", g_root);
+    _snwprintf(a, MAX_PATH, L"%ls\\" MSA_APP_DIR L"\\AppxManifest.xml", g_root);
+    /* the last file added to [msa]: a root extracted before it takes the section again */
+    _snwprintf(s, MAX_PATH, L"%ls\\Windows\\System32\\vaultcli.dll", g_root);
+    return exists(p) && exists(a) && exists(s);
+}
 /* the recorded choice; -1 = not recorded (roots from before the split: uwp then follows the files, the others count
    as off) */
 static int comp_recorded(int i)
@@ -1274,6 +1306,7 @@ static int check_root(void)
                 data(k, comp_on(i) ? L"1" : L"0");
             }
             data(L"uwpfiles", uwp_present() ? L"1" : L"0");
+            data(L"msafiles", msa_files_present() ? L"1" : L"0");
         }
         chk(1, L"%ls holds a WXR installation (image: %ls): setup repairs or updates it", g_root, st[0] ? st : L"none");
     } else if (is_dir(g_root) && !dir_empty(g_root)) {
@@ -2645,6 +2678,82 @@ static int cmd_components(const WCHAR *list, const WCHAR *iso, const WCHAR *bund
             ini_set(L"components", L"msa", L"0");
         }
     }
+    /* msa, part 2: Windows' own sign-in from the ISO ([msa] in data\files.txt); its two apps (AccountsControl, the
+       Microsoft account provider) are registered through wxrpkg like any package. Optional: WXR Sign-in works without
+       it. */
+    {
+        WCHAR rec[MSA_NAPPS][MAX_PATH], a2[3 * MAX_PATH];
+        int k, any = 0;
+        for (k = 0; k < MSA_NAPPS; k++) {
+            _snwprintf(rec[k], MAX_PATH, L"%ls\\ProgramData\\Packages\\%ls.ini", g_root, k_msa_apps[k].full);
+            any |= exists(rec[k]);
+        }
+        if (want[COMP_MSA]) {
+            if (!msa_files_present()) {
+                if (!iso) {
+                    warn(L"Microsoft account sign-in: Windows' own sign-in needs the Windows 10 ISO (--iso <file>); "
+                         L"WXR Sign-in works without it");
+                } else {
+                    info(L"Microsoft account sign-in: adding Windows' own sign-in from the Windows 10 image");
+                    if (cmd_extract(iso, edition, 0, any_build, L",msa,", 1)) {
+                        failed++;
+                    }
+                }
+            }
+            for (k = 0; k < MSA_NAPPS && msa_files_present(); k++) {
+                int r;
+                if (exists(rec[k])) {
+                    continue;
+                }
+                _snwprintf(a2, 3 * MAX_PATH, L"--root \"%ls\" add \"%ls\\%ls\"", g_root, g_root, k_msa_apps[k].dir);
+                if ((r = run_logged(pkg, a2)) != 0) {
+                    err(L"%ls could not be registered (wxrpkg exit code %d)", k_msa_apps[k].what, r);
+                    failed++;
+                }
+            }
+            /* the registry keys (k_msa_keys) */
+            if (msa_files_present()) {
+                WCHAR hp[MAX_PATH], to[600];
+                Hive hv;
+                _snwprintf(hp, MAX_PATH, L"%ls\\Windows\\System32\\config\\SOFTWARE", g_root);
+                if (!hive_open(&hv, hp)) {
+                    warn(L"Microsoft account sign-in: %ls", hv.err);
+                } else {
+                    for (k = 0; k < MSA_NKEYS; k++) {
+                        _snwprintf(to, 600, L"HKCU\\" MSA_OVERLAY L"%ls", k_msa_keys[k]);
+                        if (reg_from_hive(&hv, k_msa_keys[k], to) == REG_FAILED) {
+                            failed++;
+                        }
+                    }
+                    hive_close(&hv);
+                }
+            }
+        } else if (msa_files_present() || any) {
+            info(L"Microsoft account sign-in: removing Windows' own sign-in");
+            for (k = 0; k < MSA_NAPPS; k++) {
+                int r;
+                if (!exists(rec[k])) {
+                    continue;
+                }
+                _snwprintf(a2, 3 * MAX_PATH, L"--root \"%ls\" remove %ls", g_root, k_msa_apps[k].full);
+                if ((r = run_logged(pkg, a2)) != 0) {
+                    err(L"%ls could not be removed (wxrpkg exit code %d)", k_msa_apps[k].what, r);
+                    failed++;
+                }
+            }
+            for (k = 0; k < MSA_NKEYS; k++) {
+                WCHAR key[600];
+                _snwprintf(key, 600, MSA_OVERLAY L"%ls", k_msa_keys[k]);
+                if (RegDeleteTreeW(HKEY_CURRENT_USER, key) == ERROR_SUCCESS) {
+                    RegDeleteKeyW(HKEY_CURRENT_USER, key);
+                    info(L"  removed registry key HKCU\\%ls", key);
+                }
+            }
+            if (!remove_section(L"msa")) {
+                failed++;
+            }
+        }
+    }
     /* no longer a component: always supported */
     WritePrivateProfileStringW(L"components", L"winui3", NULL, g_ini);
     for (i = 0; i < NCOMP; i++) {
@@ -2953,7 +3062,8 @@ static void usage(void)
             L"components:\n"
             L"  uwp  Windows' own XAML for UWP apps (Calculator, Store, ...), from the ISO\n"
             L"  gdk  the runtime of GDK PC games, downloaded from Microsoft (Gaming Services) by wxrpkg\n"
-            L"  msa  WXR Sign-in, for a Microsoft account in the Store (experimental)\n",
+            L"  msa  WXR Sign-in, for a Microsoft account in the Store (experimental); with the ISO also Windows' own\n"
+            L"       sign-in (the token broker and the AccountsControl app)\n",
             WXR_SETUP_VERSION);
 }
 int wmain(int argc, WCHAR **argv)
@@ -3033,19 +3143,23 @@ int wmain(int argc, WCHAR **argv)
     } else if (!wcscmp(cmd, L"install-setup")) {
         rc = cmd_install_setup(arg);
     } else if (!wcscmp(cmd, L"extract")) {
-        int want[NCOMP], uwp;
+        int want[NCOMP], uwp, msa;
+        WCHAR secs[40];
         if (comps) {
             if (!parse_components(comps, want)) {
                 return 2;
             }
             uwp = want[COMP_UWP];
+            msa = want[COMP_MSA];
         } else {
             uwp = is_wxr_root() ? comp_recorded(COMP_UWP) : -1;
             if (uwp < 0) {
                 uwp = 1;
             }
+            msa = is_wxr_root() && comp_recorded(COMP_MSA) == 1;
         }
-        rc = cmd_extract(arg, edition, keep_temp, any_build, uwp ? L",core,uwp," : L",core,", 0);
+        _snwprintf(secs, 40, L",core,%ls%ls", uwp ? L"uwp," : L"", msa ? L"msa," : L"");
+        rc = cmd_extract(arg, edition, keep_temp, any_build, secs, 0);
     } else if (!wcscmp(cmd, L"components")) {
         rc = cmd_components(arg, iso, bundle, edition, any_build);
     } else if (!wcscmp(cmd, L"register")) {

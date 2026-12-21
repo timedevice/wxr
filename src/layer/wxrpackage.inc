@@ -345,6 +345,210 @@ static int ver_ge(const USHORT *a, const USHORT *b)
     }
     return 1;
 }
+/* Package identity of other processes. Windows 10 keeps it in each process's token; here a packaged process publishes
+   it in a named mapping, Local\wxr.pkg.<pid> (three slots of PKG_PUB_CCH characters: full name, family name, AUMID),
+   which lives as long as the process. A process asking about another one (the broker, where TokenBroker checks who
+   is calling it) reads it there. A token is matched to its process through its TokenId, noted when OpenProcessToken
+   or DuplicateTokenEx makes it. */
+#define PKG_PUB_CCH 400
+static void pkg_publish(const WCHAR *full, const WCHAR *family, const WCHAR *aumid)
+{
+    static HANDLE m;
+    WCHAR nm[48], *v;
+    _snwprintf(nm, 48, L"Local\\wxr.pkg.%lu", (unsigned long)GetCurrentProcessId());
+    if (m || !(m = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 3 * PKG_PUB_CCH * 2, nm))) {
+        return;
+    }
+    if ((v = (WCHAR *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0))) {
+        lstrcpynW(v, full, PKG_PUB_CCH);
+        lstrcpynW(v + PKG_PUB_CCH, family, PKG_PUB_CCH);
+        lstrcpynW(v + 2 * PKG_PUB_CCH, aumid, PKG_PUB_CCH);
+        UnmapViewOfFile(v);
+    }
+}
+/* slot k (0 full name, 1 family name, 2 AUMID) of process pid's package; 0 = it has none */
+static int pkg_of_pid(DWORD pid, int k, WCHAR *out)
+{
+    WCHAR nm[48];
+    const WCHAR *v;
+    HANDLE m;
+    int ok = 0;
+    _snwprintf(nm, 48, L"Local\\wxr.pkg.%lu", (unsigned long)pid);
+    if (!pid || !(m = OpenFileMappingW(FILE_MAP_READ, FALSE, nm))) {
+        return 0;
+    }
+    if ((v = (const WCHAR *)MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0))) {
+        lstrcpynW(out, v + k * PKG_PUB_CCH, PKG_PUB_CCH);
+        ok = out[0] != 0;
+        UnmapViewOfFile(v);
+    }
+    CloseHandle(m);
+    return ok;
+}
+static struct {
+    LUID id;
+    DWORD pid;
+} g_tokpid[64];
+static LONG g_ntokpid;
+static int tok_id(HANDLE t, LUID *id)
+{
+    TOKEN_STATISTICS st;
+    DWORD n;
+    if (!t || !GetTokenInformation(t, TokenStatistics, &st, sizeof st, &n)) {
+        return 0;
+    }
+    *id = st.TokenId;
+    return 1;
+}
+static void tok_note(HANDLE t, DWORD pid)
+{
+    LUID id;
+    if (pid && pid != GetCurrentProcessId() && tok_id(t, &id)) {
+        LONG i = (InterlockedIncrement(&g_ntokpid) - 1) & 63;
+        g_tokpid[i].pid = 0;
+        g_tokpid[i].id = id;
+        g_tokpid[i].pid = pid;
+    }
+}
+/* the other process a token was taken from; 0 = not known (this process's own, or one not noted) */
+static DWORD tok_pid(HANDLE t)
+{
+    LUID id;
+    int i;
+    if (!tok_id(t, &id)) {
+        return 0;
+    }
+    for (i = 0; i < 64; i++) {
+        if (g_tokpid[i].pid && g_tokpid[i].id.LowPart == id.LowPart && g_tokpid[i].id.HighPart == id.HighPart) {
+            return g_tokpid[i].pid;
+        }
+    }
+    return 0;
+}
+/* OpenProcessToken (forced): a token of another process is opened with TOKEN_QUERY too, so its TokenId can be read */
+__declspec(dllexport) BOOL WINAPI OpenProcessToken(HANDLE p, DWORD access, PHANDLE tok)
+{
+    typedef BOOL(WINAPI * F)(HANDLE, DWORD, PHANDLE);
+    static F f;
+    DWORD pid;
+    if (!f && !(f = (F)GetProcAddress(GetModuleHandleA("advapi32.dll"), "OpenProcessToken"))) {
+        SetLastError(ERROR_PROC_NOT_FOUND);
+        return FALSE;
+    }
+    pid = GetProcessId(p);
+    if (!pid || pid == GetCurrentProcessId() || !tok) {
+        return f(p, access, tok);
+    }
+    if (!f(p, access & MAXIMUM_ALLOWED ? access : access | TOKEN_QUERY, tok) && !f(p, access, tok)) {
+        return FALSE;
+    }
+    tok_note(*tok, pid);
+    return TRUE;
+}
+typedef BOOL(WINAPI *PkgOpenThreadToken_)(HANDLE, DWORD, BOOL, PHANDLE);
+static PkgOpenThreadToken_ pkg_real_otT(void)
+{
+    static PkgOpenThreadToken_ f;
+    if (!f) {
+        f = (PkgOpenThreadToken_)GetProcAddress(GetModuleHandleA("advapi32.dll"), "OpenThreadToken");
+    }
+    return f;
+}
+/* impersonating makes a new token object for the thread: noted for the process the token came from */
+static void tok_note_thread(DWORD pid)
+{
+    HANDLE t;
+    if (pid && pkg_real_otT() && pkg_real_otT()(GetCurrentThread(), TOKEN_QUERY, TRUE, &t)) {
+        tok_note(t, pid);
+        CloseHandle(t);
+    }
+}
+/* ImpersonateLoggedOnUser / SetThreadToken (forced): see tok_note_thread */
+__declspec(dllexport) BOOL WINAPI ImpersonateLoggedOnUser(HANDLE tok)
+{
+    typedef BOOL(WINAPI * F)(HANDLE);
+    static F f;
+    DWORD pid = tok_pid(tok);
+    if (!f && !(f = (F)GetProcAddress(GetModuleHandleA("advapi32.dll"), "ImpersonateLoggedOnUser"))) {
+        SetLastError(ERROR_PROC_NOT_FOUND);
+        return FALSE;
+    }
+    if (!f(tok)) {
+        return FALSE;
+    }
+    tok_note_thread(pid);
+    return TRUE;
+}
+__declspec(dllexport) BOOL WINAPI SetThreadToken(PHANDLE thread, HANDLE tok)
+{
+    typedef BOOL(WINAPI * F)(PHANDLE, HANDLE);
+    static F f;
+    DWORD pid = tok ? tok_pid(tok) : 0;
+    if (!f && !(f = (F)GetProcAddress(GetModuleHandleA("advapi32.dll"), "SetThreadToken"))) {
+        SetLastError(ERROR_PROC_NOT_FOUND);
+        return FALSE;
+    }
+    if (!f(thread, tok)) {
+        return FALSE;
+    }
+    if (!thread || GetThreadId(*thread) == GetCurrentThreadId()) {
+        tok_note_thread(pid);
+    }
+    return TRUE;
+}
+/* OpenThreadToken (forced): opened with TOKEN_QUERY too; the token of a thread impersonating the client of the COM
+   call it is serving is that client's */
+__declspec(dllexport) BOOL WINAPI OpenThreadToken(HANDLE thread, DWORD access, BOOL self, PHANDLE tok)
+{
+    typedef RPC_STATUS(RPC_ENTRY * PInqPid)(RPC_BINDING_HANDLE, unsigned long *);
+    static PInqPid inq;
+    unsigned long cp = 0;
+    PkgOpenThreadToken_ f = pkg_real_otT();
+    if (!f) {
+        SetLastError(ERROR_PROC_NOT_FOUND);
+        return FALSE;
+    }
+    if (!tok || (thread != GetCurrentThread() && GetThreadId(thread) != GetCurrentThreadId())) {
+        return f(thread, access, self, tok);
+    }
+    if (!f(thread, access & MAXIMUM_ALLOWED ? access : access | TOKEN_QUERY, self, tok) &&
+        !f(thread, access, self, tok)) {
+        DWORD e = GetLastError();
+        slog("[token] OpenThreadToken(access 0x%lx, self %d) failed: %lu", (unsigned long)access, (int)self, (unsigned long)e);
+        SetLastError(e);
+        return FALSE;
+    }
+    if (!tok_pid(*tok)) {
+        if (!inq) {
+            inq = (PInqPid)GetProcAddress(GetModuleHandleA("rpcrt4.dll"), "I_RpcBindingInqLocalClientPID");
+        }
+        if (inq && inq(NULL, &cp) == RPC_S_OK) {
+            tok_note(*tok, cp);
+        }
+    }
+    return TRUE;
+}
+/* DuplicateTokenEx (forced): the copy of a noted token is noted for the same process */
+__declspec(dllexport) BOOL WINAPI DuplicateTokenEx(HANDLE src, DWORD access, LPSECURITY_ATTRIBUTES sa,
+                                                   SECURITY_IMPERSONATION_LEVEL level, TOKEN_TYPE type, PHANDLE out)
+{
+    typedef BOOL(WINAPI * F)(HANDLE, DWORD, LPSECURITY_ATTRIBUTES, SECURITY_IMPERSONATION_LEVEL, TOKEN_TYPE, PHANDLE);
+    static F f;
+    DWORD pid;
+    if (!f && !(f = (F)GetProcAddress(GetModuleHandleA("advapi32.dll"), "DuplicateTokenEx"))) {
+        SetLastError(ERROR_PROC_NOT_FOUND);
+        return FALSE;
+    }
+    if (!(pid = tok_pid(src)) || !out) {
+        return f(src, access, sa, level, type, out);
+    }
+    if (!f(src, access && !(access & MAXIMUM_ALLOWED) ? access | TOKEN_QUERY : access, sa, level, type, out) &&
+        !f(src, access, sa, level, type, out)) {
+        return FALSE;
+    }
+    tok_note(*out, pid);
+    return TRUE;
+}
 static void pkg_load(void)
 {
     WCHAR mp[MAX_PATH], exe[MAX_PATH], *sl, dir[MAX_PATH];
@@ -439,6 +643,7 @@ static void pkg_load(void)
         }
         pkg_load_manifest_props(buf, ap, g_ent[0].path);
         _snwprintf(g_aumid, 240, L"%ls!%ls", g_ent[0].family, g_appid[0] ? g_appid : L"App");
+        pkg_publish(g_ent[0].full, g_ent[0].family, g_aumid);
         /* package store */
         /* the WXR root's WindowsApps */
         if (!GetEnvironmentVariableW(L"WXR_PACKAGE_STORE", g_store, MAX_PATH)) {
@@ -518,11 +723,15 @@ static LONG pkg_str(const WCHAR *s, UINT32 *len, PWSTR out)
     *len = need;
     return ERROR_SUCCESS;
 }
+/* DIAG (temporary) */
+#define PKGDIAG_ do { if (getenv("WXR_PKGDIAG")) { HMODULE dm_ = NULL; WCHAR dn_[MAX_PATH] = L"?"; GetModuleHandleExW(6, (LPCWSTR)__builtin_return_address(0), &dm_); if (dm_) GetModuleFileNameW(dm_, dn_, MAX_PATH); slog("[pkg] DIAG %s: no package for %ls+0x%Ix", __func__, wcsrchr(dn_, L'\\') ? wcsrchr(dn_, L'\\') + 1 : dn_, (ULONG_PTR)__builtin_return_address(0) - (ULONG_PTR)dm_); log_callers("[pkg] DIAG"); } } while (0)
 #define PKG_OR_NONE(expr)               \
     do {                                \
         pkg_load();                     \
-        if (!g_nent)                    \
+        if (!g_nent) {                  \
+            PKGDIAG_;                   \
             return ERROR_NO_PACKAGE_ID; \
+        }                               \
         return (expr);                  \
     } while (0)
 __declspec(dllexport) LONG WINAPI GetCurrentPackageFullName(UINT32 *len, PWSTR out)
@@ -598,26 +807,41 @@ static int pkg_is_self(HANDLE p)
 {
     return p == GetCurrentProcess() || p == (HANDLE)(LONG_PTR)-1 || GetProcessId(p) == GetCurrentProcessId();
 }
-__declspec(dllexport) LONG WINAPI GetPackageFullName(HANDLE p, UINT32 *len, PWSTR out)
+/* slot k (0 full name, 1 family name, 2 AUMID) of this process's package, or of the other process pid */
+static LONG pkg_ident(DWORD pid, int k, UINT32 *len, PWSTR out)
 {
-    if (!pkg_is_self(p)) {
+    if (pid && pid != GetCurrentProcessId()) {
+        WCHAR s[PKG_PUB_CCH];
+        if (pkg_of_pid(pid, k, s)) {
+            return pkg_str(s, len, out);
+        }
+        if (getenv("WXR_PKGDIAG")) {
+            slog("[pkg] DIAG pid %lu has no package (slot %d)", (unsigned long)pid, k);
+            log_callers("[pkg] DIAG");
+        }
         return ERROR_NO_PACKAGE_ID;
     }
-    PKG_OR_NONE(pkg_str(HEAD_->full, len, out));
+    PKG_OR_NONE(pkg_str(k == 0 ? HEAD_->full : k == 1 ? HEAD_->family : g_aumid, len, out));
+}
+static LONG pkg_proc_ident(HANDLE p, int k, UINT32 *len, PWSTR out)
+{
+    DWORD pid = pkg_is_self(p) ? 0 : GetProcessId(p);
+    if (!pkg_is_self(p) && !pid) {
+        return ERROR_NO_PACKAGE_ID;
+    }
+    return pkg_ident(pid, k, len, out);
+}
+__declspec(dllexport) LONG WINAPI GetPackageFullName(HANDLE p, UINT32 *len, PWSTR out)
+{
+    return pkg_proc_ident(p, 0, len, out);
 }
 __declspec(dllexport) LONG WINAPI GetPackageFamilyName(HANDLE p, UINT32 *len, PWSTR out)
 {
-    if (!pkg_is_self(p)) {
-        return ERROR_NO_PACKAGE_ID;
-    }
-    PKG_OR_NONE(pkg_str(HEAD_->family, len, out));
+    return pkg_proc_ident(p, 1, len, out);
 }
 __declspec(dllexport) LONG WINAPI GetApplicationUserModelId(HANDLE p, UINT32 *len, PWSTR out)
 {
-    if (!pkg_is_self(p)) {
-        return ERROR_NO_PACKAGE_ID;
-    }
-    PKG_OR_NONE(pkg_str(g_aumid, len, out));
+    return pkg_proc_ident(p, 2, len, out);
 }
 
 /* PACKAGE_ID: reserved, processorArchitecture, version (UINT64: revision|build<<16|minor<<32|major<<48), name,
@@ -817,11 +1041,19 @@ __declspec(dllexport) LONG WINAPI GetPackageInfo2(void *ref, UINT32 flags, int p
     (void)pathType;
     return GetPackageInfo(ref, flags, len, buf, count);
 }
-/* any token used in this process is taken as the process's own: its package */
+/* a token taken from another process (OpenProcessToken / DuplicateTokenEx above) is that process's package; any
+   other token is taken as this process's own */
 __declspec(dllexport) LONG WINAPI GetPackageFullNameFromToken(HANDLE token, UINT32 *len, PWSTR out)
 {
-    (void)token;
-    PKG_OR_NONE(pkg_str(HEAD_->full, len, out));
+    return pkg_ident(tok_pid(token), 0, len, out);
+}
+__declspec(dllexport) LONG WINAPI GetPackageFamilyNameFromToken(HANDLE token, UINT32 *len, PWSTR out)
+{
+    return pkg_ident(tok_pid(token), 1, len, out);
+}
+__declspec(dllexport) LONG WINAPI GetApplicationUserModelIdFromToken(HANDLE token, UINT32 *len, PWSTR out)
+{
+    return pkg_ident(tok_pid(token), 2, len, out);
 }
 __declspec(dllexport) LONG WINAPI GetCurrentPackageInfo(UINT32 flags, UINT32 *len, BYTE *buf, UINT32 *count)
 {
@@ -1323,17 +1555,111 @@ __declspec(dllexport) HANDLE WINAPI OpenState(void)
     }
     return (HANDLE)(ULONG_PTR)0x57A7E;
 }
+/* the state of another package: OpenStateExplicit(token, family name) for a family that is not this process's own
+   (TokenBroker opens the account provider's state to find its AC folder) */
+typedef struct {
+    DWORD magic;
+    WCHAR family[PKG_PUB_CCH];
+} PkgState_;
+#define PKG_STATE_MAGIC 0x57A7E5A7u
+static PkgState_ *pkg_state_explicit(HANDLE h)
+{
+    PkgState_ *s = (PkgState_ *)h;
+    return h && h != (HANDLE)(ULONG_PTR)0x57A7E && !IsBadReadPtr(s, sizeof *s) && s->magic == PKG_STATE_MAGIC ? s : NULL;
+}
+/* the family a state handle is for; NULL = none (no package of its own) */
+static const WCHAR *pkg_state_family(HANDLE h)
+{
+    PkgState_ *s = pkg_state_explicit(h);
+    if (s) {
+        return s->family;
+    }
+    pkg_load();
+    return g_nent ? g_ent[0].family : NULL;
+}
 __declspec(dllexport) BOOL WINAPI CloseState(HANDLE h)
 {
-    (void)h;
+    PkgState_ *s = pkg_state_explicit(h);
+    if (s) {
+        s->magic = 0;
+        free(s);
+    }
     return TRUE;
 }
-/* OpenStateExplicit(name) / OpenStateExplicitForUserSidString(a, b): one package, one user here. The first argument
-   is not always a string (windows.storage passes a token handle): logged as raw values, never dereferenced. */
+/* a package family name: Name_PublisherId, letters, digits, '.', '-', '_' */
+static int pkg_family_ok(const WCHAR *f)
+{
+    int i, us = 0;
+    if (!f || IsBadStringPtrW(f, PKG_PUB_CCH)) {
+        return 0;
+    }
+    for (i = 0; f[i]; i++) {
+        WCHAR c = f[i];
+        if (i >= PKG_PUB_CCH - 1 || !(iswalnum(c) || c == L'.' || c == L'-' || c == L'_')) {
+            return 0;
+        }
+        us += c == L'_';
+    }
+    return i > 2 && us > 0;
+}
+/* OpenStateExplicit(token, family name) / OpenStateExplicitForUserSidString(a, b): one user here. The token is not
+   used; the family picks the package (this process's own when it is that one, or not given). */
 __declspec(dllexport) HANDLE WINAPI OpenStateExplicit(const void *a, const void *b)
 {
+    const WCHAR *fam = (const WCHAR *)b;
     slog("[state] OpenStateExplicit(%p, %p)", a, b);
+    if (pkg_family_ok(fam)) {
+        pkg_load();
+        if (!g_nent || _wcsicmp(fam, g_ent[0].family)) {
+            PkgState_ *s = (PkgState_ *)calloc(1, sizeof *s);
+            if (!s) {
+                SetLastError(ERROR_OUTOFMEMORY);
+                return NULL;
+            }
+            s->magic = PKG_STATE_MAGIC;
+            lstrcpynW(s->family, fam, PKG_PUB_CCH);
+            slog("[state]   the state of %ls", fam);
+            return s;
+        }
+    }
     return OpenState();
+}
+/* GetStateRootFolder(state, buf, &cch): the package's folder %LOCALAPPDATA%\Packages\<family>, with its AC
+   (AppContainer) folder, which Windows makes when it registers the package; cch counts characters with the NUL,
+   ERROR_INSUFFICIENT_BUFFER when it is short */
+__declspec(dllexport) BOOL WINAPI GetStateRootFolder(HANDLE h, WCHAR *buf, DWORD *cch)
+{
+    const WCHAR *fam = pkg_state_family(h);
+    WCHAR base[MAX_PATH], p[MAX_PATH];
+    DWORD n;
+    if (!cch) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!fam) {
+        SetLastError(ERROR_NO_PACKAGE_ID);
+        return FALSE;
+    }
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH)) {
+        SetLastError(ERROR_PATH_NOT_FOUND);
+        return FALSE;
+    }
+    _snwprintf(p, MAX_PATH, L"%ls\\Packages", base);
+    CreateDirectoryW(p, NULL);
+    _snwprintf(p, MAX_PATH, L"%ls\\Packages\\%ls", base, fam);
+    CreateDirectoryW(p, NULL);
+    wcscat(p, L"\\AC");
+    CreateDirectoryW(p, NULL);
+    *wcsrchr(p, L'\\') = 0;
+    n = (DWORD)wcslen(p) + 1;
+    if (!buf || *cch < n) {
+        *cch = n;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+    memcpy(buf, p, n * 2);
+    *cch = n;
+    return TRUE;
 }
 __declspec(dllexport) HANDLE WINAPI OpenStateExplicitForUserSidString(const void *a, const void *b)
 {
@@ -2046,8 +2372,8 @@ __declspec(dllexport) BOOL WINAPI GetStateFolder(HANDLE h, int kind, WCHAR *buf,
     /* kind 4 = LocalCache (ApplicationData.LocalCacheFolder; Media Player asks for it at startup) */
     static const WCHAR *const nm[] = {L"", L"LocalState", L"RoamingState", L"TempState", L"LocalCache"};
     WCHAR base[MAX_PATH], p[MAX_PATH];
+    const WCHAR *fam;
     DWORD n;
-    (void)h;
     if (kind < 1 || kind > 4 || !cch) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
@@ -2058,9 +2384,13 @@ __declspec(dllexport) BOOL WINAPI GetStateFolder(HANDLE h, int kind, WCHAR *buf,
     }
     _snwprintf(p, MAX_PATH, L"%ls\\Packages", base);
     CreateDirectoryW(p, NULL);
-    _snwprintf(p, MAX_PATH, L"%ls\\Packages\\%ls", base, g_ent[0].family);
+    fam = pkg_state_family(h);
+    if (!fam) {
+        fam = g_ent[0].family;
+    }
+    _snwprintf(p, MAX_PATH, L"%ls\\Packages\\%ls", base, fam);
     CreateDirectoryW(p, NULL);
-    _snwprintf(p, MAX_PATH, L"%ls\\Packages\\%ls\\%ls", base, g_ent[0].family, nm[kind]);
+    _snwprintf(p, MAX_PATH, L"%ls\\Packages\\%ls\\%ls", base, fam, nm[kind]);
     CreateDirectoryW(p, NULL);
     n = (DWORD)wcslen(p) + 1;
     if (!buf || *cch < n) {

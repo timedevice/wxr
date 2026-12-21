@@ -31,6 +31,9 @@
 33 NdrProxyForwardingFunction4
 34 NdrProxyForwardingFunction5
 35 NdrProxyForwardingFunction6
+66 CoGetSharedServiceId
+67 CoAddRefSharedService
+68 CoReleaseSharedService
 69 CoRegisterServerShutdownDelay
 86 CoBeginProcessEvents
 87 CoMsgWaitInProcessEvents

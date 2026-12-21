@@ -63,7 +63,7 @@ namespace WxrInstaller
         string checkedFolder;               // the folder the last successful folder check was for (Install needs it to match the page)
 
         // results of the checks on the ISO / folder page
-        bool isoOk, folderOk, anyBuild, imageExtracted, rootExisting, uwpFiles;   // uwpFiles: the folder has Windows' XAML files
+        bool isoOk, folderOk, anyBuild, imageExtracted, rootExisting, uwpFiles, msaFiles;   // uwpFiles: the folder has Windows' XAML files; msaFiles: Windows' own sign-in
         int isoGen, folderGen;               // drop results of checks that were overtaken by a newer edit
         readonly Timer isoTimer = new Timer(), folderTimer = new Timer();
 
@@ -207,7 +207,7 @@ namespace WxrInstaller
             return mode == Mode.Express && flow == Flow.Install ? ComponentDefault[i] : i < listComponents.Items.Count && listComponents.GetItemChecked(i);
         }
 
-        bool NeedIso() { return !imageExtracted || (ComponentWanted(CompUwp) && !uwpFiles); }
+        bool NeedIso() { return !imageExtracted || (ComponentWanted(CompUwp) && !uwpFiles) || (ComponentWanted(CompMsa) && !msaFiles); }
 
         void buttonCancel_Click(object sender, EventArgs e) { Close(); }
 
@@ -237,6 +237,7 @@ namespace WxrInstaller
                     linkRepair.Enabled = true;
                     imageExtracted = r.Data("image") == "extracted";
                     uwpFiles = r.Data("uwpfiles") == "1";
+                    msaFiles = r.Data("msafiles") == "1";
                     for (int i = 0; i < ComponentKey.Length && i < listComponents.Items.Count; i++)
                         listComponents.SetItemChecked(i, r.Data("comp." + ComponentKey[i]) == "1");
                     titleLabel3.Text = "Select components";
@@ -342,6 +343,7 @@ namespace WxrInstaller
                     rootExisting = r.Data("root") == "existing";
                     imageExtracted = rootExisting && r.Data("image") == "extracted";
                     uwpFiles = rootExisting && r.Data("uwpfiles") == "1";
+                    msaFiles = rootExisting && r.Data("msafiles") == "1";
                     string prefix = mode == Mode.Express ? dir + ": " : "";
                     string bad = r.Text("FAIL", "ERROR"), warn = r.Text("WARN");
                     if (!r.Ok) SetStatus(labelFolderStatus, -1, prefix + (bad.Length > 0 ? bad : "This folder cannot be used.") +
@@ -417,14 +419,17 @@ namespace WxrInstaller
                 if (!Step(0, r = SetupTool.Run(dir, OnLine, "check"))) return;
                 // 1 the ISO (not needed when the folder has every Windows 10 file the components need)
                 if (needIso && !Step(1, r = SetupTool.Run(null, OnLine, "inspect", iso))) return;
-                // 2 the Windows 10 files (UWP's XAML in the same pass when it is chosen)
+                // 2 the Windows 10 files (UWP's XAML and Windows' own sign-in in the same pass when they are chosen)
                 Ui(delegate { stepList.Current = 2; });
                 if (!Step(2, r = SetupTool.Run(dir, OnLine, "create"), false)) return;
                 string image = SetupTool.Run(dir, null, "check", "root").Data("image");
                 if (image == "incomplete" && !Step(2, SetupTool.Run(dir, OnLine, "--yes", "purge", "image"), false)) return;   // an earlier run was stopped half-way
                 if (image != "extracted")
                 {
-                    List<string> a = new List<string>(new string[] { "--components", comps[CompUwp] ? "uwp" : "none", "extract", iso });
+                    List<string> isoParts = new List<string>();
+                    if (comps[CompUwp]) isoParts.Add("uwp");
+                    if (comps[CompMsa]) isoParts.Add("msa");
+                    List<string> a = new List<string>(new string[] { "--components", isoParts.Count > 0 ? string.Join(",", isoParts.ToArray()) : "none", "extract", iso });
                     if (any) a.Add("--any-build");
                     if (!Step(2, SetupTool.Run(dir, OnLine, a.ToArray()), false)) return;
                 }

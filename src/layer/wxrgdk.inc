@@ -21,6 +21,66 @@ typedef struct {
 static HRESULT gdk_new(int kind, void **out);                  /* fwd */
 static HRESULT hs_make(const WCHAR *s, void **out);            /* fwd (windows runtime strings) */
 LONG WINAPI GetCurrentPackageFullName(UINT32 *len, PWSTR out); /* wxrpackage.inc */
+static BOOL win_write_slot(void **slot, void *fn);              /* wxrbuiltin.inc */
+/* GlobalOptions: Win10 services set COMGLB_RO_SETTINGS (4) and COMGLB_UNMARSHALING_POLICY (5), both Windows 8 on;
+   Win7's ole32 refuses them with E_INVALIDARG, and TokenBroker stopped itself on it. Win7 COM has neither, so they
+   are accepted and dropped; the others go to ole32. */
+typedef HRESULT(STDMETHODCALLTYPE *PGoSet_)(void *, int, ULONG_PTR);
+static PGoSet_ g_goset_real;
+static HRESULT STDMETHODCALLTYPE goset_hook(void *t, int prop, ULONG_PTR v)
+{
+    if (prop == 4 || prop == 5) {
+        slog("[com] IGlobalOptions::Set(%d, %lu): Windows 8 option, accepted (Win7 COM has none)", prop,
+             (unsigned long)v);
+        return S_OK;
+    }
+    return g_goset_real(t, prop, v);
+}
+static void globalopts_patch(void *o)
+{
+    void **vt = *(void ***)o;
+    if (!g_goset_real && vt[3] != (void *)goset_hook) {
+        g_goset_real = (PGoSet_)vt[3];
+        if (!win_write_slot(&vt[3], (void *)goset_hook)) {
+            g_goset_real = NULL;
+        }
+    }
+}
+/* CLSID_RegisterSuspendNotify {00000356}, IRegisterSuspendNotify {953C92DF} (Windows 10 combase): a service asks to
+   be told when COM suspends its process (SuspendDispatchQueue: usermgr.dll's UserManager service stops when it
+   cannot register). Windows 7 never suspends a process, so the registration succeeds and never calls back. */
+static HRESULT STDMETHODCALLTYPE susp_qi(void *t, REFIID iid, void **o)
+{
+    static const GUID iu = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+    static const GUID irsn = {0x953C92DF, 0x3741, 0x4BB4, {0x99, 0x79, 0xC6, 0x18, 0xD6, 0xFE, 0x0A, 0xF2}};
+    if (!o) {
+        return E_POINTER;
+    }
+    *o = IsEqualGUID(iid, &iu) || IsEqualGUID(iid, &irsn) ? t : NULL;
+    return *o ? S_OK : E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE susp_ref(void *t)
+{
+    (void)t;
+    return 1;
+}
+static HRESULT STDMETHODCALLTYPE susp_register(void *t, IUnknown *cb, DWORD *cookie)
+{
+    (void)t;
+    (void)cb;
+    if (cookie) {
+        *cookie = 1;
+    }
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE susp_unregister(void *t, DWORD cookie)
+{
+    (void)t;
+    (void)cookie;
+    return S_OK;
+}
+static void *g_susp_vt[] = {(void *)susp_qi, (void *)susp_ref, (void *)susp_ref, (void *)susp_register, (void *)susp_unregister};
+static void *g_susp_obj = g_susp_vt;
 static HRESULT STDMETHODCALLTYPE gdk_qi(void *t, REFIID iid, void **o)
 {
     GdkObj *g = (GdkObj *)t;
@@ -267,6 +327,14 @@ __declspec(dllexport) HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *
                                                       void **ppv)
 {
     {
+        static const GUID rsn = {0x00000356, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+        if (!outer && ppv && IsEqualGUID(clsid, &rsn)) {
+            HRESULT r = susp_qi(&g_susp_obj, iid, ppv);
+            slog("[com] RegisterSuspendNotify: Windows 10 suspend notifications, never sent on Win7 (0x%08lX)", (unsigned long)r);
+            return r;
+        }
+    }
+    {
         static const GUID creo = {0x00000352, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
         if (!outer && ppv && IsEqualGUID(clsid, &creo) && IsEqualGUID(iid, &RE_IID_INT)) {
             return re_create(iid, ppv);
@@ -411,6 +479,13 @@ __declspec(dllexport) HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *
         static const GUID mmde = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
         if (SUCCEEDED(hr) && IsEqualGUID(clsid, &mmde)) {
             mmdev_patch_();
+        }
+    }
+    {
+        static const GUID go = {0x0000034B, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+        static const GUID igo = {0x0000015B, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+        if (SUCCEEDED(hr) && ppv && *ppv && IsEqualGUID(clsid, &go) && IsEqualGUID(iid, &igo)) {
+            globalopts_patch(*ppv);
         }
     }
 

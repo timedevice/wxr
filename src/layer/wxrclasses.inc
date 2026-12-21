@@ -122,6 +122,38 @@ static const struct {
         /* ConditionFactory (IConditionFactory2): Win7's gave E_INVALIDARG to Windows.Storage's StorageFile checks */
         {{0x95E15D0A, 0x66E6, 0x93D9, {0xC5, 0x3C, 0x76, 0xE6, 0x21, 0x9D, 0x33, 0x41}},
          L"OneCoreUAPCommonProxyStub.dll"}, /* StorageItem custom marshaler (CoUnmarshalInterface fallback) */
+        /* PSFactoryBuffer of WinTypes.dll (IBuffer, IByteSeeker, IClosable...; ps_map_oop) */
+        {{0x11659A23, 0x5884, 0x4D1B, {0x9C, 0xF6, 0x67, 0xD6, 0xF4, 0xF9, 0x0B, 0x36}}, L"WinTypes.dll"},
+        /* PSFactoryBuffer of OneCoreCommonProxyStub.dll (TokenBroker's interfaces; ps_map_oop) */
+        {{0xA6FF50C0, 0x56C0, 0x71CA, {0x57, 0x32, 0xBE, 0xD3, 0x03, 0xA5, 0x96, 0x28}},
+         L"OneCoreCommonProxyStub.dll"},
+        /* PSFactoryBuffer of Windows.AccountsControl.dll (IImmersiveAccountsSettings; ps_map_oop) */
+        {{0x82800303, 0x1F33, 0x402D, {0xB8, 0x32, 0x05, 0x2E, 0x23, 0xE9, 0xB7, 0xF9}},
+         L"Windows.AccountsControl.dll"},
+        /* PSFactoryBuffer of usermgrproxy.dll (the UserManager service's interfaces; ps_map_oop) */
+        {{0x1BAC8681, 0x2965, 0x4FFC, {0x92, 0xD1, 0x17, 0x0C, 0xA4, 0x09, 0x9E, 0x01}}, L"usermgrproxy.dll"},
+        /* UserMarshal, Windows.System.User's unmarshal class (usermgrproxy.dll; ps_learn registers it) */
+        {{0x99B29D3B, 0x368A, 0x4BE6, {0xB6, 0x75, 0x80, 0x5A, 0x69, 0x11, 0x44, 0x97}}, L"usermgrproxy.dll"},
+        /* the token broker's custom marshalers (objects handed to the TokenBroker service marshal themselves; the receiving
+           side creates the class named in the OBJREF, from the registry only on Win7: wxr sync): the WAM objects
+           (Web.Core.dll, also in TokenBroker.dll) and the credential vault's (vaultcli.dll) */
+        {{0xFE3C02B0, 0xB9FF, 0x4A45, {0xAE, 0x19, 0xE9, 0xA8, 0xD4, 0x89, 0x35, 0x11}},
+         L"Windows.Security.Authentication.Web.Core.dll"},
+        {{0xDB5286F5, 0xC166, 0x4032, {0x95, 0xE2, 0x70, 0xD6, 0x2C, 0x8D, 0x26, 0xDA}}, L"vaultcli.dll"},
+        {{0xA64CAF32, 0x08CD, 0x4054, {0xBF, 0xD5, 0x98, 0x3B, 0xED, 0xA9, 0x26, 0x4A}}, L"Windows.Security.Authentication.Web.Core.dll"},
+        {{0x2CD39202, 0x3A2F, 0x4935, {0x9A, 0x86, 0x65, 0xB9, 0x19, 0x91, 0x9A, 0x7F}}, L"Windows.Security.Authentication.Web.Core.dll"},
+        {{0x6B0182CC, 0x5D01, 0x4AA2, {0xB2, 0x95, 0xB9, 0x9C, 0x14, 0x51, 0xEC, 0xA0}}, L"Windows.Security.Authentication.Web.Core.dll"},
+        {{0x6B127DF8, 0xE5D6, 0x42CA, {0xB6, 0xA8, 0x2F, 0xDA, 0x5F, 0x7F, 0xAB, 0x17}}, L"Windows.Security.Authentication.Web.Core.dll"},
+        {{0x95CABCC9, 0xBC57, 0x4C12, {0xB8, 0xDF, 0xBA, 0x19, 0x32, 0x32, 0xAA, 0x01}}, L"vaultcli.dll"},
+        {{0xD593A7D5, 0x658F, 0x4FE1, {0x9D, 0x05, 0x0B, 0x13, 0xE1, 0x0D, 0x1A, 0x12}}, L"Windows.Security.Authentication.Web.Core.dll"},
+        /* the unmarshal class of a RandomAccessStreamReference that crosses processes (windows.storage.dll) */
+        {{0xCCC63AE1, 0x56A5, 0x4F9C, {0xAB, 0xE8, 0xE5, 0x56, 0x74, 0xF0, 0xC0, 0xA6}}, L"windows.storage.dll"},
+        /* the unmarshal class of an IBuffer that crosses processes (WinTypes.dll) */
+        {{0xF6C29334, 0x47DC, 0x4397, {0x91, 0x50, 0xF5, 0x49, 0xCF, 0x1D, 0x48, 0x61}}, L"WinTypes.dll"},
+        /* WebAccountProviderTriggerDetails (the factory that makes a background provider task's trigger details from the
+           serialized buffer; Windows' background broker creates it by CLSID) */
+        {{0x13847AF0, 0x912C, 0x470B, {0x87, 0xB7, 0x7F, 0xC3, 0x48, 0x3B, 0xD5, 0xF9}},
+         L"Windows.Security.Authentication.Web.Core.dll"},
         /* UIViewSettings for an HWND (IUIViewSettingsInterop::GetForWindow, Chromium's tablet-mode check): when this
            class is not registered, twinapi.appcore falls back to CoreWindow.GetForCurrentThread and dereferences the
            null it gets in a desktop app (Claude crashed on it) */
@@ -866,3 +898,7 @@ static PRoGet host_get(void)
     }
     return f;
 }
+
+
+
+

@@ -43,7 +43,20 @@ if ($Targets -contains 'launcher') {
   Run @('-Os','-s','-static','-Wall','-municode','-mwindows','-o',"$out\wxrhandler.exe","$src\launcher\wxrhandler.c")
 }
 if ($Targets -contains 'broker') {
-  Run (@('-O2','-w') + $RetailFlags + @('-o',"$out\wxrsvc.exe","$src\broker\wxrsvc.c",'-ldbghelp','-lole32','-loleaut32','-luuid'))
+  # the version resource (wlidsvc's user agent carries its host's file version)
+  New-Dirs "$W\obj"
+  & "$tc\windres.exe" "$src\broker\wxrsvc.rc" -O coff -o "$W\obj\wxrsvc_rc.o"
+  if ($LASTEXITCODE) { throw "windres failed" }
+  Run (@('-O2','-w') + $RetailFlags + @('-o',"$out\wxrsvc.exe","$src\broker\wxrsvc.c","$W\obj\wxrsvc_rc.o",'-ldbghelp','-lole32','-loleaut32','-luuid'))
+  New-Dirs "$out\msa"
+  Run @('-shared','-O2','-s','-w','-o',"$out\msa\OnDemandBrokerClient.dll","$src\msa\ondemand\ondemand.c",'-lole32')
+  Run @('-O2','-s','-w','-o',"$out\wxrbgtask.exe","$src\msa\ondemand\wxrbgtask.c",'-lole32','-luuid')
+# the Microsoft account sign-in window (WebView2: header and loader from deps\webview2sdk, NuGet Microsoft.Web.WebView2)
+$wv2 = "$deps\webview2sdk\pkg\build\native"
+if (Test-Path "$wv2\include\WebView2.h") {
+    Run @('-O2','-s','-w','-mwindows','-I',"$wv2\include",'-o',"$out\wxrmsaui.exe","$src\msa\ui\wxrmsaui.c",'-lole32','-luuid')
+    Copy-Item "$wv2\x64\WebView2Loader.dll" "$out\WebView2Loader.dll" -Force
+}
   $o = "$W\obj\wxrps"; New-Dirs $o
   # run in obj\wxrps with plain file names: widl names the generated symbols and the #include after them
   Push-Location $o
@@ -131,3 +144,4 @@ if ($Targets -contains 'package') {
   Write-Host "package: $pk ($n files, $mb MB)"
 }
 Write-Host 'build ok'
+

@@ -345,3 +345,74 @@ static HRESULT re_create(REFIID iid, void **ppv)
     re_rel(o);
     return hr;
 }
+
+/* CoGetCallContext (forced): ICallingProcessInfo {68C6A1B9} (Windows 8) on the context of an incoming COM call. Win7's
+   call context does not have it, so a server asking which process called it (Windows.AccountsControl.dll's
+   CallerIdentity, before it checks the caller's capabilities) failed with E_NOINTERFACE. Answered by a stand-in whose
+   OpenCallerProcessHandle (slot 3) opens the RPC client of the current call (I_RpcBindingInqLocalClientPID); where RPC
+   does not know it (a call dispatched to an STA), this process, logged: the layer's CapabilityCheck answers from no
+   token anyway. Without an incoming call, the real answer (RPC_E_CALL_COMPLETE) stands. */
+static const GUID g_iid_callingproc = {0x68C6A1B9, 0xDE39, 0x42C3, {0x8D, 0x28, 0xBF, 0x40, 0xA5, 0x12, 0x65, 0x41}};
+static HRESULT WINAPI cpi_qi(void *t, REFIID iid, void **o)
+{
+    static const GUID unk = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+    if (!o) {
+        return E_POINTER;
+    }
+    *o = IsEqualGUID(iid, &unk) || IsEqualGUID(iid, &g_iid_callingproc) ? t : NULL;
+    return *o ? S_OK : E_NOINTERFACE;
+}
+static ULONG WINAPI cpi_ref(void *t)
+{
+    (void)t;
+    return 1;
+}
+static HRESULT WINAPI cpi_open(void *t, DWORD access, HANDLE *out)
+{
+    typedef RPC_STATUS(RPC_ENTRY * PInqPid)(RPC_BINDING_HANDLE, unsigned long *);
+    static PInqPid inq;
+    unsigned long pid = 0;
+    (void)t;
+    if (!out) {
+        return E_POINTER;
+    }
+    if (!inq) {
+        inq = (PInqPid)GetProcAddress(GetModuleHandleA("rpcrt4.dll"), "I_RpcBindingInqLocalClientPID");
+    }
+    if (!inq || inq(NULL, &pid) != RPC_S_OK || !pid) {
+        static volatile LONG nl;
+        if (InterlockedIncrement(&nl) <= 5) {
+            slog("[com] ICallingProcessInfo: the calling process is not known here (STA dispatch): this process");
+        }
+        pid = GetCurrentProcessId();
+    }
+    if (!(*out = OpenProcess(access, FALSE, pid))) {
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+    return S_OK;
+}
+static const void *const vt_cpi[] = {cpi_qi, cpi_ref, cpi_ref, cpi_open};
+static const void *const *const g_cpi = vt_cpi;
+HRESULT WINAPI WxrCoGetCallContext(REFIID iid, void **out)
+{
+    typedef HRESULT(WINAPI * F)(REFIID, void **);
+    static F real;
+    HRESULT hr;
+    if (!real) {
+        real = (F)GetProcAddress(GetModuleHandleA("ole32.dll"), "CoGetCallContext");
+    }
+    if (!real) {
+        return E_NOTIMPL;
+    }
+    hr = real(iid, out);
+    if (hr == E_NOINTERFACE && out && IsEqualGUID(iid, &g_iid_callingproc)) {
+        IUnknown *ss = NULL;
+        static const GUID iid_ss = {0x0000013E, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}}; /* IServerSecurity */
+        if (SUCCEEDED(real(&iid_ss, (void **)&ss)) && ss) {
+            ss->lpVtbl->Release(ss);
+            *out = (void *)&g_cpi;
+            return S_OK;
+        }
+    }
+    return hr;
+}
