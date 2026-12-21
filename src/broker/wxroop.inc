@@ -31,7 +31,7 @@ static struct {
     char name[40];
 } g_tbt[TBT_MAX];
 static int g_tbt_n;
-static __thread struct {
+static __declspec(thread) struct {
     BYTE *rearm;
     BYTE *ret;
     BYTE retorig;
@@ -40,7 +40,7 @@ static __thread struct {
     ULONG_PTR a2, a4, a3;
     ULONG_PTR a7, a9; /* BCryptDecrypt: the output buffer (7th argument) and the result length pointer (9th) */
 } t_tbt_state[8];
-static __thread int t_tbt_depth;
+static __declspec(thread) int t_tbt_depth;
 static void tbt_poke(BYTE *p, BYTE v)
 {
     DWORD old;
