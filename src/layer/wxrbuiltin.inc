@@ -507,16 +507,32 @@ static const GUID bi_iid_act = {0x00000035, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}
 static const void *const *bi_cur_pool[8];
 /* each class instance = array of vtable pointers; the pointer handed out is the address of one slot.
    Windows.Networking.Connectivity.NetworkInformation (statics only): Calculator's converters subscribe
-   NetworkStatusChanged and ask GetInternetConnectionProfile; NULL = no Internet profile, so they take their offline
-   path. INetworkInformationStatics {5074F851} 6-13, ...Statics2 {459CED14} 6. */
-static HRESULT WINAPI bi_net_noprofile(void *t, void **o)
+   NetworkStatusChanged and ask GetInternetConnectionProfile. The profile comes from Windows 7's Network List Manager
+   (WxrInternetProfile in wxrstub.dll, rt_network.c); NULL = no Internet: Clock hid its sign-in behind "No internet
+   connection". INetworkInformationStatics {5074F851} 6-13, ...Statics2 {459CED14} 6. */
+static HRESULT WINAPI bi_net_profile(void *t, void **o)
 {
+    typedef HRESULT(WINAPI * PPROFILE)(void **);
+    static PPROFILE volatile get;
+    HRESULT hr = S_OK;
     (void)t;
-    slog("[net] NetworkInformation: no Internet connection profile reported");
-    if (o) {
-        *o = NULL;
+    if (!o) {
+        return E_POINTER;
     }
-    return S_OK;
+    *o = NULL;
+    if (!get) {
+        WCHAR p[MAX_PATH];
+        HMODULE m;
+        _snwprintf(p, MAX_PATH, L"%s\\wxrstub.dll", g_dir);
+        p[MAX_PATH - 1] = 0;
+        m = LoadLibraryW(p);
+        get = m ? (PPROFILE)GetProcAddress(m, "WxrInternetProfile") : NULL;
+    }
+    if (get) {
+        hr = get(o);
+    }
+    slog("[net] GetInternetConnectionProfile -> %s (0x%08lX)", *o ? "a profile" : "none", (unsigned long)hr);
+    return hr;
 }
 /* GetHostNames: an empty IVectorView<HostName> (no host names known). Unity reads it for its device name and threw
    on E_NOTIMPL. One static object; QI answers only the base interfaces (callers use the returned pointer as is). */
@@ -629,7 +645,7 @@ static HRESULT WINAPI bi_net_notimpl(void *t, void *a, void *b, void *c)
     (void)c;
     return E_NOTIMPL;
 }
-static const void *const vt_net1[] = {BI_BASE,        bi_net_notimpl, bi_net_noprofile, bi_net_notimpl, bi_net_hostnames,
+static const void *const vt_net1[] = {BI_BASE,        bi_net_notimpl, bi_net_profile, bi_net_notimpl, bi_net_hostnames,
                                       bi_net_notimpl, bi_net_notimpl, bi_add,           bi_noop};
 static const void *const vt_net2[] = {BI_BASE, bi_net_notimpl};
 static const GUID bi_iid_net1 = {0x5074F851, 0x950D, 0x4165, {0x9C, 0x15, 0x36, 0x56, 0x19, 0x48, 0x1E, 0xEA}},

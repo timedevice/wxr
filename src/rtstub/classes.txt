@@ -119,3 +119,10 @@ Windows.UI.ApplicationSettings.WebAccountProviderCommand
 Windows.UI.ApplicationSettings.WebAccountCommand
 # Win10 1803 app instancing: Windows App SDK's AppInstance.GetActivatedEventArgs asks it (packaged apps); stub = no activation args -> plain launch (WinUI 3 Gallery)
 Windows.ApplicationModel.AppInstance
+# the Internet connection profile, from Windows 7's Network List Manager (src\rt_network.c); the layer's built-in NetworkInformation hands it out
+~Windows.Networking.Connectivity.ConnectionProfile
+~Windows.Networking.Connectivity.ConnectionCost
+~Windows.Networking.Connectivity.NetworkAdapter
+~Windows.Networking.Connectivity.NetworkItem
+~Windows.Networking.Connectivity.NetworkSecuritySettings
+~Windows.Networking.Connectivity.DataPlanStatus
