@@ -449,6 +449,29 @@ __declspec(dllexport) HRESULT WINAPI IShellFolder_GetDisplayNameOf(void *sf, con
     }
     return hr;
 }
+/* IShellFolder_ParseDisplayName (shlwapi helper, unnamed ordinal on Win7): IShellFolder::ParseDisplayName with an
+   optional attributes argument. IShellItem2::Update parses the item again through it; without it every
+   GetBasicPropertiesAsync on a StorageFile kept answering the date and size the item was created with. slot 3 */
+__declspec(dllexport) HRESULT WINAPI IShellFolder_ParseDisplayName(void *sf, HWND hwnd, void *bind_ctx, WCHAR *name,
+                                                                   ULONG *eaten, void **pidl, ULONG *attrs)
+{
+    typedef HRESULT(STDMETHODCALLTYPE * F)(void *, HWND, void *, WCHAR *, ULONG *, void **, ULONG *);
+    ULONG none = 0;
+    if (!sf || !pidl) {
+        return E_INVALIDARG;
+    }
+    *pidl = NULL;
+    return WXR_SLOT(sf, 3, F)(sf, hwnd, bind_ctx, name, eaten, pidl, attrs ? attrs : &none);
+}
+/* PathFileExistsAndAttributesW (shlwapi, unnamed ordinal on Win7) */
+__declspec(dllexport) BOOL WINAPI PathFileExistsAndAttributesW(const WCHAR *path, DWORD *attrs)
+{
+    DWORD a = path ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+    if (attrs) {
+        *attrs = a;
+    }
+    return a != INVALID_FILE_ATTRIBUTES;
+}
 /* SetThreadpoolTimer: Win10 rtworkq arms timers with msWindowLength 0xFFFFFFFF, which Win7 takes as coalescing
    tolerance and postpones indefinitely (the audio renderer never refilled). Windows above 1 s are dropped to 0. */
 static BOOL tp_wait_skipped(void);
