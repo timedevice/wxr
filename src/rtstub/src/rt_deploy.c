@@ -1,4 +1,5 @@
-/* rt_deploy.c - Windows.Management.Deployment: installing a package FILE (App Installer, any app using PackageManager.AddPackage*).
+/* rt_deploy.c - Windows.Management.Deployment: installing a package FILE (App Installer, any app using PackageManager.AddPackage*)
+ * and removing a package (the Store's "Uninstall").
  *
  * Win10's PackageManager hands the file to AppXSvc (RPC), which Win7 lacks. Here the install is a child process of the WXR deployment
  * engine:   <root>\Layer\wxrpkg.exe add "<package>" [--dependency "<file>"]... [--force-update]
@@ -7,6 +8,8 @@
  *
  *   IPackageManager9.AddPackageByUriAsync(Uri, AddPackageOptions)   App Installer's path (it creates AddPackageOptions first)
  *   IPackageManager.AddPackageAsync(Uri, IIterable<Uri> deps, DeploymentOptions)   the classic overload
+ *   IPackageManager.RemovePackageAsync(fullName), IPackageManager2.RemovePackageAsync(fullName, RemovalOptions)
+ *                      <root>\Layer\wxrpkg.exe remove "<fullName>" [--preserve-data]
  *   AddPackageOptions: flags kept per object; DependencyPackageUris is ONE vector per options object (the generated getter gave a new
  *                      empty vector on every call, so the caller's Append went nowhere)
  *   DeploymentResult: ErrorText / ExtendedErrorCode / ActivityId / IsRegistered from the run
@@ -16,6 +19,7 @@
 #include <stdio.h>
 
 #define ERROR_INSTALL_FAILED_ 15603 /* HRESULT_FROM_WIN32 -> 0x80073CF3, what AppXSvc reports for a failed install */
+#define ERROR_REMOVE_FAILED_  15610 /* 0x80073CFA, the same for a failed removal */
 static const GUID IID_IUriRuntimeClass_ = {
         0x9E365E57, 0x48B2, 0x4160, {0x95, 0x6F, 0xC7, 0x38, 0x51, 0x20, 0xBB, 0xFC}};
 
@@ -224,11 +228,12 @@ HRESULT STDMETHODCALLTYPE S_IDeploymentResult2_get_IsRegistered(void *This, void
     return S_OK;
 }
 
-/* ---- the install: wxrpkg add on a worker thread ---- */
+/* ---- the install or removal: wxrpkg on a worker thread ---- */
 typedef struct {
     void *op;
     WCHAR cmd[8192];
     WCHAR what[MAX_PATH];
+    int remove;
 } Job;
 static DWORD WINAPI job_thread(void *p)
 {
@@ -301,11 +306,11 @@ done:
         CloseHandle(wr);
     }
     if (code == 0) {
-        res = new_result(S_OK, 1, NULL);
-        rt_log("deploy: %ls installed", j->what);
+        res = new_result(S_OK, !j->remove, NULL);
+        rt_log("deploy: %ls %s", j->what, j->remove ? "removed" : "installed");
         rt_async_complete(j->op, (IUnknown *)res, NULL, 0);
     } else {
-        HRESULT hr = HRESULT_FROM_WIN32(ERROR_INSTALL_FAILED_);
+        HRESULT hr = HRESULT_FROM_WIN32(j->remove ? ERROR_REMOVE_FAILED_ : ERROR_INSTALL_FAILED_);
         if (!err[0]) {
             _snwprintf(err, 512, L"The WXR deployment engine failed (exit code %lu).", code);
         }
@@ -320,16 +325,36 @@ done:
     HeapFree(GetProcessHeap(), 0, j);
     return 0;
 }
+static HRESULT start_job(const RtAsync *a, Job *j, void **out)
+{
+    HANDLE th;
+    if (!(j->op = rt_new_async_pending(a))) {
+        HeapFree(GetProcessHeap(), 0, j);
+        return E_OUTOFMEMORY;
+    }
+    rt_AddRef(j->op);
+    /* one reference for the caller, one for the worker */
+    *out = j->op;
+    if (!(th = CreateThread(NULL, 0, job_thread, j, 0, NULL))) {
+        rt_async_fail(j->op, E_FAIL, NULL);
+        rt_Release(j->op);
+        HeapFree(GetProcessHeap(), 0, j);
+        return S_OK;
+    }
+    CloseHandle(th);
+    return S_OK;
+}
+#define DEPLOY_OP                                                                \
+    "Windows.Foundation.IAsyncOperationWithProgress`2<Windows.Management.Deployment." \
+    "DeploymentResult,Windows.Management.Deployment.DeploymentProgress>"
 /* starts the install; deps = the dependency files (already paths), n of them */
 static HRESULT start_add(IUnknown *uri, WCHAR deps[][MAX_PATH], int ndeps, int force, void **out)
 {
-    const RtAsync *a = rt_async_named("Windows.Foundation.IAsyncOperationWithProgress`2<Windows.Management.Deployment."
-                                      "DeploymentResult,Windows.Management.Deployment.DeploymentProgress>");
+    const RtAsync *a = rt_async_named(DEPLOY_OP);
     WCHAR path[MAX_PATH];
     Job *j;
     int i;
     size_t len;
-    HANDLE th;
     if (!out) {
         return E_POINTER;
     }
@@ -351,23 +376,43 @@ static HRESULT start_add(IUnknown *uri, WCHAR deps[][MAX_PATH], int ndeps, int f
     if (force && len < 8100) {
         len += _snwprintf(j->cmd + len, 8192 - len, L" --force-update");
     }
-    if (!(j->op = rt_new_async_pending(a))) {
-        HeapFree(GetProcessHeap(), 0, j);
+    return start_job(a, j, out);
+}
+static HRESULT start_remove(const WCHAR *full, int preserve, void **out)
+{
+    const RtAsync *a = rt_async_named(DEPLOY_OP);
+    Job *j;
+    if (!out) {
+        return E_POINTER;
+    }
+    *out = NULL;
+    if (!a) {
+        return E_NOTIMPL;
+    }
+    /* the name goes on a command line */
+    if (!full[0] || lstrlenW(full) >= MAX_PATH || wcspbrk(full, L"\"\\/ ")) {
+        return E_INVALIDARG;
+    }
+    if (!(j = (Job *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *j))) {
         return E_OUTOFMEMORY;
     }
-    rt_AddRef(j->op);
-    /* one reference for the caller, one for the worker */
-    *out = j->op;
-    if (!(th = CreateThread(NULL, 0, job_thread, j, 0, NULL))) {
-        rt_async_fail(j->op, E_FAIL, NULL);
-        rt_Release(j->op);
-        HeapFree(GetProcessHeap(), 0, j);
-        return S_OK;
-    }
-    CloseHandle(th);
-    return S_OK;
+    j->remove = 1;
+    lstrcpynW(j->what, full, MAX_PATH);
+    _snwprintf(j->cmd, 8192, L"wxrpkg.exe remove \"%s\"%s", full, preserve ? L" --preserve-data" : L"");
+    return start_job(a, j, out);
 }
 
+HRESULT STDMETHODCALLTYPE S_IPackageManager_RemovePackageAsync(void *This, void *fullName, void *out)
+{
+    (void)This;
+    return start_remove(raw(fullName), 0, (void **)out);
+}
+HRESULT STDMETHODCALLTYPE S_IPackageManager2_RemovePackageAsync(void *This, void *fullName, void *options, void *out)
+{
+    (void)This;
+    return start_remove(raw(fullName), ((UINT_PTR)options & 0x1000) != 0 /* RemovalOptions.PreserveApplicationData */,
+                        (void **)out);
+}
 /* IPackageManager9.AddPackageByUriAsync(Uri packageUri, AddPackageOptions options) */
 HRESULT STDMETHODCALLTYPE S_IPackageManager9_AddPackageByUriAsync(void *This, void *uri, void *options, void *out)
 {

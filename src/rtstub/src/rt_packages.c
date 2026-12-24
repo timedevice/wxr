@@ -317,6 +317,48 @@ static HRESULT find_full(const WCHAR *full, void **out)
     rt_log("PackageManager.FindPackage(%ls) -> %s", full, *out ? "found" : "none");
     return S_OK; /* not found = null, as on Windows */
 }
+/* a Package for a full name (Name_Version_Architecture_ResourceId_PublisherId): the installed one's record, or, for one
+   that is gone (PackageCatalog's "uninstalled" event), what the name itself says */
+HRESULT rt_package_from_name(void *full, void *family, int type, void **out)
+{
+    WCHAR root[MAX_PATH], buf[200], *part[5], *p;
+    PkgRec r;
+    int i;
+    if (!out) {
+        return E_POINTER;
+    }
+    *out = NULL;
+    classes();
+    if (wxr_root(root) && load_rec(root, raw(full), &r)) {
+        load_display(root, &r);
+    } else {
+        lstrcpynW(buf, raw(full), 200);
+        for (i = 0, p = buf; i < 5; i++) {
+            part[i] = p;
+            p = i < 4 ? wcschr(p, L'_') : NULL;
+            if (i < 4 && !p) {
+                return E_INVALIDARG;
+            }
+            if (p) {
+                *p++ = 0;
+            }
+        }
+        memset(&r, 0, sizeof r);
+        lstrcpynW(r.name, part[0], 128);
+        lstrcpynW(r.display, part[0], 128);
+        lstrcpynW(r.version, part[1], 40);
+        lstrcpynW(r.arch, part[2], 12);
+        lstrcpynW(r.resid, part[3], 64);
+        lstrcpynW(r.pubid, part[4], 16);
+        lstrcpynW(r.full, raw(full), 200);
+        lstrcpynW(r.family, raw(family), 150);
+        r.framework = type == PT_FRAMEWORK;
+        r.resource = type == PT_RESOURCE;
+    }
+    *out = new_with_rec(g_cls_pkg, &r);
+    rt_log("Package for %ls (%s)", r.full, r.path[0] ? "installed" : "from its name");
+    return *out ? S_OK : E_OUTOFMEMORY;
+}
 #define DEFAULT_TYPES (PT_MAIN | PT_FRAMEWORK) /* what the overloads without PackageTypes return */
 #define U32(a)        ((UINT32)(UINT_PTR)(a))
 HRESULT STDMETHODCALLTYPE S_IPackageManager_FindPackages(void *This, void **out)

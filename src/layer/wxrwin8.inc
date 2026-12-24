@@ -439,10 +439,14 @@ typedef struct AgRef_ {
     IGlobalInterfaceTable *git;
 } AgRef;
 static const GUID IID_IAgileRef_ = {0xC03F6A43, 0x65A4, 0x9818, {0x98, 0x7E, 0xE0, 0xB8, 0x10, 0xD2, 0xA6, 0xF2}};
+/* IAgileObject: an agile reference is itself agile. Without it CsWinRT ties the reference to the thread that made it and,
+   on another thread, makes an agile reference to the reference, and so on until the stack overflows (the Store, going
+   back from a product page; COM swallowed the overflow and the next garbage collection hit the moved guard page). */
 static HRESULT WINAPI agr_QI(AgRef *a, REFIID iid, void **o)
 {
-    static const GUID iu = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
-    if (!memcmp(iid, &iu, sizeof iu) || !memcmp(iid, &IID_IAgileRef_, sizeof iu)) {
+    static const GUID iu = {0, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}},
+                      agile = {0x94EA2B94, 0xE9CC, 0x49E0, {0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90}};
+    if (!memcmp(iid, &iu, sizeof iu) || !memcmp(iid, &IID_IAgileRef_, sizeof iu) || !memcmp(iid, &agile, sizeof iu)) {
         *o = a;
         InterlockedIncrement(&a->ref);
         return S_OK;

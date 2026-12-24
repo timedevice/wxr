@@ -79,6 +79,7 @@ void *rt_hstring(const WCHAR *s);      /* new HSTRING (NULL on failure) */
 int rt_class_index(const WCHAR *name); /* g_rtclass index, -1 if absent */
 /* src/rt_extra.c: interop interfaces of factories */
 HRESULT rt_extra_factory_qi(const WCHAR *cls, REFIID iid, void **out);
+HRESULT rt_package_from_name(void *full, void *family, int type, void **out); /* rt_packages.c; HSTRINGs */
 /* generated: g_rtcoll_names / g_rtasync_names, by type name e.g.
    "Windows.Foundation.Collections.IVectorView`1<Windows.Storage.StorageFile>" */
 typedef struct {

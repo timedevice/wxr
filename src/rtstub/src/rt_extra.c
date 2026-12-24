@@ -102,6 +102,18 @@ static HRESULT STDMETHODCALLTYPE si_GetForWindow(void *This, HWND wnd, REFIID ii
 }
 static const void *const si_vt[] = {(void *)si_QI,      (void *)si_AddRef,   (void *)si_Release,     (void *)si_GetIids,
                                     (void *)si_GetName, (void *)si_GetTrust, (void *)si_GetForWindow};
+/* Windows.ApplicationModel.Package's internal factory (Windows.ApplicationModel.dll's PackageUtility::CreatePackage): slot 6
+   makes a Package from its parts. The full and family names say all of them. */
+static HRESULT STDMETHODCALLTYPE pf_Create(void *This, void *name, UINT64 version, int arch, void *resource_id,
+                                           void *publisher, void *publisher_id, void *full, void *family, void *h1,
+                                           void *h2, int type, int flags, BYTE b, void **out)
+{
+    (void)This, (void)name, (void)version, (void)arch, (void)resource_id, (void)publisher, (void)publisher_id;
+    (void)h1, (void)h2, (void)flags, (void)b;
+    return rt_package_from_name(full, family, type, out);
+}
+static const void *const pf_vt[] = {(void *)si_QI,      (void *)si_AddRef,   (void *)si_Release, (void *)si_GetIids,
+                                    (void *)si_GetName, (void *)si_GetTrust, (void *)pf_Create};
 static Interop g_interop[] = {
         /* ISystemMediaTransportControlsInterop */
         {si_vt,
@@ -112,6 +124,10 @@ static Interop g_interop[] = {
         {si_vt,
          L"Windows.ApplicationModel.UserActivities.UserActivityRequestManager",
          {0xdd69f876, 0x9699, 0x4715, {0x90, 0x95, 0xe3, 0x7e, 0xa3, 0x0d, 0xfa, 0x1b}},
+         NULL},
+        {pf_vt,
+         L"Windows.ApplicationModel.Package",
+         {0xc96c0a34, 0x989b, 0x4907, {0x92, 0xba, 0x99, 0x6b, 0x8c, 0x0f, 0x2c, 0x96}},
          NULL},
 };
 

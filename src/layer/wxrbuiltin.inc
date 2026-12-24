@@ -851,7 +851,9 @@ static const GUID bi_iid_sr_user = {0x84103CCB, 0x2FD7, 0x4D6C, {0x96, 0x2E, 0x5
                   bi_iid_sr_ext = {0xB94B62A2, 0x4012, 0x4B7E, {0xA3, 0x95, 0xF2, 0x1C, 0xC6, 0x65, 0xFD, 0x12}};
 /* Windows.Internal.StateRepository.Package statics {0450CE77} slot 52: (user, package full name) -> package. Asked by an
    app's Windows.Security.Authentication.Web.Core (CWebTokenRequestResultOperation, IsCallerMUMA) for the caller's own
-   package; it then reads package slot 155 (2 = a multi-user app). Answered with the provider's package object. */
+   package; it then reads package slot 155 (2 = a multi-user app). Answered with the provider's package object.
+   Windows.ApplicationModel.dll asks too, for the Package of a PackageCatalog event: "not found" there, and it makes the
+   Package from its name (the rtstub's internal Package factory, rt_extra.c), as Windows does for a removed one. */
 static HRESULT WINAPI bi_sr_pkg_find(void *t, void *user, void *name, void **o)
 {
     (void)t;
@@ -859,6 +861,17 @@ static HRESULT WINAPI bi_sr_pkg_find(void *t, void *user, void *name, void **o)
     slog("[act] StateRepository: package %ls", hs_raw(name) ? hs_raw(name) : L"");
     if (!o) {
         return E_POINTER;
+    }
+    *o = NULL;
+    {
+        HMODULE m = NULL;
+        WCHAR path[MAX_PATH] = L"", *file;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)__builtin_return_address(0), &m);
+        if (m && GetModuleFileNameW(m, path, MAX_PATH) && (file = wcsrchr(path, '\\')) != NULL &&
+            !_wcsicmp(file + 1, L"Windows.ApplicationModel.dll")) {
+            return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        }
     }
     *o = &g_spyobj[2];
     return S_OK;

@@ -1427,6 +1427,7 @@ static void make_data_dirs(const WCHAR *family)
         mkdirs(p);
     }
 }
+#include "notify.inc" /* PackageCatalog events */
 static void gc_store(void);
 static int unregister_pkg(const WCHAR *full, int delete_data);
 #define MAXB 256
@@ -1851,6 +1852,7 @@ static int cmd_add(WCHAR **paths, int npaths, WCHAR **dpaths, int ndpaths, int f
         if (p->skip) {
             continue;
         }
+        notify_packages('C', p->fullname, p->framework ? 2 : p->resource ? 4 : 1);
         user_set(g_user, p->fullname, 1);
         if (!p->framework && !p->resource) {
             make_data_dirs(p->family);
@@ -1877,6 +1879,12 @@ static int cmd_add(WCHAR **paths, int npaths, WCHAR **dpaths, int ndpaths, int f
         }
         if (app) {
             st_shell_sync();
+        }
+        for (i = 0; i < no; i++) {
+            Pkg *p = &b[order[i]];
+            if (!p->skip) {
+                notify_packages('D', p->fullname, p->framework ? 2 : p->resource ? 4 : 1);
+            }
         }
     }
     rc = 0;
@@ -1989,6 +1997,7 @@ static void gc_store(void)
 }
 static int cmd_remove(const WCHAR *full, int preserve)
 {
+    int type;
     WCHAR fw[8], *l, *s;
     if (!user_has(g_user, full)) {
         err(L"%ls is not installed for %ls", full, g_user);
@@ -2007,9 +2016,12 @@ static int cmd_remove(const WCHAR *full, int preserve)
         free(l);
     }
     info(L"Removing %ls", full);
+    type = !wcscmp(fw, L"True") ? 2 : 1;
+    notify_packages('G', full, type); /* while the package can still be looked up */
     unregister_pkg(full, !preserve);
     gc_store();
     st_shell_sync(); /* its Start menu entries go with it */
+    notify_packages('H', full, type);
     info(L"Removed %ls", full);
     return 0;
 }

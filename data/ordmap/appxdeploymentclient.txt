@@ -1,0 +1,4 @@
+39 RegisterNotificationForUser
+40 UnregisterNotificationForUser
+41 GetNotificationPayloadForUser
+47 CheckComCallerHasCapabilities

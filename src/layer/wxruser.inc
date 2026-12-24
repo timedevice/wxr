@@ -152,8 +152,15 @@ LONG WINAPI WxrRegOpenKeyW(HKEY root, LPCWSTR sub, PHKEY out)
 LONG WINAPI WxrRegCreateKeyExW(HKEY root, LPCWSTR sub, DWORD res, LPWSTR cls, DWORD opt, REGSAM sam,
                                const SECURITY_ATTRIBUTES *sa, PHKEY out, LPDWORD disp)
 {
-    LONG r = RegCreateKeyExW(root, sub, res, cls, opt, sam, (SECURITY_ATTRIBUTES *)sa, out, disp);
+    LONG r;
     WCHAR p[512];
+    /* a package notification queue (wxrpkgnotify.inc) is always in the overlay: an elevated app would create, and watch, an
+       empty one in the real HKLM */
+    if (root == HKEY_LOCAL_MACHINE && sub && !_wcsnicmp(sub, DEPLOY_KEY, sizeof DEPLOY_KEY / sizeof(WCHAR) - 1)) {
+        r = ERROR_ACCESS_DENIED;
+    } else {
+        r = RegCreateKeyExW(root, sub, res, cls, opt, sam, (SECURITY_ATTRIBUTES *)sa, out, disp);
+    }
     if (r != ERROR_ACCESS_DENIED || root != HKEY_LOCAL_MACHINE || !sub || !*sub || lstrlenW(sub) > 470) {
         return r;
     }

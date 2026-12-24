@@ -238,6 +238,42 @@ static void log_frames(const char *tag, int skip)
         slog("[%s]   #%u %s+0x%llx", tag, i, nm, (unsigned long long)((char *)fr[i] - (char *)m));
     }
 }
+#ifndef WXR_RETAIL
+/* WXR_CRASHDUMP=<folder>: a dump of the process at its fail-fast (memory, so it holds whatever the app does) */
+static void failfast_dump(PEXCEPTION_RECORD r, PCONTEXT c)
+{
+    typedef BOOL(WINAPI * PDump)(HANDLE, DWORD, HANDLE, int, void *, void *, void *);
+#pragma pack(push, 4)
+    struct {
+        DWORD tid;
+        EXCEPTION_POINTERS *ep;
+        BOOL client;
+    } x;
+#pragma pack(pop)
+    EXCEPTION_POINTERS ep;
+    WCHAR dir[MAX_PATH], f[MAX_PATH];
+    HANDLE h;
+    PDump p;
+    ep.ExceptionRecord = r;
+    ep.ContextRecord = c;
+    x.tid = GetCurrentThreadId();
+    x.ep = &ep;
+    x.client = FALSE;
+    if (!GetEnvironmentVariableW(L"WXR_CRASHDUMP", dir, MAX_PATH) ||
+        _snwprintf(f, MAX_PATH, L"%ls\\wxr_%lu.dmp", dir, GetCurrentProcessId()) < 0 ||
+        !(p = (PDump)GetProcAddress(LoadLibraryA("dbghelp.dll"), "MiniDumpWriteDump"))) {
+        return;
+    }
+    h = CreateFileW(f, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        /* data segments, private read/write memory, memory map, thread times */
+        BOOL ok = p(GetCurrentProcess(), GetCurrentProcessId(), h, 0x1 | 0x200 | 0x800 | 0x1000, r && c ? &x : NULL,
+                    NULL, NULL);
+        slog("[failfast] dump %ls -> %d (%lu)", f, ok, ok ? 0 : GetLastError());
+        CloseHandle(h);
+    }
+}
+#endif
 __declspec(dllexport) VOID WINAPI RaiseFailFastException(PEXCEPTION_RECORD r, PCONTEXT c, DWORD flags)
 {
     typedef VOID(WINAPI * F)(PEXCEPTION_RECORD, PCONTEXT, DWORD);
@@ -251,6 +287,9 @@ __declspec(dllexport) VOID WINAPI RaiseFailFastException(PEXCEPTION_RECORD r, PC
     if (!g_failfast_noted) {
         crash_note("fail-fast (RaiseFailFastException), code", r ? (HRESULT)r->ExceptionCode : 0, 0);
     }
+#ifndef WXR_RETAIL
+    failfast_dump(r, c);
+#endif
     if (f) {
         f(r, c, flags);
     }

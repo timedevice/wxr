@@ -204,6 +204,7 @@ static void obj_type_name(HANDLE h, char *out, size_t n);
 #include "wxrntdll.inc"
 #include "wxrdevquery.inc"
 #include "wxrapisets.inc"
+#include "wxrpkgnotify.inc" /* PackageCatalog events */
 #include "wxruser.inc"
 #include "wxrcom.inc"
 #include "wxrwinacct.inc" /* the account Windows was signed in with */

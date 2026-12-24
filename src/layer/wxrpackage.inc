@@ -196,7 +196,7 @@ static int ent_from_manifest(PKGENT_ *e, const char *buf, const WCHAR *dir)
     e->v[1] = (USHORT)bld;
     e->v[2] = (USHORT)min;
     e->v[3] = (USHORT)maj;
-    e->arch = 9;
+    e->arch = 11; /* neutral, what a manifest without the attribute means */
     if (xml_attr(id, "ProcessorArchitecture", a, sizeof a)) {
         if (!_stricmp(a, "x86")) {
             e->arch = 0;
@@ -204,8 +204,8 @@ static int ent_from_manifest(PKGENT_ *e, const char *buf, const WCHAR *dir)
             e->arch = 5;
         } else if (!_stricmp(a, "arm64")) {
             e->arch = 12;
-        } else if (!_stricmp(a, "neutral")) {
-            e->arch = 11;
+        } else if (!_stricmp(a, "x64")) {
+            e->arch = 9;
         }
     }
     if (!e->name[0] || !e->publisher[0] || !pkg_publisher_id(e->publisher, e->pubid)) {
