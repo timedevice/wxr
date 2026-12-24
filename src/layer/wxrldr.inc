@@ -138,6 +138,8 @@ static const char *const g_wxr_apisib[][2] = {
         {"ext-ms-win-msa-user-l1-1-1.dll", "msauserext.dll"},
         {"ext-ms-win-msa-ui-l1-1-0.dll", "msauserext.dll"},
         {"api-ms-win-shell-namespace-l1-1-0.dll", "windows.storage.dll"},
+        /* CStorageItem_GetValidatedStorageItemObject: efswrt.dll takes a StorageFile apart with it */
+        {"ext-ms-win-winrt-storage-l1-1-0.dll", "windows.storage.dll"},
         /* the resource-manager apiset forwards to MrmCoreR's export: a logging thunk turned resource references into
            empty strings */
         {"ext-ms-win-mrmcorer-resmanager-l1-1-0.dll", "mrmcorer.dll"},
