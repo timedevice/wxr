@@ -45,7 +45,7 @@ Installed apps appear in the Start menu under **WXR**. **WXR > Tools** has **Uni
 | WinUI 3 Gallery | Functional for a large number of controls. |
 | Notepad (Windows 11) | Fully functional excluding AI tools and logging in; can have rendering bugs. |
 | App Installer | Installs .msix / .appxbundle files. |
-| Minecraft for Windows (Bedrock) | Playable with keyboard and mouse. No audio, internet connections, logging in or controllers; it runs as a trial. It cannot be installed from the Store. Add it with `wxrpkg add` from an existing installation (the XboxGames folder of a Windows 10 PC), with the GDK component installed. |
+| Minecraft for Windows (Bedrock) | Playable with keyboard and mouse. No internet connections, logging in or controllers; it runs as a trial. It cannot be installed from the Store. Add it with `wxrpkg add` from an existing installation (the XboxGames folder of a Windows 10 PC), with the GDK component installed. |
 
 ![Showcase](docs/images/showcaseimage1.png)
 
