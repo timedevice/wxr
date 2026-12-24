@@ -70,6 +70,7 @@ extern HRESULT STDMETHODCALLTYPE dcV_SetClipObject();
 extern HRESULT STDMETHODCALLTYPE dcV_SetClipRect();
 extern HRESULT STDMETHODCALLTYPE dcV_SetContent();
 extern HRESULT STDMETHODCALLTYPE dcV_SetHeight();
+extern HRESULT STDMETHODCALLTYPE dcV_SetInput();
 extern HRESULT STDMETHODCALLTYPE dcV_SetOffsetX();
 extern HRESULT STDMETHODCALLTYPE dcV_SetOffsetXAnim();
 extern HRESULT STDMETHODCALLTYPE dcV_SetOffsetY();
@@ -181,7 +182,6 @@ static HRESULT STDMETHODCALLTYPE dcstub_Vis_26(void *This) { (void)This; return 
 static HRESULT STDMETHODCALLTYPE dcstub_Vis_27(void *This) { (void)This; return dc_stub("Vis", 27, "SetOffsetZAnim", S_OK); }
 static HRESULT STDMETHODCALLTYPE dcstub_Vis_28(void *This) { (void)This; return dc_stub("Vis", 28, "SetOffsetZ", S_OK); }
 static HRESULT STDMETHODCALLTYPE dcstub_Vis_34(void *This) { (void)This; return dc_stub("Vis", 34, "SetTransformMode", S_OK); }
-static HRESULT STDMETHODCALLTYPE dcstub_Vis_35(void *This) { (void)This; return dc_stub("Vis", 35, "SetInput", S_OK); }
 static HRESULT STDMETHODCALLTYPE dcstub_Vis_38(void *This) { (void)This; return dc_stub("Vis", 38, "Slot38", S_OK); }
 static HRESULT STDMETHODCALLTYPE dcstub_Vis_39(void *This) { (void)This; return dc_stub("Vis", 39, "Slot39", S_OK); }
 static HRESULT STDMETHODCALLTYPE dcstub_Vis_40(void *This) { (void)This; return dc_stub("Vis", 40, "Slot40", S_OK); }
@@ -193,7 +193,7 @@ static HRESULT STDMETHODCALLTYPE dcstub_Vis_47(void *This) { (void)This; return 
 static HRESULT STDMETHODCALLTYPE dcstub_Vis_48(void *This) { (void)This; return dc_stub("Vis", 48, "Slot48", S_OK); }
 static HRESULT STDMETHODCALLTYPE dcstub_Vis_50(void *This) { (void)This; return dc_stub("Vis", 50, "Slot50", S_OK); }
 static HRESULT STDMETHODCALLTYPE dcstub_Vis_51(void *This) { (void)This; return dc_stub("Vis", 51, "Slot51", S_OK); }
-const void *const DCVT_Vis[] = { (void *)hv_QI, (void *)hv_AddRef, (void *)hv_Release, (void *)dcV_SetOffsetXAnim, (void *)dcV_SetOffsetX, (void *)dcV_SetOffsetYAnim, (void *)dcV_SetOffsetY, (void *)dcV_SetTransformObject, (void *)dcV_SetTransformMatrix, (void *)dcV_SetTransformParent, (void *)dcstub_Vis_10, (void *)dcstub_Vis_11, (void *)dcV_SetBorderMode, (void *)dcV_SetClipObject, (void *)dcV_SetClipRect, (void *)dcV_SetContent, (void *)dcV_AddVisual, (void *)dcV_RemoveVisual, (void *)dcV_RemoveAllVisuals, (void *)dcstub_Vis_19, (void *)dcstub_Vis_20, (void *)dcstub_Vis_21, (void *)dcstub_Vis_22, (void *)dcstub_Vis_23, (void *)dcstub_Vis_24, (void *)dcstub_Vis_25, (void *)dcstub_Vis_26, (void *)dcstub_Vis_27, (void *)dcstub_Vis_28, (void *)dcV_SetOpacity, (void *)dcV_SetOpacityAnim, (void *)dcV_SetTransform3D, (void *)dcV_SetTransform3DMatrix, (void *)dcV_SetVisible, (void *)dcstub_Vis_34, (void *)dcstub_Vis_35, (void *)dcV_SetWidth, (void *)dcV_SetHeight, (void *)dcstub_Vis_38, (void *)dcstub_Vis_39, (void *)dcstub_Vis_40, (void *)dcstub_Vis_41, (void *)dcstub_Vis_42, (void *)dcstub_Vis_43, (void *)dcV_GetVisualCollection, (void *)dcV_RealClose, (void *)dcstub_Vis_46, (void *)dcstub_Vis_47, (void *)dcstub_Vis_48, (void *)dcV_SetTransformParent2, (void *)dcstub_Vis_50, (void *)dcstub_Vis_51 };
+const void *const DCVT_Vis[] = { (void *)hv_QI, (void *)hv_AddRef, (void *)hv_Release, (void *)dcV_SetOffsetXAnim, (void *)dcV_SetOffsetX, (void *)dcV_SetOffsetYAnim, (void *)dcV_SetOffsetY, (void *)dcV_SetTransformObject, (void *)dcV_SetTransformMatrix, (void *)dcV_SetTransformParent, (void *)dcstub_Vis_10, (void *)dcstub_Vis_11, (void *)dcV_SetBorderMode, (void *)dcV_SetClipObject, (void *)dcV_SetClipRect, (void *)dcV_SetContent, (void *)dcV_AddVisual, (void *)dcV_RemoveVisual, (void *)dcV_RemoveAllVisuals, (void *)dcstub_Vis_19, (void *)dcstub_Vis_20, (void *)dcstub_Vis_21, (void *)dcstub_Vis_22, (void *)dcstub_Vis_23, (void *)dcstub_Vis_24, (void *)dcstub_Vis_25, (void *)dcstub_Vis_26, (void *)dcstub_Vis_27, (void *)dcstub_Vis_28, (void *)dcV_SetOpacity, (void *)dcV_SetOpacityAnim, (void *)dcV_SetTransform3D, (void *)dcV_SetTransform3DMatrix, (void *)dcV_SetVisible, (void *)dcstub_Vis_34, (void *)dcV_SetInput, (void *)dcV_SetWidth, (void *)dcV_SetHeight, (void *)dcstub_Vis_38, (void *)dcstub_Vis_39, (void *)dcstub_Vis_40, (void *)dcstub_Vis_41, (void *)dcstub_Vis_42, (void *)dcstub_Vis_43, (void *)dcV_GetVisualCollection, (void *)dcV_RealClose, (void *)dcstub_Vis_46, (void *)dcstub_Vis_47, (void *)dcstub_Vis_48, (void *)dcV_SetTransformParent2, (void *)dcstub_Vis_50, (void *)dcstub_Vis_51 };
 static HRESULT STDMETHODCALLTYPE dcstub_Vis3_10(void *This) { (void)This; return dc_stub("Vis3", 10, "SetEffect", S_OK); }
 static HRESULT STDMETHODCALLTYPE dcstub_Vis3_11(void *This) { (void)This; return dc_stub("Vis3", 11, "SetBitmapInterpolationMode", S_OK); }
 static HRESULT STDMETHODCALLTYPE dcstub_Vis3_19(void *This) { (void)This; return dc_stub("Vis3", 19, "SetCompositeMode", S_OK); }

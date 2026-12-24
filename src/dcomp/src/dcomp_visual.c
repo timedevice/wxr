@@ -15,6 +15,10 @@ int dc_visual_free(Visual *v)
 {
     DcVis *x = v->dcx;
     dc_note_visual(v, 0);
+    if (v->dragsink) {
+        v->dragsink = 0;
+        InterlockedDecrement(&g_dc_dragsinks);
+    }
     if (!x) {
         return 0;
     }
@@ -898,6 +902,21 @@ HRESULT STDMETHODCALLTYPE dcV_SetVisible(void *This, BOOL v)
     INVALIDATE(OBJ_OF(This));
     return S_OK;
 }
+/* SetInput(input sink or NULL). The one caller is twinapi.appcore's CoreApplicationViewTitleBar, for the element an app
+   gives to Window.SetTitleBar: on Windows 10 the sink routes that visual's input to the window frame, so it drags the
+   window, and whatever is drawn over it keeps its own input. Asked by WxrDcomp_DragHitTest. */
+LONG g_dc_dragsinks;
+HRESULT STDMETHODCALLTYPE dcV_SetInput(void *This, HANDLE sink)
+{
+    Visual *v = VIS(This);
+    BYTE on = sink != NULL;
+    comp_log("title bar visual %p: input sink %s\n", (void *)v, on ? "set" : "cleared");
+    if (v->dragsink != on) {
+        v->dragsink = on;
+        InterlockedExchangeAdd(&g_dc_dragsinks, on ? 1 : -1);
+    }
+    return S_OK;
+}
 HRESULT STDMETHODCALLTYPE dcV_SetWidth(void *This, float v)
 {
     if (!finite_ok(v)) {
@@ -1357,7 +1376,13 @@ static HRESULT STDMETHODCALLTYPE pt_noop(PartnerT *t)
     (void)t;
     return S_OK;
 }
-static const void *g_pt_vt[32], *g_noop_vt[64];
+/* IDCompositionVisualPartner2 slot 43: XAML passes TRUE for an element with IsHitTestVisible = false */
+static HRESULT STDMETHODCALLTYPE pt_transparent_for_input(PartnerT *t, BOOL transparent)
+{
+    ((Visual *)t->o)->noinput = transparent != 0;
+    return S_OK;
+}
+static const void *g_pt_vt[32], *g_noop_vt[64], *g_visual2_vt[64];
 static void pt_tables(void)
 {
     static LONG done;
@@ -1380,6 +1405,10 @@ static void pt_tables(void)
         g_pt_vt[k] = g_noop_vt[k];
     }
     g_pt_vt[3] = (void *)pt_start;
+    for (k = 0; k < 64; k++) {
+        g_visual2_vt[k] = g_noop_vt[k];
+    }
+    g_visual2_vt[43] = (void *)pt_transparent_for_input;
 }
 static HRESULT pt_new(CObj *o, const GUID *iid, const void *const *vt, void **p)
 {
@@ -1519,12 +1548,12 @@ HRESULT dc_visual_qi_extra(CObj *o, REFIID r, void **p)
             return S_OK;
         }
     }
-    { /* {C12A8AA7-...} IDCompositionVisualPartner2: HWCompTreeNodeWinRT::UpdatePrimaryVisualHitTestVisibility calls slot 43 (BOOL). Hit testing
-           is XAML's own here: every slot accepted and ignored */
+    { /* {C12A8AA7-...} IDCompositionVisualPartner2: HWCompTreeNodeWinRT::UpdatePrimaryVisualHitTestVisibility calls slot 43 (BOOL), used to
+           find what is over the title bar's drag area. Input is XAML's own otherwise: the other slots are ignored */
         static const GUID iid_c12a = {0xC12A8AA7, 0x363A, 0x4145, {0x9C, 0xC4, 0xB0, 0x11, 0xDA, 0x24, 0x7D, 0x4E}};
         if (IsEqualGUID(r, &iid_c12a)) {
             pt_tables();
-            return pt_new(o, &iid_c12a, g_noop_vt, p);
+            return pt_new(o, &iid_c12a, g_visual2_vt, p);
         }
         /* {FED2B808-...} IDCompositionDesktopDevicePartner4: XAML's UpdateDebugSettings calls the debug on/off pairs
            22/23 and 24/25, and a failure propagates out of the frame: accepted and ignored */

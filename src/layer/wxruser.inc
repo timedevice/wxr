@@ -1,4 +1,6 @@
 /* wxruser.inc - user32 private / band APIs: a CoreWindow becomes an ordinary top-level window. */
+/* dcomp's answer to "is this pixel of the window the app's drag area?" (dcomp_render.c); NULL until a window has one */
+static int(WINAPI *g_drag_hit)(HWND, int, int);
 static void notify_dcomp_window(HWND h)
 {
     HMODULE mods[512];
@@ -14,6 +16,9 @@ static void notify_dcomp_window(HWND h)
     }
     for (i = 0; i < need / sizeof(HMODULE) && !f; i++) {
         f = (PSet)GetProcAddress(mods[i], "WxrDcomp_SetTargetWindow");
+        if (f) {
+            g_drag_hit = (int(WINAPI *)(HWND, int, int))GetProcAddress(mods[i], "WxrDcomp_DragHitTest");
+        }
     }
     if (f) {
         slog("[win] WxrDcomp_SetTargetWindow(%p)", (void *)h);

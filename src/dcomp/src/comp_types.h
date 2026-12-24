@@ -133,6 +133,7 @@ typedef struct Visual {
     CObj *clip;
     int composite, backface;
     BYTE visible, hittest, snap, backdrop /* root of a system-backdrop shared target (dcomp_manip.c) */;
+    BYTE dragsink /* has the title bar's input sink: the window is moved by it */, noinput /* transparent for input */;
     V3 offset;
     float opacity;
     Quat orient;
@@ -171,6 +172,7 @@ typedef struct DcVis {
     BYTE hasclip;
 } DcVis;
 int dc_visual_free(Visual *v);
+extern LONG g_dc_dragsinks; /* how many visuals have dragsink set */
 typedef struct VisualColl {
     CObj o;
     Container *owner;

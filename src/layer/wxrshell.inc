@@ -3777,8 +3777,21 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
             if ((hit == HTMINBUTTON || hit == HTMAXBUTTON || hit == HTCLOSE || hit == HTHELP) && !sh_composited()) {
                 hit = HTCAPTION;
             }
-            if (hit == HTCLIENT || hit == HTCAPTION) {
+            /* HTSYSMENU: user32's place for the icon of a caption that is not there, over the app's back button */
+            if (hit == HTCLIENT || hit == HTCAPTION || hit == HTSYSMENU) {
                 POINT point = {(short)LOWORD(lp), (short)HIWORD(lp)};
+                HWND content = (HWND)GetPropW(h, L"WXR.CoreWindow");
+                int drag;
+                /* the app's own drag area (Window.SetTitleBar), without the controls it has over it */
+                content = content ? content : h;
+                ScreenToClient(content, &point);
+                drag = g_drag_hit ? g_drag_hit(content, point.x, point.y) : -1;
+                if (drag >= 0) {
+                    return drag ? HTCAPTION : HTCLIENT;
+                }
+                /* none named: the caption's height, but for a back button's place */
+                point.x = (short)LOWORD(lp);
+                point.y = (short)HIWORD(lp);
                 ScreenToClient(h, &point);
                 point.y -= sh_frame_top(h);
                 if (point.y >= 0 && point.y < sh_caption_height(h)) {

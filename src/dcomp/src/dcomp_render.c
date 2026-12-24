@@ -2185,6 +2185,21 @@ static int rect_hits(const D2D1_RECT_F *a, const D2D1_RECT_F *b)
 {
     return a->left < b->right && b->left < a->right && a->top < b->bottom && b->top < a->bottom;
 }
+/* a dcomp content visual (SetContent) has no size of its own: its box is the content's, or it would be culled */
+static void content_box(Visual *v, float *ew, float *eh)
+{
+    int sw = 0, sh = 0;
+    if ((*ew <= 0 || *eh <= 0) && v->dcx && v->dcx->surfbrush && comp_is_a(v->o.cls, CLS_SpriteVisual) &&
+        ((Sprite *)v)->brush == v->dcx->surfbrush &&
+        comp_surface_bitmap((SBrush *)v->dcx->surfbrush, &sw, &sh) && sw > 0 && sh > 0) {
+        if (*ew <= 0) {
+            *ew = (float)sw;
+        }
+        if (*eh <= 0) {
+            *eh = (float)sh;
+        }
+    }
+}
 static void draw_visual(DTarget *t, Visual *v, float pw, float ph, Mat pm, float popacity)
 {
     ID2D1DeviceContext *rt = t->rt;
@@ -2228,20 +2243,7 @@ static void draw_visual(DTarget *t, Visual *v, float pw, float ph, Mat pm, float
         ew = pw;
         eh = ph;
     }
-    /* a dcomp content visual (SetContent) has no size of its own: its box is the content's, or the cull below would
-       skip it */
-    if ((ew <= 0 || eh <= 0) && v->dcx && v->dcx->surfbrush && comp_is_a(v->o.cls, CLS_SpriteVisual) &&
-        ((Sprite *)v)->brush == v->dcx->surfbrush) {
-        int sw = 0, sh = 0;
-        if (comp_surface_bitmap((SBrush *)v->dcx->surfbrush, &sw, &sh) && sw > 0 && sh > 0) {
-            if (ew <= 0) {
-                ew = (float)sw;
-            }
-            if (eh <= 0) {
-                eh = (float)sh;
-            }
-        }
-    }
+    content_box(v, &ew, &eh);
     {
         D2D1_RECT_F bb;
         if (v->clip && v->clip->cls == CLS_InsetClip) {
@@ -2810,8 +2812,9 @@ static void tree_dump(FILE *f, Visual *v, int depth)
             "%*s%s vis=%d op=%.2f off=(%.1f,%.1f) size=(%.1f,%.1f) rel=(%.2f,%.2f) dcx=%d%s tm=(%.2f %.2f / %.1f,%.1f) "
             "clip=%s %s\n",
             depth * 2, "", g_cd[v->o.cls].sname, v->visible, v->opacity, v->offset.X, v->offset.Y, v->size.X, v->size.Y,
-            v->relSize.X, v->relSize.Y, v->dcx != NULL, v->backdrop ? " BACKDROP" : "", v->tm.M11, v->tm.M22, v->tm.M41,
-            v->tm.M42, v->clip ? g_cd[v->clip->cls].sname : "-", bd);
+            v->relSize.X, v->relSize.Y, v->dcx != NULL,
+            v->backdrop ? " BACKDROP" : v->dragsink ? " DRAG" : v->noinput ? " NOINPUT" : "", v->tm.M11, v->tm.M22,
+            v->tm.M41, v->tm.M42, v->clip ? g_cd[v->clip->cls].sname : "-", bd);
     if (v->parentForTransform) {
         fprintf(f, "%*s<visual %p: transform parent %p>\n", depth * 2 + 2, "", (void *)v,
                 (void *)v->parentForTransform);
@@ -3659,6 +3662,101 @@ __declspec(dllexport) HRESULT WINAPI WxrDcomp_RenderNow(HWND hwnd)
         t->in_paint = FALSE;
     }
     return S_OK;
+}
+
+/* ---- the title bar's drag area ---- */
+/* x, y (in the visual's own space) is outside the visual's clip */
+static int clipped_out(const Visual *v, float x, float y, float ew, float eh)
+{
+    float l, t, r, b;
+    if (!v->clip) {
+        return 0;
+    }
+    if (v->clip->cls == CLS_InsetClip) {
+        const InsetClip *c = (const InsetClip *)v->clip;
+        l = c->rect ? c->L : c->l;
+        t = c->rect ? c->T : c->t;
+        r = c->rect ? c->R : ew - c->r;
+        b = c->rect ? c->B : eh - c->b;
+    } else if (v->clip->cls == CLS_CompositionGeometricClip && ((const GeoClip *)v->clip)->geo) {
+        const CObj *g = ((const GeoClip *)v->clip)->geo;
+        const Clip *c = (const Clip *)v->clip;
+        Mat m = local_matrix_2d(&c->tm, c->center, c->scale, c->rotation, c->offset), back;
+        V2 o, s;
+        if (g->cls == CLS_CompositionRectangleGeometry) {
+            o = ((const RectGeo *)g)->offset;
+            s = ((const RectGeo *)g)->size;
+        } else if (g->cls == CLS_CompositionRoundedRectangleGeometry) {
+            o = ((const RRectGeo *)g)->offset;
+            s = ((const RRectGeo *)g)->size;
+        } else {
+            return 0;
+        }
+        /* an infinite rectangle is DComp's "no clip" (push_clip) */
+        if (!(fabsf(o.X) < 1e30f) || !(fabsf(o.Y) < 1e30f) || !(fabsf(s.X) < 1e30f) || !(fabsf(s.Y) < 1e30f)) {
+            return 0;
+        }
+        if (!mat_invert(&m, &back)) {
+            return 1;
+        }
+        mat_apply(&back, x, y, &x, &y);
+        l = o.X;
+        t = o.Y;
+        r = o.X + s.X;
+        b = o.Y + s.Y;
+    } else {
+        return 0;
+    }
+    return x < l || y < t || x >= r || y >= b;
+}
+/* the topmost thing at the target's pixel x, y that takes input: 0 none, 1 part of the app, 2 the title bar element or
+   something inside it. Same walk as draw_visual, front to back. */
+static int input_at(DTarget *t, Visual *v, float x, float y, float pw, float ph, Mat pm, int drag)
+{
+    Mat world, back;
+    float ew, eh, lx, ly;
+    int i, hit;
+    if (!v->visible || !v->hittest || v->noinput) {
+        return 0;
+    }
+    if (v->parentForTransform && v->parentForTransform != v->parent) {
+        pm = world_of(t, v->parentForTransform, 0, &pw, &ph);
+    }
+    world = mat_mul(visual_local_matrix(v, 0, 0, pw, ph, &ew, &eh), pm);
+    if (!mat_invert(&world, &back)) {
+        return 0;
+    }
+    content_box(v, &ew, &eh);
+    mat_apply(&back, x, y, &lx, &ly);
+    if (clipped_out(v, lx, ly, ew, eh)) {
+        return 0;
+    }
+    drag |= v->dragsink;
+    if (comp_is_a(v->o.cls, CLS_ContainerVisual)) {
+        Container *c = (Container *)v;
+        for (i = c->nkids - 1; i >= 0; i--) {
+            if ((hit = input_at(t, c->kids[i], x, y, ew, eh, world, drag)) != 0) {
+                return hit;
+            }
+        }
+    }
+    if (lx < 0 || ly < 0 || lx >= ew || ly >= eh) {
+        return 0;
+    }
+    if (v->dragsink || v->o.cls == CLS_ShapeVisual || (comp_is_a(v->o.cls, CLS_SpriteVisual) && ((Sprite *)v)->brush)) {
+        return drag ? 2 : 1;
+    }
+    return 0;
+}
+/* for the frame's WM_NCHITTEST, client pixels of hwnd: 1 the app's drag area (Window.SetTitleBar), 0 the app's own
+   content, -1 the app has named no drag area */
+__declspec(dllexport) int WINAPI WxrDcomp_DragHitTest(HWND hwnd, int x, int y)
+{
+    DTarget *t = g_dc_dragsinks > 0 && IsWindow(hwnd) ? (DTarget *)GetPropW(hwnd, PROP_TARGET) : NULL;
+    if (!t || !t->root || GetWindowThreadProcessId(hwnd, NULL) != GetCurrentThreadId()) {
+        return -1;
+    }
+    return input_at(t, t->root, x + 0.5f, y + 0.5f, (float)t->w, (float)t->h, mat_id(), 0) == 2;
 }
 
 /* ---- registration (engine classes get the dcomp views) ---- */
