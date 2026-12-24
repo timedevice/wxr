@@ -1627,6 +1627,7 @@ static void wxr_splash_paint(HDC dc, const RECT *area, const WxrSplash_ *sd)
     }
     ReleaseSRWLockExclusive(&g_splash_lock);
 }
+static void sh_splash_dismissed(void); /* wxrshell.inc */
 static LRESULT CALLBACK wxr_splash_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     switch (m) {
@@ -1650,6 +1651,8 @@ static LRESULT CALLBACK wxr_splash_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_TIMER:
+        sh_splash_dismissed();
+        /* fall through */
     case WM_CLOSE:
         DestroyWindow(h);
         return 0;
@@ -1730,6 +1733,7 @@ __declspec(dllexport) void WINAPI WxrFramePresented(HWND h)
             slog("[shell] app frames arrived: splash screen leaves");
             PostMessageW(s, WM_CLOSE, 0, 0);
         }
+        sh_splash_dismissed();
     }
 }
 

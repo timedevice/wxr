@@ -485,20 +485,93 @@ static HRESULT WINAPI sp_rect(void *i, float *r)
     r[3] = 800;
     return S_OK;
 }
+/* Dismissed: raised once, when the splash window leaves, on a worker thread as Win10 does. Paint 3D finishes its
+   launch in the handler (without it no canvas is made and "New" never ends). */
+typedef struct SplashSub {
+    struct SplashSub *next;
+    void *splash;
+    IUnknown *handler;
+    unsigned long long token;
+} SplashSub;
+static SplashSub *g_splash_subs;
+static unsigned long long g_splash_token;
+static SRWLOCK g_splash_subs_lock = SRWLOCK_INIT;
+static void sp_sub_free(SplashSub *n)
+{
+    n->handler->lpVtbl->Release(n->handler);
+    sp_rl(n->splash);
+    free(n);
+}
 static HRESULT WINAPI sp_add(void *i, void *h, unsigned long long *tok)
 {
-    (void)i;
-    (void)h;
-    if (tok) {
-        *tok = 1;
+    SplashSub *n;
+    if (!h || !tok) {
+        return E_POINTER;
     }
+    n = (SplashSub *)calloc(1, sizeof *n);
+    if (!n) {
+        return E_OUTOFMEMORY;
+    }
+    sp_ar(i);
+    n->splash = i;
+    n->handler = (IUnknown *)h;
+    n->handler->lpVtbl->AddRef(n->handler);
+    AcquireSRWLockExclusive(&g_splash_subs_lock);
+    n->token = *tok = ++g_splash_token;
+    n->next = g_splash_subs;
+    g_splash_subs = n;
+    ReleaseSRWLockExclusive(&g_splash_subs_lock);
     return S_OK;
 }
 static HRESULT WINAPI sp_remove(void *i, unsigned long long tok)
 {
-    (void)i;
-    (void)tok;
+    SplashSub **p, *n = NULL;
+    AcquireSRWLockExclusive(&g_splash_subs_lock);
+    for (p = &g_splash_subs; *p; p = &(*p)->next) {
+        if ((*p)->token == tok && (*p)->splash == i) {
+            n = *p;
+            *p = n->next;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_splash_subs_lock);
+    if (n) {
+        sp_sub_free(n);
+    }
     return S_OK;
+}
+static DWORD WINAPI sp_raise(LPVOID unused)
+{
+    typedef HRESULT(WINAPI * PInvoke)(void *, void *, void *);
+    HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    SplashSub *n, *next, *ordered = NULL;
+    (void)unused;
+    AcquireSRWLockExclusive(&g_splash_subs_lock);
+    n = g_splash_subs;
+    g_splash_subs = NULL;
+    ReleaseSRWLockExclusive(&g_splash_subs_lock);
+    for (; n; n = next) { /* the list is newest first */
+        next = n->next;
+        n->next = ordered;
+        ordered = n;
+    }
+    for (n = ordered; n; n = next) {
+        HRESULT hr = WXR_SLOT(n->handler, 3, PInvoke)(n->handler, n->splash, NULL);
+        slog("[shell] SplashScreen.Dismissed -> 0x%08lX", (unsigned long)hr);
+        next = n->next;
+        sp_sub_free(n);
+    }
+    if (SUCCEEDED(init)) {
+        CoUninitialize();
+    }
+    return 0;
+}
+static void sh_splash_dismissed(void)
+{
+    static volatile LONG raised;
+    if (!InterlockedExchange(&raised, 1)) {
+        QueueUserWorkItem(sp_raise, NULL, WT_EXECUTEDEFAULT);
+    }
 }
 static const void *const svt_splash[] = {sp_qi, sp_ar, sp_rl, la_iids, sp_class, la_trust, sp_rect, sp_add, sp_remove};
 
