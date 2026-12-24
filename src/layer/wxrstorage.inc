@@ -1,8 +1,8 @@
-/* wxrstorage.inc - a small Windows.Storage.StorageFolder for Package.InstalledLocation. Full-trust
-   Windows.ApplicationModel builds InstalledLocation with
+/* wxrstorage.inc - the folders Package.InstalledLocation and ApplicationData hand out. Windows.ApplicationModel and
+   Windows.Storage.ApplicationData build them with
    CreateStorageItemFromShellItem_FullTrustCaller_ForPackage(IShellItem *item, ?, PCWSTR package, REFIID riid, void
-   **out). Win10 hosts it in windows.storage.dll, whose shell namespace needs Win10 infrastructure. Callers here only
-   read Path/Name; GraphControl's GetFileAsync for its shaders is logged. */
+   **out). It is answered with Win10 windows.storage's own StorageFolder for the item's path; the small StorageFolder
+   below is only used when that cannot be created. */
 typedef struct SFolder {
     const void *const *vt_folder;
     const void *const *vt_item;
@@ -738,13 +738,16 @@ static void w10item_patch(HMODULE ws, void **vt)
         slog("[storage] Win10 shell item vtable not recognised: not patched");
     }
 }
+static IUnknown *make_storage_item(const WCHAR *path, HRESULT *phr); /* wxrshell.inc */
 __declspec(dllexport) HRESULT WINAPI CreateStorageItemFromShellItem_FullTrustCaller_ForPackage(void *item, void *unused,
                                                                                                const WCHAR *pkg,
                                                                                                REFIID riid, void **out)
 {
     WCHAR *path = NULL;
+    IUnknown *real;
     HRESULT hr;
     (void)unused;
+    (void)pkg;
     if (!out) {
         return E_POINTER;
     }
@@ -758,10 +761,15 @@ __declspec(dllexport) HRESULT WINAPI CreateStorageItemFromShellItem_FullTrustCal
     if (FAILED(hr)) {
         return hr;
     }
-    hr = sf_create(path, riid, out);
-    slog("[storage] CreateStorageItemFromShellItem_FullTrustCaller_ForPackage(%ls, %ls) -> StorageFolder stand-in "
-         "0x%08lX",
-         path, pkg ? pkg : L"(null)", (unsigned long)hr);
+    real = make_storage_item(path, &hr);
+    if (real) {
+        hr = real->lpVtbl->QueryInterface(real, riid, out);
+        real->lpVtbl->Release(real);
+    }
+    if (!real || FAILED(hr)) {
+        slog("[storage] no real StorageFolder for %ls (0x%08lX): stand-in", path, (unsigned long)hr);
+        hr = sf_create(path, riid, out);
+    }
     CoTaskMemFree(path);
     return hr;
 }
