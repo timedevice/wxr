@@ -16,6 +16,7 @@
 \Windows\System32\d2d1.dll
 \Windows\System32\DataExchange.dll
 \Windows\System32\dui70.dll
+\Windows\System32\winsqlite3.dll
 \Windows\System32\dcomp.dll
 \Windows\System32\directmanipulation.dll
 \Windows\System32\DWrite.dll
@@ -83,6 +84,8 @@
 \Windows\System32\windows.media.playback.proxystub.dll
 \Windows\System32\Windows.Networking.dll
 \Windows\System32\Windows.System.Profile.SystemId.dll
+\Windows\System32\thumbcache.dll
+\Windows\System32\Windows.Storage.OneCore.dll
 \Windows\System32\Windows.Storage.ApplicationData.dll
 \Windows\System32\Windows.Storage.dll
 \Windows\System32\Windows.Storage.Search.dll
@@ -122,6 +125,7 @@
 \Windows\System32\en-US\Windows.Media.dll.mui
 \Windows\System32\en-US\windows.media.mediacontrol.dll.mui
 \Windows\System32\en-US\Windows.Networking.dll.mui
+\Windows\System32\en-US\thumbcache.dll.mui
 \Windows\System32\en-US\Windows.Storage.ApplicationData.dll.mui
 \Windows\System32\en-US\Windows.Storage.dll.mui
 \Windows\System32\en-US\Windows.Storage.Search.dll.mui

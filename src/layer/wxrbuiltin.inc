@@ -86,7 +86,7 @@ __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID
 /* KnownFolders.MusicLibrary/PicturesLibrary/VideosLibrary/DocumentsLibrary: Win10's library code fails on Win7. When
    Win10's getter fails, the user's plain folder (FOLDERID_Music ...) is returned as a StorageFolder, where a Win7
    library saves. IKnownFoldersStatics slots 6..9; patched once. */
-static void *g_kf_orig[4], *g_kf_rem;
+static void *g_kf_orig[4], *g_kf_rem, *g_kf_sub[2];
 static HRESULT kf_fallback(int k, void **out)
 {
     /* FOLDERID_Music */
@@ -123,6 +123,24 @@ static HRESULT kf_fallback(int k, void **out)
             return E_OUTOFMEMORY;
         }
         lstrcpyW(path, lp);
+    } else if (k >= 6) { /* Camera Roll, Saved Pictures: subfolders of Pictures (their known folder ids are Win8+) */
+        static const WCHAR *const sub[2] = {L"\\Camera Roll", L"\\Saved Pictures"};
+        WCHAR *pics = NULL;
+        size_t n;
+        if (!kfp || FAILED(kfp(&fid[1], 0, NULL, &pics))) {
+            return E_FAIL;
+        }
+        n = wcslen(pics) + wcslen(sub[k - 6]) + 1;
+        path = (WCHAR *)CoTaskMemAlloc(n * sizeof(WCHAR));
+        if (path) {
+            lstrcpyW(path, pics);
+            lstrcatW(path, sub[k - 6]);
+            CreateDirectoryW(path, NULL);
+        }
+        CoTaskMemFree(pics);
+        if (!path) {
+            return E_OUTOFMEMORY;
+        }
     } else if (!kfp || FAILED(hr = kfp(&fid[k], 0, NULL, &path))) {
         return E_FAIL;
     }
@@ -206,6 +224,41 @@ static HRESULT STDMETHODCALLTYPE kf_getrem(void *t, void **out)
     }
     return hr;
 }
+#define KF_SUB(n)                                                                            \
+    static HRESULT STDMETHODCALLTYPE kf_sub##n(void *t, void **out)                          \
+    {                                                                                        \
+        HRESULT hr = ((HRESULT(STDMETHODCALLTYPE *)(void *, void **))g_kf_sub[n])(t, out);   \
+        slog("[storage] KnownFolders %s (Win10) -> 0x%08lX", n ? "SavedPictures" : "CameraRoll", (unsigned long)hr); \
+        if (FAILED(hr) && out) {                                                             \
+            HRESULT h2 = kf_fallback(6 + n, out);                                            \
+            if (SUCCEEDED(h2))                                                               \
+                return h2;                                                                   \
+        }                                                                                    \
+        return hr;                                                                           \
+    }
+KF_SUB(0)
+KF_SUB(1)
+/* IKnownFoldersCameraRollStatics, IKnownFoldersSavedPicturesStatics: one getter each, slot 6 */
+static void knownfolders_patch_sub(void *factory)
+{
+    static const GUID iid[2] = {{0x5D115E66, 0x27E8, 0x492F, {0xB8, 0xE5, 0x2F, 0x90, 0x89, 0x6C, 0xD4, 0xCD}},
+                                {0x055C93EA, 0x253D, 0x467C, {0xB6, 0xCA, 0xA9, 0x7D, 0xA1, 0xE9, 0xA1, 0x8D}}};
+    static void *const fns[2] = {(void *)kf_sub0, (void *)kf_sub1};
+    int k;
+    for (k = 0; k < 2; k++) {
+        void *s = NULL;
+        DWORD old;
+        if (FAILED(wxr_QueryInterface(factory, &iid[k], &s)) || !s) {
+            continue;
+        }
+        if (VirtualProtect(&WXR_VTBL(s)[6], sizeof(void *), PAGE_READWRITE, &old)) {
+            g_kf_sub[k] = WXR_VTBL(s)[6];
+            WXR_VTBL(s)[6] = fns[k];
+            VirtualProtect(&WXR_VTBL(s)[6], sizeof(void *), old, &old);
+        }
+        wxr_Release(s);
+    }
+}
 static void knownfolders_patch(void *factory)
 {
     static const GUID ikfs = {0x5A2A7520, 0x4802, 0x452D, {0x9A, 0xD9, 0x43, 0x51, 0xAD, 0xA7, 0xEC, 0x35}};
@@ -214,6 +267,7 @@ static void knownfolders_patch(void *factory)
     if (InterlockedExchange(&done, 1)) {
         return;
     }
+    knownfolders_patch_sub(factory);
     if (SUCCEEDED(wxr_QueryInterface(factory, &ikfs, &s)) && s) {
         void **vt = WXR_VTBL(s);
         DWORD old;

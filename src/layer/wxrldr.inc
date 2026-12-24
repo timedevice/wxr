@@ -2051,6 +2051,36 @@ static void wxr_fix_titlebar(WxrMod_ *r)
    not registered: E_NOINTERFACE). XAML's Application.Start hands it back, and .NET Native fail-fasts on it
    (0x57422211), the Store __fastfails: on every close. The load of that field at RVA 0x277F3 becomes xor eax, eax,
    so Run returns the run loop's result. */
+/* twinapi.appcore 19041: CallerIdentity::GetProcessAppId(process, CoTaskMem app id) reads the token's WIN://SYSAPPID,
+   which Win7 tokens lack, so CoreRegisterWindowService failed (Photos Legacy fail-fasts on it). For this process the
+   package's own AUMID is returned. Hooked here only: a synthesized token attribute broke other readers (Minecraft). */
+typedef HRESULT (*PGPA_)(HANDLE, WCHAR **);
+static PGPA_ g_gpa_real;
+static HRESULT gpa_hook(HANDLE process, WCHAR **id)
+{
+    HRESULT hr = g_gpa_real(process, id);
+    UINT32 n = 0;
+    WCHAR *s;
+    if (SUCCEEDED(hr) || !id || (process != GetCurrentProcess() && GetProcessId(process) != GetCurrentProcessId()) ||
+        GetCurrentApplicationUserModelId(&n, NULL) != ERROR_INSUFFICIENT_BUFFER ||
+        !(s = (WCHAR *)CoTaskMemAlloc(n * sizeof(WCHAR)))) {
+        return hr;
+    }
+    if (GetCurrentApplicationUserModelId(&n, s)) {
+        CoTaskMemFree(s);
+        return hr;
+    }
+    *id = s;
+    return S_OK;
+}
+static void wxr_fix_app_id(WxrMod_ *r)
+{
+    static const BYTE pro[] = {0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x55, 0x57, 0x41, 0x54,
+                               0x41, 0x56, 0x41, 0x57};
+    if (r->size < 0x29000 || !(g_gpa_real = (PGPA_)wxr_hook(r->base + 0x28CF4, pro, sizeof pro, (void *)gpa_hook))) {
+        slog("[ldr] twinapi.appcore: app id not patched (unknown build)");
+    }
+}
 static void wxr_fix_run_result(WxrMod_ *r)
 {
     static const BYTE was[] = {0x48, 0x8B, 0xCE, 0xE8, 0xD5, 0x37, 0x04, 0x00, 0x8B,
@@ -2235,6 +2265,42 @@ static DWORD WINAPI wxr_propsys_getenv(LPCWSTR name, LPWSTR buf, DWORD n)
     lstrcpyW(buf, p);
     return l;
 }
+static BOOL WINAPI storage_tryenter(CRITICAL_SECTION *cs);
+/* propsys has its own copy of windows.storage's thread use detection (see storage_noaffinity): a property store used
+   off its creating apartment answered RPC_E_WRONG_THREAD (StorageFolder.Path from a worker: Photos Legacy never
+   scanned its libraries). As there: mode 2 objects obey the process flag, the flag is 2 (off), and a busy object is
+   waited for. 19041.3636 (code bytes checked). */
+static void wxr_fix_propsys_threads(WxrMod_ *r)
+{
+    static const struct {
+        DWORD rva;
+        BYTE bytes[8];
+    } use[2] = {{0x2AB11, {0x8B, 0x5D, 0x2C, 0x83, 0xFB, 0x02, 0x74, 0x13}},
+                {0x2AC41, {0x8B, 0x6E, 0x2C, 0x83, 0xFD, 0x02, 0x74, 0x13}}};
+    volatile LONG *flag = (volatile LONG *)(r->base + 0xE3C50);
+    DWORD old;
+    int k;
+    if (r->size < 0xE3C54 || memcmp(r->base + use[0].rva, use[0].bytes, 8) ||
+        memcmp(r->base + use[1].rva, use[1].bytes, 8)) {
+        slog("[ldr] propsys: unknown build, apartment check left on");
+        return;
+    }
+    for (k = 0; k < 2; k++) {
+        BYTE *j = r->base + use[k].rva + 6;
+        if (VirtualProtect(j, 2, PAGE_EXECUTE_READWRITE, &old)) {
+            j[0] = 0x90;
+            j[1] = 0x90;
+            VirtualProtect(j, 2, old, &old);
+            FlushInstructionCache(GetCurrentProcess(), j, 2);
+        }
+    }
+    if (VirtualProtect((void *)flag, 4, PAGE_READWRITE, &old)) {
+        *flag = 2;
+        VirtualProtect((void *)flag, 4, old, &old);
+    }
+    wxr_iat_swap(r, (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "TryEnterCriticalSection"),
+                 (void *)storage_tryenter);
+}
 static void wxr_fix_propsys(WxrMod_ *r)
 {
     /* GetObjectNamePrefix, RVA 0x138F0 */
@@ -2245,6 +2311,7 @@ static void wxr_fix_propsys(WxrMod_ *r)
     if (_wcsnicmp(r->path, g_wxr_img, lstrlenW(g_wxr_img))) {
         return; /* the image's propsys only */
     }
+    wxr_fix_propsys_threads(r);
     if (r->size > 0x13900 && !memcmp(f, pfx, sizeof pfx) && VirtualProtect(f, 3, PAGE_EXECUTE_READWRITE, &old)) {
         f[1] = 0xC9;
         VirtualProtect(f, 3, old, &old);
@@ -2287,6 +2354,197 @@ static void wxr_fix_structuredquery(WxrMod_ *r)
     ResolveDelayLoadsFromDll(r->base, "profapi.dll", 0);
     n = wxr_iat_swap(r, (void *)GetBasicProfileFolderPath, (void *)wxr_sq_profpath);
     slog("[ldr] StructuredQuery: schema binary under %ls\\Users\\<user>\\AppData\\Local (%d import(s))", g_wxr_root, n);
+}
+/* Win10 thumbcache keeps its cache where Win7's does (%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db), in
+   its own format: it rewrote the user's Win7 thumbnail cache. Its folder is under <root>\Users instead. */
+static HRESULT WINAPI wxr_thumb_folder(HWND w, int csidl, HANDLE tok, DWORD flags, LPCWSTR sub, LPWSTR path)
+{
+    static const WCHAR *const dirs[] = {L"\\Microsoft", L"\\Windows", L"\\Explorer"};
+    int k;
+    (void)w;
+    (void)tok;
+    (void)flags;
+    (void)csidl;
+    if (!path || !sub || lstrcmpiW(sub, L"Microsoft\\Windows\\Explorer") || !wxr_user_localappdata(path)) {
+        return E_ACCESSDENIED; /* never the user's own folder */
+    }
+    for (k = 0; k < 3 && lstrlenW(path) + lstrlenW(dirs[k]) < MAX_PATH; k++) {
+        lstrcatW(path, dirs[k]);
+        CreateDirectoryW(path, NULL);
+    }
+    return S_OK;
+}
+/* puts fn in the slots of the named import; names and ft are parallel thunk tables */
+static int wxr_name_swap(BYTE *base, ULONGLONG *names, ULONGLONG *ft, const char *name, void *fn)
+{
+    int n = 0;
+    for (; *names; names++, ft++) {
+        DWORD old;
+        if ((*names & IMAGE_ORDINAL_FLAG64) || strcmp(((IMAGE_IMPORT_BY_NAME *)(base + (DWORD)*names))->Name, name) ||
+            !VirtualProtect(ft, sizeof *ft, PAGE_READWRITE, &old)) {
+            continue;
+        }
+        *ft = (ULONGLONG)fn;
+        VirtualProtect(ft, sizeof *ft, old, &old);
+        n++;
+    }
+    return n;
+}
+/* EdpGetIsManaged: Win7 has no enterprise data protection. Its missing API set gave the delay load's error value,
+   read as "managed", and every extraction failed with WTS_E_FAILEDEXTRACTION. */
+static BOOL WINAPI wxr_edp_unmanaged(void)
+{
+    return FALSE;
+}
+/* a memory stream (at position 0) holding up to max bytes of src, read from its start */
+static HRESULT wxr_stream_copy(IStream *src, ULONGLONG max, IStream **out)
+{
+    IStream *c = NULL;
+    LARGE_INTEGER zero;
+    BYTE buf[4096];
+    ULONG got, put;
+    HRESULT hr;
+    zero.QuadPart = 0;
+    *out = NULL;
+    hr = CreateStreamOnHGlobal(NULL, TRUE, &c);
+    if (FAILED(hr)) {
+        return hr;
+    }
+    hr = src->lpVtbl->Seek(src, zero, STREAM_SEEK_SET, NULL);
+    while (SUCCEEDED(hr) && max) {
+        got = 0;
+        hr = src->lpVtbl->Read(src, buf, max < sizeof buf ? (ULONG)max : (ULONG)sizeof buf, &got);
+        if (FAILED(hr) || !got) {
+            break;
+        }
+        max -= got;
+        hr = c->lpVtbl->Write(c, buf, got, &put);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = c->lpVtbl->Seek(c, zero, STREAM_SEEK_SET, NULL);
+    }
+    if (FAILED(hr)) {
+        c->lpVtbl->Release(c);
+        return hr;
+    }
+    *out = c;
+    return S_OK;
+}
+/* thumbcache hands a thumbnail out as a clone of its bitmap stream; Win7's ole32 stream there has no Clone
+   (E_NOTIMPL), so the picture never reached the app. This replaces that function: clone, or else copy. */
+static HRESULT WINAPI wxr_thumb_clone(void *unused, IStream *src, const IID *riid, void **out)
+{
+    IStream *c = NULL;
+    LARGE_INTEGER zero;
+    HRESULT hr;
+    (void)unused;
+    zero.QuadPart = 0;
+    *out = NULL;
+    hr = src->lpVtbl->Clone(src, &c);
+    if (hr == E_NOTIMPL) {
+        hr = wxr_stream_copy(src, (ULONGLONG)-1, &c);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = c->lpVtbl->Seek(c, zero, STREAM_SEEK_SET, NULL);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = c->lpVtbl->QueryInterface(c, riid, out);
+    }
+    if (c) {
+        c->lpVtbl->Release(c);
+    }
+    return SUCCEEDED(hr) ? S_OK : hr;
+}
+/* shcore ordinal 1: (stream, size) to a memory stream of that data. Unimplemented it returned S_OK and no stream. */
+static HRESULT WINAPI wxr_shcore_ord1(IStream *src, DWORD size, const IID *riid, void **out)
+{
+    IStream *c = NULL;
+    HRESULT hr;
+    if (!out) {
+        return E_POINTER;
+    }
+    *out = NULL;
+    if (!src) {
+        return E_INVALIDARG;
+    }
+    hr = wxr_stream_copy(src, size, &c);
+    if (SUCCEEDED(hr)) {
+        hr = c->lpVtbl->QueryInterface(c, riid, out);
+        c->lpVtbl->Release(c);
+    }
+    return hr;
+}
+static int wxr_ordinal_swap(ULONGLONG *names, ULONGLONG *ft, unsigned ordinal, void *fn)
+{
+    int n = 0;
+    for (; *names; names++, ft++) {
+        DWORD old;
+        if (!(*names & IMAGE_ORDINAL_FLAG64) || IMAGE_ORDINAL64(*names) != ordinal ||
+            !VirtualProtect(ft, sizeof *ft, PAGE_READWRITE, &old)) {
+            continue;
+        }
+        *ft = (ULONGLONG)fn;
+        VirtualProtect(ft, sizeof *ft, old, &old);
+        n++;
+    }
+    return n;
+}
+/* 19041: the function above at RVA 0x3FC4, prologue checked */
+static int wxr_patch_thumb_clone(WxrMod_ *r)
+{
+    static const BYTE was[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x30};
+    BYTE jmp[sizeof was] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0}; /* mov rax, fn; jmp rax */
+    void *fn = (void *)wxr_thumb_clone;
+    BYTE *p = r->base + 0x3FC4;
+    DWORD old;
+    if (r->size < 0x4000 || memcmp(p, was, sizeof was) || !VirtualProtect(p, sizeof jmp, PAGE_EXECUTE_READWRITE, &old)) {
+        return 0;
+    }
+    memcpy(jmp + 2, &fn, sizeof fn);
+    memcpy(p, jmp, sizeof jmp);
+    VirtualProtect(p, sizeof jmp, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, sizeof jmp);
+    return 1;
+}
+__declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOverStream(IStream *s, int opts, REFIID iid, void **o);
+static void wxr_fix_thumbcache(WxrMod_ *r)
+{
+    static const char *const fn = "SHGetFolderPathAndSubDirW";
+    IMAGE_NT_HEADERS64 *nt = wxr_nt(r->base);
+    IMAGE_DATA_DIRECTORY dd;
+    IMAGE_IMPORT_DESCRIPTOR *id;
+    const WXRDLY_ *dl;
+    int n = 0, edp = 0, streams = 0;
+    if (!nt || _wcsnicmp(r->path, g_wxr_img, lstrlenW(g_wxr_img))) {
+        return;
+    }
+    dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    for (id = (IMAGE_IMPORT_DESCRIPTOR *)(r->base + dd.VirtualAddress); dd.VirtualAddress && id->Name; id++) {
+        if (id->OriginalFirstThunk) {
+            n += wxr_name_swap(r->base, (ULONGLONG *)(r->base + id->OriginalFirstThunk),
+                               (ULONGLONG *)(r->base + id->FirstThunk), fn, (void *)wxr_thumb_folder);
+            /* the stream shcore wraps for the app: this one fails (E_INVALIDARG), the layer's works */
+            streams += wxr_name_swap(r->base, (ULONGLONG *)(r->base + id->OriginalFirstThunk),
+                                     (ULONGLONG *)(r->base + id->FirstThunk),
+                                     "CreateRandomAccessStreamOverStream", (void *)CreateRandomAccessStreamOverStream);
+            if (!_stricmp((const char *)(r->base + id->Name), "SHCORE.dll")) {
+                streams += wxr_ordinal_swap((ULONGLONG *)(r->base + id->OriginalFirstThunk),
+                                            (ULONGLONG *)(r->base + id->FirstThunk), 1, (void *)wxr_shcore_ord1);
+            }
+        }
+    }
+    dd = nt->OptionalHeader.DataDirectory[13];
+    for (dl = (const WXRDLY_ *)(r->base + dd.VirtualAddress); dd.VirtualAddress && dl->DllNameRVA; dl++) {
+        n += wxr_name_swap(r->base, (ULONGLONG *)(r->base + dl->ImportNameTableRVA),
+                           (ULONGLONG *)(r->base + dl->ImportAddressTableRVA), fn, (void *)wxr_thumb_folder);
+        edp += wxr_name_swap(r->base, (ULONGLONG *)(r->base + dl->ImportNameTableRVA),
+                             (ULONGLONG *)(r->base + dl->ImportAddressTableRVA), "EdpGetIsManaged",
+                             (void *)wxr_edp_unmanaged);
+    }
+    if (!wxr_patch_thumb_clone(r)) {
+        slog("[ldr] thumbcache: unknown build, stream clone left as it is");
+    }
+    slog("[ldr] thumbcache: own cache under %ls\\Users\\<user>\\AppData\\Local (%d import(s), %d EDP, %d stream)", g_wxr_root, n, edp, streams);
 }
 /* Windows.Devices.Custom (Media Player's CD access): logs device opens and IOCTLs - the first 60 calls, then
    failures other than pending I/O, and every open and cancel */
@@ -2446,6 +2704,7 @@ static void wxr_fixups(WxrMod_ *r)
     } else if (!lstrcmpiW(n, L"twinapi.appcore.dll")) {
         wxr_fix_titlebar(r);
         wxr_fix_run_result(r);
+        wxr_fix_app_id(r);
     } else if (!lstrcmpiW(n, L"Windows.UI.dll")) {
         wxr_fix_key_handled(r);
     } else if (!lstrcmpiW(n, L"threadpoolwinrt.dll")) {
@@ -2456,6 +2715,8 @@ static void wxr_fixups(WxrMod_ *r)
         wxr_fix_winui_input(r);
     } else if (!lstrcmpiW(n, L"propsys.dll")) {
         wxr_fix_propsys(r);
+    } else if (!lstrcmpiW(n, L"thumbcache.dll")) {
+        wxr_fix_thumbcache(r);
     } else if (!lstrcmpiW(n, L"StructuredQuery.dll")) {
         wxr_fix_structuredquery(r);
     } else if (!lstrcmpiW(n, L"Windows.Devices.Custom.dll") && GetEnvironmentVariableA("WXR_CDIOLOG", NULL, 0)) {

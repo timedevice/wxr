@@ -1756,6 +1756,14 @@ __declspec(dllexport) HANDLE WINAPI CreateStateContainer(HANDLE state, ULONG loc
     _snwprintf(p, 400, L"Software\\wxr\\ApplicationData\\%ls\\Locality%lu%ls%ls", g_ent[0].family, loc,
                name && *name ? L"\\" : L"", name ? name : L"");
     c = sc_open(HKEY_CURRENT_USER, p, 1, name && *name ? 1 : 0);
+    /* Photos Legacy will not start until it has copied the newer Photos app's media database over an app service that
+       nothing here serves ("We couldn't migrate your data"); its own flag for "done" skips that. */
+    if (c && loc == 1 && !(name && *name) && !lstrcmpiW(g_ent[0].family, L"Microsoft.PhotosLegacy_8wekyb3d8bbwe")) {
+        static const BYTE yes = 1;
+        if (RegQueryValueExW(sc_of(c)->key, L"MediaDBCopied", NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND) {
+            RegSetValueExW(sc_of(c)->key, L"MediaDBCopied", 0, 11 /* PropertyType.Boolean */, &yes, 1);
+        }
+    }
     slog("[state] CreateStateContainer(loc %lu, %ls, disp %lu) -> %p", loc, name ? name : L"(root)", disp, c);
     return c;
 }

@@ -9,6 +9,17 @@
  * this only forwards. S_OK with a NULL out keeps the prior "plain launch" behaviour. */
 #include "rt_core.h"
 
+/* No other instance to redirect to. A non-null answer makes apps (Paint 3D) redirect their activation there and quit. */
+HRESULT STDMETHODCALLTYPE S_IAppInstanceStatics_get_RecommendedInstance(void *This, void *out)
+{
+    (void)This;
+    if (!out) {
+        return E_POINTER;
+    }
+    *(void **)out = NULL;
+    return S_OK;
+}
+
 HRESULT STDMETHODCALLTYPE S_IAppInstanceStatics_GetActivatedEventArgs(void *This, void *out)
 {
     typedef HRESULT(WINAPI * PGA)(void **);

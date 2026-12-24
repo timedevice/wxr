@@ -423,7 +423,15 @@ static const void *const lvt_appview[] = {LA_HEAD(vt_appview), la_zero_i32};
 static const void *const lvt_prelaunch[] = {LA_HEAD(vt_prelaunch), la_zero_bool};
 static const void *const lvt_viewswitch[] = {LA_HEAD(vt_viewswitch), la_null_viewswitch};
 static const void *const lvt_withuser[] = {LA_HEAD(vt_withuser), la_user};
-static const void *const lvt_utok[] = {LA_HEAD(vt_utok), la_null_utok};
+/* IInternalActivatedEventArgs: 6 get_UserContext, 7 put_UserContext, 8 get_IsHolographic (Paint 3D asks through
+   HolographicApplicationPreview.IsHolographicActivation) */
+static HRESULT WINAPI la_put_usercontext(void *i, void *v)
+{
+    (void)i;
+    (void)v;
+    return S_OK;
+}
+static const void *const lvt_utok[] = {LA_HEAD(vt_utok), la_null_utok, la_put_usercontext, la_zero_bool};
 static const void *const lvt_init[] = {LA_HEAD(vt_init), la_init1, la_init2};
 
 /* SplashScreen: separate object (the projection types a wrapper from the canonical IUnknown's class name) */
@@ -2990,6 +2998,17 @@ static HRESULT WINAPI wa_v_try_show_mode(void *i, int view, int mode, IUnknown *
     (void)prefs;
     return make_done_bool(!mode, op);
 }
+/* slot 31, ApplicationViewSwitcher.TryShowAsStandaloneWithSizePreferenceAsync: a WXR app's one view is its window and
+   is already showing (Photos Legacy asks for it at launch and fail-fasts on a refusal) */
+static HRESULT WINAPI wa_v_show_standalone(void *i, int view, int size, int anchor, int anchor_size, void **op)
+{
+    (void)i;
+    (void)size;
+    (void)anchor;
+    (void)anchor_size;
+    slog("[shell] ApplicationViewSwitcher: show view %d as standalone", view);
+    return make_done_bool(1, op);
+}
 static HRESULT WINAPI wa_v_refused(void *i)
 {
     (void)i;
@@ -3121,7 +3140,7 @@ static void wa_vt_init(void)
     wa_view_vt[28] = wa_ok;
     wa_view_vt[29] = wa_v_refused;
     wa_view_vt[30] = wa_v_refused;
-    wa_view_vt[31] = wa_v_refused;
+    wa_view_vt[31] = wa_v_show_standalone;
     wa_view_vt[32] = wa_v_try_show_mode;
     wa_view_vt[33] = wa_event_add;
     wa_view_vt[34] = wa_event_remove;

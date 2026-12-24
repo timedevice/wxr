@@ -586,6 +586,39 @@ static PBTH g_w7_bth;
 __declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOverStream(IStream *s, int opts, REFIID iid, void **o);
 static PBTH g_w10_bth;
 static void **g_w10_itemvt;
+static HRESULT STDMETHODCALLTYPE w7item_bth(void *si, void *bc, REFGUID bhid, REFIID riid, void **ppv);
+/* Win10 windows.storage finds no thumbnail handler for files here (E_NOTIMPL for IThumbnailProvider and
+   IExtractImage), so thumbcache extracted nothing. Win7's shell item for the same file binds Win7's handler. */
+static HRESULT w7_thumb_handler(void *si, void *bc, REFGUID bhid, REFIID riid, void **ppv)
+{
+    typedef HRESULT(WINAPI * PCI)(LPCWSTR, IBindCtx *, REFIID, void **);
+    static const GUID bhth = {0x7b2e650a, 0x8e20, 0x4f4a, {0xb0, 0x9e, 0x65, 0x97, 0xaf, 0xc7, 0x2f, 0xb0}};
+    static const GUID isi = {0x43826d1e, 0xe718, 0x42ee, {0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe}};
+    static PCI create;
+    WCHAR *path = NULL;
+    void *w7 = NULL;
+    HRESULT hr;
+    if (!IsEqualGUID(bhid, &bhth)) {
+        return E_NOTIMPL;
+    }
+    if (!create) {
+        create = (PCI)GetProcAddress(LoadLibraryA("shell32.dll"), "SHCreateItemFromParsingName");
+    }
+    hr = shellitem_GetDisplayName(si, 0x80058000u /* SIGDN_FILESYSPATH */, &path);
+    if (SUCCEEDED(hr)) {
+        hr = create ? create(path, NULL, &isi, &w7) : E_NOTIMPL;
+        CoTaskMemFree(path);
+    }
+    if (SUCCEEDED(hr)) {
+        PBTH bth = (PBTH)WXR_VTBL(w7)[3];
+        if (bth == w7item_bth) {
+            bth = g_w7_bth;
+        }
+        hr = bth(w7, bc, bhid, riid, ppv);
+        ((IUnknown *)w7)->lpVtbl->Release((IUnknown *)w7);
+    }
+    return hr;
+}
 static HRESULT STDMETHODCALLTYPE w7item_bth(void *si, void *bc, REFGUID bhid, REFIID riid, void **ppv)
 {
     WCHAR *path = NULL;
@@ -596,6 +629,9 @@ static HRESULT STDMETHODCALLTYPE w7item_bth(void *si, void *bc, REFGUID bhid, RE
         PBTH real = g_w10_itemvt && WXR_VTBL(si) == g_w10_itemvt ? g_w10_bth : g_w7_bth;
         HRESULT h = real(si, bc, bhid, riid, ppv);
         static const GUID bhsf = {0x3981E224, 0xF559, 0x11D3, {0x8E, 0x3A, 0x00, 0xC0, 0x4F, 0x68, 0x37, 0xD5}};
+        if (h == E_NOTIMPL && real == g_w10_bth && SUCCEEDED(w7_thumb_handler(si, bc, bhid, riid, ppv))) {
+            return S_OK;
+        }
         /* diagnostic: which folder object lacks the interface (BHID_SFObject + IShellFolder3 for folder queries) */
         if (FAILED(h) && IsEqualGUID(bhid, &bhsf)) {
             static const GUID isf = {0x000214E6, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};

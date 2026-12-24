@@ -248,6 +248,7 @@ S_IAccountsSettingsPaneStatics3_ShowAddAccountForUserAsync
 S_IAccountsSettingsPaneStatics3_ShowManageAccountsForUserAsync
 # AppInstance activation (src\rt_activation.c): packaged/WinUI 3 apps ask GetActivatedEventArgs instead of RegisterActivatableApplication
 S_IAppInstanceStatics_GetActivatedEventArgs
+S_IAppInstanceStatics_get_RecommendedInstance
 # Package install from a file (src\rt_deploy.c): App Installer / PackageManager.AddPackage* -> wxrpkg add
 S_IAddPackageOptions_get_DependencyPackageUris
 S_IDeploymentResult_get_ErrorText

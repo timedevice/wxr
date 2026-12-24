@@ -1001,6 +1001,27 @@ __declspec(dllexport) void WINAPI TerminateProcessOnMemoryExhaustion(SIZE_T n)
     (void)n;
     TerminateProcess(GetCurrentProcess(), (UINT)STATUS_NO_MEMORY);
 }
+/* kernelbase (Win10): where a component keeps its state in the registry. Without state separation that is the default
+   path handed in. Sizes are in bytes and include the terminator. windows.storage sizes its buffer with one call and
+   fail-fasts when the next one disagrees (reading a file in an app's LocalState). */
+__declspec(dllexport) DWORD WINAPI GetPersistedRegistryLocationW(PCWSTR source, PCWSTR def, PWSTR out, UINT cb,
+                                                                 UINT *need)
+{
+    UINT n;
+    (void)source;
+    if (!def) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    n = (UINT)(wcslen(def) + 1) * sizeof(WCHAR);
+    if (need) {
+        *need = n;
+    }
+    if (!out || cb < n) {
+        return ERROR_MORE_DATA;
+    }
+    memcpy(out, def, n);
+    return ERROR_SUCCESS;
+}
 __declspec(dllexport) DWORD WINAPI GetPersistedRegistryValueW(PCWSTR a, PCWSTR b, PVOID c, PVOID d)
 {
     (void)a;
@@ -1142,6 +1163,16 @@ __declspec(dllexport) HRESULT WINAPI SHTaskPoolQueueTask(DWORD pool, DWORD flags
 __declspec(dllexport) HRESULT WINAPI SHTaskPoolAllowThreadReuse(void)
 {
     return S_OK;
+}
+/* shcore (Win8+); Win7 has the same function in shlwapi as ordinal 278. The clipboard's ContentChanged event makes
+   its listener window with it. */
+__declspec(dllexport) HWND WINAPI SHCreateWorkerWindowW(WNDPROC proc, HWND parent, DWORD exstyle, DWORD style,
+                                                        HMENU menu, LONG_PTR data)
+{
+    typedef HWND(WINAPI * PCWW)(WNDPROC, HWND, DWORD, DWORD, HMENU, LONG_PTR);
+    HMODULE m = LoadLibraryW(L"shlwapi.dll");
+    PCWW fn = m ? (PCWW)GetProcAddress(m, MAKEINTRESOURCEA(278)) : NULL;
+    return fn ? fn(proc, parent, exstyle, style, menu, data) : NULL;
 }
 __declspec(dllexport) HRESULT WINAPI GetSecurityInfo_stub(void)
 {

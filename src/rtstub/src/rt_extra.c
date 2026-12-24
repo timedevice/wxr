@@ -223,18 +223,20 @@ HRESULT STDMETHODCALLTYPE S_ISystemMediaTransportControls_get_SoundLevel(void *T
 }
 
 /* AppServiceConnection.OpenAsync: no app services on Win7 (the Store connects to its desktop extension). Answered
-   Success (0): the Store then carries on without its extension. */
+   Success (0): the Store then carries on without its extension. Photos Legacy asks the new Photos app to copy its media
+   database and reads the reply without a null check, so that service is AppNotInstalled (1). */
 void *lop_new(const char *type, IUnknown *obj, int is_bool, int b);
+static volatile LONG g_as_absent; /* set by put_AppServiceName, which precedes OpenAsync */
 HRESULT STDMETHODCALLTYPE S_IAppServiceConnection_OpenAsync(void *This, void *a0)
 {
     (void)This;
     if (!a0) {
         return E_POINTER;
     }
-    rt_log("AppServiceConnection.OpenAsync -> status 0");
+    rt_log("AppServiceConnection.OpenAsync -> status %ld", g_as_absent);
     *(void **)a0 = lop_new(
             "Windows.Foundation.IAsyncOperation`1<Windows.ApplicationModel.AppService.AppServiceConnectionStatus>",
-            NULL, 2, 0);
+            NULL, 2, (int)g_as_absent);
     return *(void **)a0 ? S_OK : E_OUTOFMEMORY;
 }
 static const WCHAR *as_raw(void *hs)
@@ -253,6 +255,7 @@ HRESULT STDMETHODCALLTYPE S_IAppServiceConnection_put_AppServiceName(void *This,
 {
     (void)This;
     rt_log("AppServiceConnection.AppServiceName = %ls", as_raw(a0));
+    g_as_absent = !wcsncmp(as_raw(a0), L"com.microsoft.photos.", 21);
     return S_OK;
 }
 HRESULT STDMETHODCALLTYPE S_IAppServiceConnection_put_PackageFamilyName(void *This, void *a0)

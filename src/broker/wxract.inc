@@ -297,6 +297,12 @@ static WCHAR *act_protocol_cmd(const WCHAR *aumid, const WCHAR *uri)
     cmd[o] = 0;
     return cmd;
 }
+/* Photos Legacy opens a file that reaches it while running in a second view (CoreApplication.CreateNewViewFromMainView),
+   and a WXR process has one view: its window. Each file gets a process of its own instead, which looks the same. */
+static int act_new_window_per_file(const WCHAR *aumid, int kind)
+{
+    return kind == 3 /* File */ && !lstrcmpiW(aumid, L"Microsoft.PhotosLegacy_8wekyb3d8bbwe!App");
+}
 /* one activation: start the app or hand it to the running one. reply "ok <pid>" or "error <message>" */
 static void broker_activate_w(const WCHAR *aumid, int kind, const WCHAR *verb, const WCHAR *args, int n,
                               const WCHAR *const *items, char *reply, int cap)
@@ -318,7 +324,8 @@ static void broker_activate_w(const WCHAR *aumid, int kind, const WCHAR *verb, c
     MultiByteToWideChar(CP_ACP, 0, server, -1, ws, 260);
     if (uwp) {
         /* a running single-instance app gets the activation */
-        if ((run = run_find(aumid)) && !act_multi_instance(exe, strchr(au, '!') + 1)) {
+        if ((run = run_find(aumid)) && !act_multi_instance(exe, strchr(au, '!') + 1) &&
+            !act_new_window_per_file(aumid, kind)) {
             a = act_new(kind, verb, args, n, items);
             if (a && act_redirect(run->pid, a->id)) {
                 AllowSetForegroundWindow(run->pid);
