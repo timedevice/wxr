@@ -748,7 +748,10 @@ static HRESULT spy_call(SpyObj *o, int n, void *a, void *b, void *c)
         return hs_make(L"", (void **)a);
     }
     if (o->kind == 1 && n == 132) {
-        return hs_make(L"C:\\WXR\\Windows\\SystemApps\\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\\images\\SmallLogo.png",
+        /* the provider's icon, another package's file to the app that shows the account pane: a resource reference, which
+           the pane resolves itself. Anything else it opens with StorageFile.GetFileFromApplicationUriAsync. */
+        return hs_make(L"@{Microsoft.Windows.CloudExperienceHost_10.0.19041.3636_neutral_neutral_cw5n1h2txyewy?ms-resource://"
+                       L"Microsoft.Windows.CloudExperienceHost/Files/images/SmallLogo.png}",
                        (void **)a);
     }
     if (o->kind == 1 && n == 35) {
@@ -1072,6 +1075,9 @@ static HRESULT get_factory(void *hs, void **f)
         }
         if (SUCCEEDED(hr) && *f) {
             slog("[act] %ls -> %ls (0x%08lX)", cls, g_dllname[g_cat[i].dll], (unsigned long)hr);
+            if (!lstrcmpW(cls, L"Windows.Internal.UI.ApplicationSettings.AccountsControlBroker")) {
+                pkg_account_pane(1);
+            }
             if (!lstrcmpW(cls, L"Windows.Storage.KnownFolders")) {
                 knownfolders_patch(*f);
             }
@@ -1222,8 +1228,10 @@ static HRESULT oop_factory(void *hs, const GUID *iid, void **out)
     req[sizeof req - 1] = 0;
     wxr_broker_pipe_w(g_wxr_root, pn, 96);
     if (!CallNamedPipeW(pn, req, (DWORD)strlen(req), rep, 65535, &n, 5000)) {
+        /* no answer says nothing about the class: not remembered as missing, the next call asks again */
         slog("[act] %ls: broker not reachable (%lu)", cls, GetLastError());
-        n = 0;
+        free(rep);
+        return hr;
     }
     rep[n] = 0;
     if (!strncmp(rep, "ok\t", 3)) {
@@ -1260,6 +1268,109 @@ static HRESULT oop_factory(void *hs, const GUID *iid, void **out)
     }
     free(rep);
     return hr;
+}
+/* AccountsSettingsPane.Show...ForUserAsync(user) (the Store's "Sign in"): Windows.AccountsControl.dll compares the user
+   with the UserManager service's object and hands it to the pane's process. Apps hold WXR's stand-in
+   Windows.System.User, which can do neither, and there is only the one user: the calls without a user are the same. */
+static HRESULT pane_without_user(IUnknown *statics, int slot, void **out)
+{
+    static const GUID statics2 = {0xD21DF7C2, 0xCE0D, 0x484F, {0xB8, 0xE8, 0xE8, 0x23, 0xC2, 0x15, 0x76, 0x5E}};
+    typedef HRESULT(WINAPI * PShow)(void *, void **);
+    IUnknown *s2 = NULL;
+    HRESULT hr = statics->lpVtbl->QueryInterface(statics, &statics2, (void **)&s2);
+    if (SUCCEEDED(hr)) {
+        hr = WXR_SLOT(s2, slot, PShow)(s2, out);
+        s2->lpVtbl->Release(s2);
+    }
+    slog("[act] AccountsSettingsPane.%s for the user -> 0x%08lX", slot == 6 ? "ShowManageAccounts" : "ShowAddAccount",
+         (unsigned long)hr);
+    return hr;
+}
+static HRESULT WINAPI pane_manage_for_user(IUnknown *statics, void *user, void **out)
+{
+    (void)user;
+    return pane_without_user(statics, 6, out);
+}
+static HRESULT WINAPI pane_add_for_user(IUnknown *statics, void *user, void **out)
+{
+    (void)user;
+    return pane_without_user(statics, 7, out);
+}
+static void accounts_pane_factory(IUnknown *f)
+{
+    static const GUID statics3 = {0x08410458, 0xA2BA, 0x4C6F, {0xB4, 0xAC, 0x48, 0xF5, 0x14, 0x33, 0x12, 0x16}};
+    static BOOL done;
+    IUnknown *st = NULL;
+    if (done || !msa_windows_signin() || FAILED(f->lpVtbl->QueryInterface(f, &statics3, (void **)&st)) || !st) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_win_patch);
+    if (!done) {
+        void **vt = WXR_VTBL(st);
+        done = win_write_slot(&vt[6], (void *)pane_manage_for_user) && win_write_slot(&vt[7], (void *)pane_add_for_user);
+    }
+    ReleaseSRWLockExclusive(&g_win_patch);
+    st->lpVtbl->Release(st);
+}
+/* A saved account's picture in the account pane. It is a stream of the token broker's process, and the pane clones it
+   for the AccountsControl app on another thread than the one that received it. On Windows 10 the proxy of an agile
+   object is agile; Windows 7 refuses the call (RPC_E_WRONG_THREAD) and the app shows an empty window. The pane gets a
+   copy in this process's memory instead, a stream any thread can use. */
+typedef HRESULT(WINAPI *PWebAccountData_)(void *, void *, IUnknown *, int, void **);
+static PWebAccountData_ g_webaccountdata;
+static HRESULT WINAPI pane_account_with_stream(void *t, void *account, IUnknown *icon, int state, void **out)
+{
+    IStream *from = NULL, *mem = NULL;
+    IUnknown *copy = NULL;
+    HRESULT hr;
+    if (icon && *(const void **)icon != (const void *)rs_vt_ras) {
+        ULARGE_INTEGER got;
+        LARGE_INTEGER z;
+        got.QuadPart = 0;
+        z.QuadPart = 0;
+        if (SUCCEEDED(hr = CreateStreamOverRandomAccessStream(icon, &IID_IStream, (void **)&from)) &&
+            SUCCEEDED(hr = CreateStreamOnHGlobal(NULL, TRUE, &mem))) {
+            BYTE part[4096];
+            ULONG n = 0;
+            while (SUCCEEDED(hr = from->lpVtbl->Read(from, part, sizeof part, &n)) && n &&
+                   SUCCEEDED(hr = mem->lpVtbl->Write(mem, part, n, NULL))) {
+                got.QuadPart += n;
+            }
+            mem->lpVtbl->Seek(mem, z, STREAM_SEEK_SET, NULL);
+            if (SUCCEEDED(hr)) {
+                hr = CreateRandomAccessStreamOverStream(mem, 0, &RS_IID_IRandomAccessStream, (void **)&copy);
+            }
+        }
+        slog("[act] account picture copied into this process: %llu bytes, 0x%08lX", (unsigned long long)got.QuadPart,
+             (unsigned long)hr);
+        if (mem) {
+            mem->lpVtbl->Release(mem);
+        }
+        if (from) {
+            from->lpVtbl->Release(from);
+        }
+    }
+    hr = g_webaccountdata(t, account, copy ? copy : icon, state, out);
+    if (copy) {
+        copy->lpVtbl->Release(copy);
+    }
+    return hr;
+}
+static void webaccountdata_factory(IUnknown *f)
+{
+    static const GUID factory = {0x9E935434, 0xF197, 0x4D6A, {0xB6, 0x5E, 0xC6, 0xAD, 0x45, 0x0A, 0xA0, 0x10}};
+    IUnknown *st = NULL;
+    if (g_webaccountdata || FAILED(f->lpVtbl->QueryInterface(f, &factory, (void **)&st)) || !st) {
+        return;
+    }
+    AcquireSRWLockExclusive(&g_win_patch);
+    if (!g_webaccountdata) {
+        void **vt = WXR_VTBL(st);
+        g_webaccountdata = (PWebAccountData_)vt[8]; /* CreateWebAccountDataWithStream */
+        win_write_slot(&vt[8], (void *)pane_account_with_stream);
+    }
+    ReleaseSRWLockExclusive(&g_win_patch);
+    st->lpVtbl->Release(st);
 }
 /* the broker's side of oop_factory (wxroop.inc): a class a hosted service registered, its factory's iid interface
    marshaled into s for another process of this machine. S_FALSE: no hosted service serves cls. */
@@ -1340,6 +1451,12 @@ __declspec(dllexport) HRESULT WINAPI RoGetActivationFactory(void *hs, const GUID
         hr = qi(f, iid, out);
         if (SUCCEEDED(hr) && *out && !lstrcmpW(p_raw(hs, NULL), L"Windows.UI.Xaml.Window")) {
             xaml_window_factory((IUnknown *)f);
+        }
+        if (SUCCEEDED(hr) && *out && !lstrcmpW(p_raw(hs, NULL), L"Windows.UI.ApplicationSettings.AccountsSettingsPane")) {
+            accounts_pane_factory((IUnknown *)f);
+        }
+        if (SUCCEEDED(hr) && *out && !lstrcmpW(p_raw(hs, NULL), L"Windows.Internal.UI.ApplicationSettings.WebAccountData")) {
+            webaccountdata_factory((IUnknown *)f);
         }
         rel(f);
         if (FAILED(hr)) {

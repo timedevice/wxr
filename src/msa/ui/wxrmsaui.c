@@ -459,6 +459,87 @@ static void *wrap_add_account(void *op)
 }
 /* ------------------------------------------------------------------ state */
 static HWND g_hwnd;
+
+/* The provider's parent window. It asks CoreWindow.GetForCurrentThread() for its handle (GetCurrentWindowHandle), which on
+   Windows 10 is the CloudExperienceHost's CoreWindow. This host has a plain window, so the handle stayed 0, and for a
+   request that names a known account wlidsvc refuses that (HandleAcquireTokensWithNGC: ERROR_INVALID_WINDOW_HANDLE) before
+   it gets to asking for the password page. Only the provider's own import is replaced, and only for that class. */
+static const GUID IID_CoreWindowStatic = {0x4D239005, 0x3C2A, 0x41B1, {0x90, 0x22, 0x53, 0x6B, 0xB9, 0xCF, 0x93, 0xB1}};
+static const GUID IID_CoreWindowInterop = {0x45D64A29, 0xA63E, 0x4CB6, {0xB4, 0x98, 0x57, 0x81, 0xD2, 0x98, 0xCB, 0x4F}};
+static HRESULT __stdcall cw_qi(void *t, const GUID *iid, void **out);
+static ULONG __stdcall cw_ref(void *t)
+{
+    (void)t;
+    return 1; /* static objects */
+}
+static HRESULT __stdcall cw_handle(void *t, HWND *h)
+{
+    (void)t;
+    *h = g_hwnd;
+    wlog("the provider's parent window: %p", (void *)g_hwnd);
+    return g_hwnd ? S_OK : E_FAIL;
+}
+static HRESULT __stdcall cw_none(void *t)
+{
+    (void)t;
+    return E_NOTIMPL;
+}
+static HRESULT __stdcall cw_current(void *t, void **out);
+static void *const g_cw_static_vt[] = {cw_qi, cw_ref, cw_ref, cw_none, cw_none, cw_none, cw_current};
+static void *const g_cw_interop_vt[] = {cw_qi, cw_ref, cw_ref, cw_handle, cw_none /* put_MessageHandled */};
+static void *const *g_cw_static = g_cw_static_vt;
+static void *const *g_cw_interop = g_cw_interop_vt;
+static HRESULT __stdcall cw_current(void *t, void **out)
+{
+    (void)t;
+    *out = &g_cw_interop;
+    return S_OK;
+}
+static HRESULT __stdcall cw_qi(void *t, const GUID *iid, void **out)
+{
+    const GUID *own = t == (void *)&g_cw_static ? &IID_CoreWindowStatic : &IID_CoreWindowInterop;
+    *out = NULL;
+    if (!IsEqualGUID(iid, own) && !IsEqualGUID(iid, &IID_IUnknown)) {
+        return E_NOINTERFACE;
+    }
+    *out = t;
+    return S_OK;
+}
+static PRoGetAF g_provider_getaf;
+static HRESULT WINAPI provider_getaf(void *cls, const GUID *iid, void **out)
+{
+    const WCHAR *n = pHsRaw(cls, NULL);
+    if (n && !wcscmp(n, L"Windows.UI.Core.CoreWindow") && IsEqualGUID(iid, &IID_CoreWindowStatic)) {
+        *out = (void *)&g_cw_static;
+        return S_OK;
+    }
+    return g_provider_getaf(cls, iid, out);
+}
+static void provider_window(void)
+{
+    BYTE *m = (BYTE *)GetModuleHandleW(L"MicrosoftAccount.TokenProvider.Core.dll");
+    IMAGE_NT_HEADERS *nt = m ? (IMAGE_NT_HEADERS *)(m + ((IMAGE_DOS_HEADER *)m)->e_lfanew) : NULL;
+    DWORD rva = nt ? nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress : 0;
+    IMAGE_IMPORT_DESCRIPTOR *d = rva ? (IMAGE_IMPORT_DESCRIPTOR *)(m + rva) : NULL;
+    for (; d && d->Name; d++) {
+        IMAGE_THUNK_DATA *names = (IMAGE_THUNK_DATA *)(m + d->OriginalFirstThunk);
+        IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(m + d->FirstThunk);
+        for (; d->OriginalFirstThunk && names->u1.AddressOfData; names++, iat++) {
+            DWORD old;
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal) ||
+                strcmp((char *)((IMAGE_IMPORT_BY_NAME *)(m + names->u1.AddressOfData))->Name, "RoGetActivationFactory")) {
+                continue;
+            }
+            if (VirtualProtect(iat, sizeof *iat, PAGE_READWRITE, &old)) {
+                g_provider_getaf = (PRoGetAF)(ULONG_PTR)iat->u1.Function;
+                iat->u1.Function = (ULONG_PTR)provider_getaf;
+                VirtualProtect(iat, sizeof *iat, old, &old);
+                return;
+            }
+        }
+    }
+    wlog("the provider's window import was not found");
+}
 static ICoreWebView2 *g_wv;
 static ICoreWebView2Controller *g_ctl;
 static ICoreWebView2Environment *g_env;
@@ -734,7 +815,7 @@ static int r_encrypt(J *a, char *o, int c)
         s = (char *)malloc(n + 1);
         if (s && b64(out.pbData, out.cbData, 0x40000001, s, &n)) {
             s[n] = 0;
-            wlog("encryptUserData: protected %lu bytes -> %lu base64 characters", (unsigned long)in.cbData, (unsigned long)n);
+            wlog("encryptUserData: done"); /* no sizes: they give the password's length away */
             jquote(o, c, s);
             free(s);
             LocalFree(out.pbData);
@@ -1449,6 +1530,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE pi, LPSTR cmd, int show)
     if (!g_exec) {
         return 1;
     }
+    provider_window();
 
     /* the window and WebView2 */
     memset(&wc, 0, sizeof wc);

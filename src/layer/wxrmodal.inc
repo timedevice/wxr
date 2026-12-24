@@ -75,6 +75,7 @@ static DWORD WINAPI mx_wait(LPVOID x)
     WaitForSingleObject(m->process, INFINITE);
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     hr = WXR_SLOT(m->handler, 3, PInvoke)(m->handler, &g_mx_mgr, &g_mx_ev);
+    pkg_account_pane(0);
     slog("[modal] app pid %lu ended: the caller's handler told (0x%08lX)", (unsigned long)m->pid, (unsigned long)hr);
     m->handler->lpVtbl->Release(m->handler);
     CloseHandle(m->process);
@@ -218,6 +219,7 @@ static HRESULT WINAPI mx_dismiss(void *t, UINT64 id)
 {
     (void)t;
     slog("[modal] dismiss pid %lu", (unsigned long)id);
+    pkg_account_pane(0);
     if (id) {
         EnumWindows(mx_close_win, (LPARAM)id);
     }

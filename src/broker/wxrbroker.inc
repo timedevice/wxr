@@ -167,25 +167,31 @@ static void broker_request(char *req, char *reply, int cap)
     }
     _snprintf(reply, cap, "error unknown request");
 }
+static HANDLE broker_pipe(const char *name)
+{
+    HANDLE p;
+    while ((p = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX,
+                                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
+                                         0x8 /* PIPE_REJECT_REMOTE_CLIENTS */,
+                                 PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, NULL)) == INVALID_HANDLE_VALUE) {
+        L("CreateNamedPipe failed %lu", GetLastError());
+        Sleep(1000);
+    }
+    return p;
+}
 static DWORD WINAPI broker_thread(LPVOID x)
 {
     char name[100];
+    HANDLE p;
     (void)x;
     broker_load_layer();
     broker_pipe_name(name, sizeof name);
     L("activation endpoint %s", name);
+    p = broker_pipe(name);
     for (;;) {
-        HANDLE p = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX,
-                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
-                                            0x8 /* PIPE_REJECT_REMOTE_CLIENTS */,
-                                    PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, NULL);
         static char req[65536], reply[65536];
+        HANDLE next;
         DWORD n = 0;
-        if (p == INVALID_HANDLE_VALUE) {
-            L("CreateNamedPipe failed %lu", GetLastError());
-            Sleep(1000);
-            continue;
-        }
         if (ConnectNamedPipe(p, NULL) || GetLastError() == ERROR_PIPE_CONNECTED) {
             if (ReadFile(p, req, sizeof req - 1, &n, NULL)) {
                 req[n] = 0;
@@ -194,8 +200,12 @@ static DWORD WINAPI broker_thread(LPVOID x)
                 FlushFileBuffers(p);
             }
         }
+        /* the next instance before this one goes: a client calling with none there gets "file not found" at once
+           instead of waiting its turn */
+        next = broker_pipe(name);
         DisconnectNamedPipe(p);
         CloseHandle(p);
+        p = next;
     }
     return 0;
 }

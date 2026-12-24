@@ -320,9 +320,16 @@ __declspec(dllexport) NTSTATUS NTAPI RtlClearThreadWorkOnBehalfTicket(void)
 {
     return STATUS_SUCCESS;
 }
+/* TRUE on desktop Windows 10. Asked by the hosted UserManager service: with FALSE it takes this for an edition without
+   winlogon, sets out to launch the shell itself, waits 5 minutes for a token to do it with and then stops.
+   Everything else has only ever run with FALSE here. */
 __declspec(dllexport) BOOLEAN NTAPI RtlIsMultiSessionSku(void)
 {
-    return FALSE;
+    HMODULE um = GetModuleHandleA("usermgr.dll"), from = NULL;
+    return um &&
+           GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              (LPCSTR)__builtin_return_address(0), &from) &&
+           from == um;
 }
 __declspec(dllexport) void NTAPI RtlFlushHeaps(void)
 {}

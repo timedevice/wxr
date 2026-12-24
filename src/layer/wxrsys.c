@@ -206,6 +206,7 @@ static void obj_type_name(HANDLE h, char *out, size_t n);
 #include "wxrapisets.inc"
 #include "wxruser.inc"
 #include "wxrcom.inc"
+#include "wxrwinacct.inc" /* the account Windows was signed in with */
 #include "wxrgdk.inc"
 #include "wxrmarshal.inc"
 #include "wxrwin8.inc"

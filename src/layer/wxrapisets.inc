@@ -766,65 +766,57 @@ __declspec(dllexport) LONG WINAPI RpcServerInterfaceGroupClose(void *group)
         LocalFree(g);
     }
     return 0;
-}/* RtlDeriveCapabilitySidsFromName (Windows 10): a capability name -> its group SID S-1-5-32-<h0..h7> and its
+}/* SHA-256 with Windows 7's CNG; BCryptHash is Windows 10's, Windows 7 has the CreateHash/HashData/FinishHash steps */
+static NTSTATUS sid_sha256(const void *data, ULONG len, DWORD out[8])
+{
+    typedef LONG(WINAPI * POpen)(void **, LPCWSTR, LPCWSTR, ULONG);
+    typedef LONG(WINAPI * PClose)(void *, ULONG);
+    typedef LONG(WINAPI * PCreate)(void *, void **, BYTE *, ULONG, BYTE *, ULONG, ULONG);
+    typedef LONG(WINAPI * PData)(void *, BYTE *, ULONG, ULONG);
+    typedef LONG(WINAPI * PDestroy)(void *);
+    HMODULE b = LoadLibraryW(L"bcrypt.dll");
+    POpen open = b ? (POpen)GetProcAddress(b, "BCryptOpenAlgorithmProvider") : NULL;
+    PClose close_ = b ? (PClose)GetProcAddress(b, "BCryptCloseAlgorithmProvider") : NULL;
+    PCreate cr = b ? (PCreate)GetProcAddress(b, "BCryptCreateHash") : NULL;
+    PData da = b ? (PData)GetProcAddress(b, "BCryptHashData") : NULL;
+    PData fi = b ? (PData)GetProcAddress(b, "BCryptFinishHash") : NULL;
+    PDestroy de = b ? (PDestroy)GetProcAddress(b, "BCryptDestroyHash") : NULL;
+    void *alg = NULL, *hh = NULL;
+    LONG st;
+    if (!open || !close_ || !cr || !da || !fi || !de || open(&alg, L"SHA256", NULL, 0) < 0) {
+        return (NTSTATUS)0xC00000BB; /* STATUS_NOT_SUPPORTED */
+    }
+    st = cr(alg, &hh, NULL, 0, NULL, 0, 0);
+    if (st >= 0) {
+        st = da(hh, (BYTE *)data, len, 0);
+        if (st >= 0) {
+            st = fi(hh, (BYTE *)out, 32, 0);
+        }
+        de(hh);
+    }
+    close_(alg, 0);
+    return st;
+}
+/* RtlDeriveCapabilitySidsFromName (Windows 10): a capability name -> its group SID S-1-5-32-<h0..h7> and its
    capability SID S-1-15-3-1024-<h0..h7>, h = SHA-256 of the upper-cased name (UTF-16LE) as 8 DWORDs. The caller
    gives both buffers (kernelbase's DeriveCapabilitySidsFromName passes SECURITY_MAX_SID_SIZE each). The UserManager
    service builds its security descriptors with it and stops when it fails. Hashing: Windows 7's CNG (bcrypt). */
 __declspec(dllexport) NTSTATUS NTAPI RtlDeriveCapabilitySidsFromName(const USTR_ *name, PSID group, PSID cap)
 {
-    typedef LONG(WINAPI * POpen)(void **, LPCWSTR, LPCWSTR, ULONG);
-    typedef LONG(WINAPI * PHash)(void *, BYTE *, ULONG, BYTE *, ULONG, BYTE *, ULONG);
-    typedef LONG(WINAPI * PClose)(void *, ULONG);
-    static POpen open;
-    static PHash hash;
-    static PClose close_;
     static SID_IDENTIFIER_AUTHORITY nt = {SECURITY_NT_AUTHORITY}, app = {SECURITY_APP_PACKAGE_AUTHORITY};
     WCHAR up[256];
     DWORD h[8];
-    void *alg = NULL;
     USHORT n, i;
     LONG st;
     if (!name || !name->Buffer || !group || !cap || name->Length / 2 > 256) {
         return STATUS_INVALID_PARAMETER;
-    }
-    if (!open) {
-        HMODULE b = LoadLibraryW(L"bcrypt.dll");
-        hash = b ? (PHash)GetProcAddress(b, "BCryptHash") : NULL;
-        close_ = b ? (PClose)GetProcAddress(b, "BCryptCloseAlgorithmProvider") : NULL;
-        open = b ? (POpen)GetProcAddress(b, "BCryptOpenAlgorithmProvider") : NULL;
     }
     n = name->Length / 2;
     for (i = 0; i < n; i++) {
         up[i] = name->Buffer[i];
     }
     CharUpperBuffW(up, n);
-    /* BCryptHash is Windows 10's; Windows 7 has the CreateHash/HashData/FinishHash steps */
-    if (!open || open(&alg, L"SHA256", NULL, 0) < 0) {
-        return (NTSTATUS)0xC00000BB; /* STATUS_NOT_SUPPORTED */
-    }
-    if (hash) {
-        st = hash(alg, NULL, 0, (BYTE *)up, n * 2, (BYTE *)h, sizeof h);
-    } else {
-        typedef LONG(WINAPI * PCreate)(void *, void **, BYTE *, ULONG, BYTE *, ULONG, ULONG);
-        typedef LONG(WINAPI * PData)(void *, BYTE *, ULONG, ULONG);
-        typedef LONG(WINAPI * PFinish)(void *, BYTE *, ULONG, ULONG);
-        typedef LONG(WINAPI * PDestroy)(void *);
-        HMODULE b = GetModuleHandleW(L"bcrypt.dll");
-        PCreate cr = (PCreate)GetProcAddress(b, "BCryptCreateHash");
-        PData da = (PData)GetProcAddress(b, "BCryptHashData");
-        PFinish fi = (PFinish)GetProcAddress(b, "BCryptFinishHash");
-        PDestroy de = (PDestroy)GetProcAddress(b, "BCryptDestroyHash");
-        void *hh = NULL;
-        st = cr && da && fi && de ? cr(alg, &hh, NULL, 0, NULL, 0, 0) : (LONG)0xC00000BB;
-        if (st >= 0) {
-            st = da(hh, (BYTE *)up, n * 2, 0);
-            if (st >= 0) {
-                st = fi(hh, (BYTE *)h, sizeof h, 0);
-            }
-            de(hh);
-        }
-    }
-    close_(alg, 0);
+    st = sid_sha256(up, n * 2, h);
     if (st < 0) {
         return st;
     }
@@ -838,6 +830,42 @@ __declspec(dllexport) NTSTATUS NTAPI RtlDeriveCapabilitySidsFromName(const USTR_
         *GetSidSubAuthority(cap, 2 + i) = h[i];
     }
     return 0;
+}
+/* AppContainerDeriveSidFromMoniker (kernelbase): an app container's SID, S-1-15-2-<h0..h6>, h = SHA-256 of the
+   lower-cased package family name (UTF-16LE). The caller frees it with FreeSid. TokenBroker makes the caller's address
+   ms-app://<SID> from it, which the account server compares with the app's registration. */
+static HRESULT appcontainer_sid(const WCHAR *moniker, DWORD sub[8])
+{
+    WCHAR low[256];
+    DWORD h[8];
+    size_t n = moniker ? wcslen(moniker) : 0;
+    if (!n || n > 255) {
+        return E_INVALIDARG;
+    }
+    memcpy(low, moniker, (n + 1) * sizeof(WCHAR));
+    CharLowerBuffW(low, (DWORD)n);
+    if (sid_sha256(low, (ULONG)(n * 2), h) < 0) {
+        return E_FAIL;
+    }
+    sub[0] = 2; /* SECURITY_APP_PACKAGE_BASE_RID */
+    memcpy(sub + 1, h, 7 * sizeof(DWORD));
+    return S_OK;
+}
+__declspec(dllexport) HRESULT WINAPI AppContainerDeriveSidFromMoniker(LPCWSTR moniker, PSID *sid)
+{
+    static SID_IDENTIFIER_AUTHORITY app = {SECURITY_APP_PACKAGE_AUTHORITY};
+    DWORD s[8];
+    HRESULT hr;
+    if (!sid) {
+        return E_INVALIDARG;
+    }
+    *sid = NULL;
+    hr = appcontainer_sid(moniker, s);
+    if (SUCCEEDED(hr) && !AllocateAndInitializeSid(&app, 8, s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], sid)) {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    }
+    slog("[token] AppContainerDeriveSidFromMoniker(%ls) -> 0x%08lX", moniker ? moniker : L"", (unsigned long)hr);
+    return hr;
 }
 NTSTUB(RtlIsParentOfChildAppContainer)
 

@@ -346,27 +346,52 @@ static int ver_ge(const USHORT *a, const USHORT *b)
     return 1;
 }
 /* Package identity of other processes. Windows 10 keeps it in each process's token; here a packaged process publishes
-   it in a named mapping, Local\wxr.pkg.<pid> (three slots of PKG_PUB_CCH characters: full name, family name, AUMID),
-   which lives as long as the process. A process asking about another one (the broker, where TokenBroker checks who
+   it in a named mapping, Local\wxr.pkg.<pid> (four slots of PKG_PUB_CCH characters: full name, family name, AUMID and,
+   for an app Windows 10 runs in an AppContainer, the family name again), which lives as long as the process. A process asking about another one (the broker, where TokenBroker checks who
    is calling it) reads it there. A token is matched to its process through its TokenId, noted when OpenProcessToken
    or DuplicateTokenEx makes it. */
 #define PKG_PUB_CCH 400
+/* WXR_APPSID=1 (off by default, unfinished): apps sign in with their own AppContainer SID instead of as a desktop program
+   (S-1-5-11). Set it for the broker too. The Store works without it; Clock's sign-in fails either way: without, at the
+   account server; with it, before the account provider is asked (docs/msa-signin.md). */
+static int pkg_appsid(void)
+{
+    static int on = -1;
+    WCHAR v[4];
+    if (on < 0) {
+        on = GetEnvironmentVariableW(L"WXR_APPSID", v, 4) == 1 && v[0] == L'1';
+    }
+    return on;
+}
+static WCHAR *g_pkg_pub; /* this process's mapping; NULL = not packaged */
 static void pkg_publish(const WCHAR *full, const WCHAR *family, const WCHAR *aumid)
 {
     static HANDLE m;
     WCHAR nm[48], *v;
     _snwprintf(nm, 48, L"Local\\wxr.pkg.%lu", (unsigned long)GetCurrentProcessId());
-    if (m || !(m = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 3 * PKG_PUB_CCH * 2, nm))) {
+    if (m || !(m = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4 * PKG_PUB_CCH * 2, nm))) {
         return;
     }
     if ((v = (WCHAR *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0))) {
         lstrcpynW(v, full, PKG_PUB_CCH);
         lstrcpynW(v + PKG_PUB_CCH, family, PKG_PUB_CCH);
         lstrcpynW(v + 2 * PKG_PUB_CCH, aumid, PKG_PUB_CCH);
-        UnmapViewOfFile(v);
+        lstrcpynW(v + 3 * PKG_PUB_CCH, g_app_fulltrust || !pkg_appsid() ? L"" : family, PKG_PUB_CCH);
+        g_pkg_pub = v;
     }
 }
-/* slot k (0 full name, 1 family name, 2 AUMID) of process pid's package; 0 = it has none */
+/* The account pane (AccountsSettingsPane). On Windows 10 its AccountsControlBroker runs in RuntimeBroker, outside the
+   app's AppContainer, and may list the accounts; an AppContainer app may not (TokenBroker: access denied). Here it runs
+   in the app, so while the pane is open the app is published without its AppContainer. The app's token request, made
+   after the pane is dismissed, is the app's own again. */
+static void pkg_account_pane(int open)
+{
+    if (g_pkg_pub && !g_app_fulltrust && pkg_appsid()) {
+        lstrcpynW(g_pkg_pub + 3 * PKG_PUB_CCH, open ? L"" : g_pkg_pub + PKG_PUB_CCH, PKG_PUB_CCH);
+        slog("[pkg] account pane %s: this app's AppContainer is %s", open ? "open" : "closed", open ? "hidden" : "shown");
+    }
+}
+/* slot k (0 full name, 1 family name, 2 AUMID, 3 family name of an AppContainer app) of process pid's package; 0 = it has none */
 static int pkg_of_pid(DWORD pid, int k, WCHAR *out)
 {
     WCHAR nm[48];
@@ -1853,6 +1878,7 @@ __declspec(dllexport) BOOL WINAPI DeleteStateContainerValue(HANDLE h, const WCHA
         return FALSE;
     }
     r = RegDeleteValueW(c->key, name);
+    slog("[state] DeleteStateContainerValue(%ls) -> %ld", name ? name : L"", r);
     if (r == ERROR_FILE_NOT_FOUND) {
         SetLastError(ERROR_OBJECT_NOT_FOUND);
         return FALSE;
@@ -1884,31 +1910,34 @@ __declspec(dllexport) BOOL WINAPI QueryStateContainerItemInfo(HANDLE h, const WC
     return FALSE;
 }
 /* EnumerateStateContainerItems(HCONTAINER, ULONG type, void *buf, ULONG *size): fills buf with a linked list of {
-   ULONG_PTR, PCWSTR name, entry *next } (strings in the same buffer); short buffer -> ERROR_INSUFFICIENT_BUFFER with
-   *size = needed, nothing -> ERROR_NO_MORE_ITEMS. type 1 = subcontainers; type 2 = values, whose entry layout is
-   unknown: reported as none (single values still work by name). */
+   ULONG type, PCWSTR name, entry *next } (strings in the same buffer); short buffer -> ERROR_INSUFFICIENT_BUFFER with
+   *size = needed, nothing -> ERROR_NO_MORE_ITEMS. type 1 = subcontainers, 2 = values: the same entry for both
+   (kernelbase 10.0.19041), of which Windows.Storage.ApplicationData reads name and next. The Store finds its signed-in
+   account by listing the values of Identity\CachedAccounts. */
 typedef struct StateItem {
-    ULONG_PTR kind;
+    ULONG type;
     const WCHAR *name;
     struct StateItem *next;
 } StateItem;
+static BOOL state_item_at(HKEY k, ULONG type, DWORD i, WCHAR *name /* 256 */, DWORD *len, DWORD *vtype)
+{
+    *len = 256;
+    *vtype = 0;
+    return (type == 1 ? RegEnumKeyExW(k, i, name, len, NULL, NULL, NULL, NULL)
+                      : RegEnumValueW(k, i, name, len, NULL, vtype, NULL, NULL)) == ERROR_SUCCESS;
+}
 __declspec(dllexport) BOOL WINAPI EnumerateStateContainerItems(HANDLE h, ULONG type, void *buf, ULONG *size)
 {
     StateCont *c = sc_of(h);
     WCHAR nm[256];
-    DWORD i, n, cnt = 0, need = 0;
+    DWORD i, n, vt, cnt = 0, need = 0;
     StateItem *e, *prev = NULL;
-    WCHAR *str;
-    if (!c || !size) {
+    WCHAR *str, *end;
+    if (!c || !size || (type != 1 && type != 2)) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    if (type != 1) {
-        slog("[state] EnumerateStateContainerItems(type %lu): values not enumerated", type);
-        SetLastError(ERROR_NO_MORE_ITEMS);
-        return FALSE;
-    }
-    for (i = 0; n = 256, RegEnumKeyExW(c->key, i, nm, &n, NULL, NULL, NULL, NULL) == ERROR_SUCCESS; i++) {
+    for (i = 0; state_item_at(c->key, type, i, nm, &n, &vt); i++) {
         cnt++;
         need += sizeof(StateItem) + (n + 1) * sizeof(WCHAR);
     }
@@ -1923,13 +1952,11 @@ __declspec(dllexport) BOOL WINAPI EnumerateStateContainerItems(HANDLE h, ULONG t
     }
     e = (StateItem *)buf;
     str = (WCHAR *)((BYTE *)buf + cnt * sizeof(StateItem));
-    for (i = 0; i < cnt; i++) {
-        n = 256;
-        if (RegEnumKeyExW(c->key, i, nm, &n, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) {
-            break;
-        }
+    end = (WCHAR *)((BYTE *)buf + need);
+    /* another thread may have written meanwhile: never past what was measured */
+    for (i = 0; i < cnt && state_item_at(c->key, type, i, nm, &n, &vt) && n + 1 <= (DWORD)(end - str); i++) {
         memcpy(str, nm, (n + 1) * sizeof(WCHAR));
-        e[i].kind = 0;
+        e[i].type = vt;
         e[i].name = str;
         e[i].next = NULL;
         if (prev) {
@@ -1938,7 +1965,11 @@ __declspec(dllexport) BOOL WINAPI EnumerateStateContainerItems(HANDLE h, ULONG t
         prev = &e[i];
         str += n + 1;
     }
-    slog("[state] EnumerateStateContainerItems: %lu subcontainers", cnt);
+    if (!prev) {
+        SetLastError(ERROR_NO_MORE_ITEMS);
+        return FALSE;
+    }
+    slog("[state] EnumerateStateContainerItems: %lu %s", i, type == 1 ? "subcontainers" : "values");
     return TRUE;
 }
 /* ---- state atoms: ApplicationDataCompositeValue (Clock's settings). Signatures from Windows.Storage.ApplicationData's call sites:
@@ -2483,7 +2514,8 @@ static int pkg_dep_path(int i, WCHAR *out)
 
 /* AppContainer as the app sees it. A UWP app runs in an AppContainer on Win10, and apps test it (the Store's UI and
    its desktop extension are one exe told apart by the token). Win7 has none: TRUE only for a UWP app and only to the
-   app's own code; Win10's system DLLs keep FALSE, as their brokered paths need Win10 services. */
+   app's own code; Win10's system DLLs keep FALSE, as their brokered paths need Win10 services. The Microsoft account
+   extension is the exception: it names the app to the account server by this SID (S-1-5-11 for a desktop program). */
 static int pkg_appcontainer_for(void *ret_addr)
 {
     HMODULE m = NULL;
@@ -2498,34 +2530,42 @@ static int pkg_appcontainer_for(void *ret_addr)
         !GetModuleFileNameW(m, mp, MAX_PATH)) {
         return 0;
     }
+    if (pkg_appsid() && wcsrchr(mp, L'\\') && !_wcsicmp(wcsrchr(mp, L'\\') + 1, L"MicrosoftAccountWAMExtension.dll")) {
+        return 1;
+    }
     n = wcslen(g_ent[0].path);
     return !_wcsnicmp(mp, g_ent[0].path, n) && (mp[n] == L'\\' || !mp[n]);
 }
-/* S-1-15-2-x1..x7 from the package family name (stable per package; Win10 derives it with SHA-256, this only needs
-   to be unique) */
-static ULONG pkg_appcontainer_sid(BYTE *sid, ULONG cap)
+/* the AppContainer SID Windows 10 gives a package (appcontainer_sid, wxrapisets.inc); NULL = this process's own */
+static ULONG pkg_appcontainer_sid(const WCHAR *family, BYTE *sid, ULONG cap)
 {
-    ULONG need = 8 + 4 * 8, h = 2166136261u, k;
-    const WCHAR *f;
-    int i;
+    ULONG need = 8 + 4 * 8;
     if (cap < need) {
         return need;
     }
     pkg_load();
-    f = g_nent ? g_ent[0].family : L"";
+    memset(sid, 0, need);
+    /* revision, 8 subauthorities, authority 15 (APP_PACKAGE) */
     sid[0] = 1;
     sid[1] = 8;
-    memset(sid + 2, 0, 5);
-    /* revision, 8 subauthorities, authority 15 (APP_PACKAGE) */
     sid[7] = 15;
-    ((DWORD *)(sid + 8))[0] = 2;
-    for (i = 1; i < 8; i++) {
-        for (k = 0; f[k]; k++) {
-            h = (h ^ (towlower(f[k]) + i)) * 16777619u;
-        }
-        ((DWORD *)(sid + 8))[i] = h;
-    }
+    appcontainer_sid(family ? family : g_nent ? g_ent[0].family : L"", (DWORD *)(sid + 8));
     return need;
+}
+/* the token of an AppContainer app that TokenBroker looks at in the broker: whose app it is. TokenBroker names the app
+   to the account server by the token's AppContainer SID; without one the app signed in as a desktop program
+   (S-1-5-11). */
+static int pkg_appcontainer_client(HANDLE token, void *ret_addr, WCHAR *family)
+{
+    HMODULE m = NULL;
+    WCHAR mp[MAX_PATH], *b;
+    DWORD pid;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)ret_addr, &m) ||
+        !GetModuleFileNameW(m, mp, MAX_PATH) || !(b = wcsrchr(mp, L'\\')) || _wcsicmp(b + 1, L"TokenBroker.dll")) {
+        return 0;
+    }
+    return (pid = tok_pid(token)) != 0 && pkg_of_pid(pid, 3, family);
 }
 /* a packaged process whose <Application> is not Windows.FullTrustApplication (AppPolicyGetWindowingModel: Universal) */
 static int pkg_is_uwp_app(void)

@@ -335,6 +335,11 @@ __declspec(dllexport) HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *
         }
     }
     {
+        if (!outer && idstore2_create(clsid, iid, ppv)) {
+            return S_OK;
+        }
+    }
+    {
         static const GUID creo = {0x00000352, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
         if (!outer && ppv && IsEqualGUID(clsid, &creo) && IsEqualGUID(iid, &RE_IID_INT)) {
             return re_create(iid, ppv);

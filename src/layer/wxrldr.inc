@@ -152,6 +152,8 @@ static const char *const g_wxr_apisib[][2] = {
            success with no serializer and the caller crashed */
         {"api-ms-win-core-winrt-propertysetprivate-l1-1-0.dll", "wintypes.dll"},
         {"api-ms-win-core-winrt-propertysetprivate-l1-1-1.dll", "wintypes.dll"},
+        /* RoGetBufferMarshaler: an IBuffer passed to another process (VxKex's answers E_NOTIMPL) */
+        {"api-ms-win-core-winrt-robuffer-l1-1-0.dll", "wintypes.dll"},
         /* the identity providers list (EnumerateIdentityProviders, GetDefaultIdentityProvider...: the Microsoft account extension of the token
            provider asks it which providers there are, and without one reports ERROR_NO_SUCH_USER): Windows 10's sechost.dll answers from its
            own cache of HKLM\SOFTWARE\Microsoft\IdentityStore. It is bound from an api set only: sechost.dll stays Win7's for every direct import */
@@ -1181,6 +1183,7 @@ static FARPROC wxr_delay_one(BYTE *base, const WXRDLY_ *dd, ULONGLONG *thunk)
         if (!strncmp(fn, "Ndr", 3) || !strncmp(fn, "ObjectStublessClient", 20)) {
             ndr_compat((HMODULE)base);
         }
+        p = winacct_delay((HMODULE)base, fn, p);
     }
     if (d->m && dd->ModuleHandleRVA && VirtualProtect(slot, 8, PAGE_READWRITE, &old)) {
         *slot = d->m;

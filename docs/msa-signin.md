@@ -4,9 +4,9 @@ WXR signs in to a Microsoft account with **Windows 10's own account stack**, run
 reimplements Microsoft's protocol: the Win10 binaries talk to Microsoft's servers themselves. WXR provides the
 environment they expect (a host process, a sign-in window, some missing OS functions) and stays out of the data path.
 
-Status: the sign-in works end to end with a test client (`acpane_probe`): the sign-in page is shown, Microsoft accepts
-the request and issues a user token. The Microsoft Store's own sign-in is **not** usable yet (see
-[Known gaps](#known-gaps)). Everything is optional (setup component "Microsoft account sign-in") and off by default.
+Status: the Microsoft Store's own **Sign in** works with a real account: the account pane, the Library and "Owned" show the
+account's data, and the sign-in is still there after the Store is restarted. Signing out and switching accounts are not
+tested yet (see [Known gaps](#known-gaps)). Everything is optional (setup component "Microsoft account sign-in") and off by default.
 
 ## What runs where
 
@@ -87,6 +87,8 @@ Windows 7 lacks several things these DLLs rely on. All are small and live in the
 | `WXR_TBTRACE=@file` | Logs calls and return values of functions listed in a file (`module+rva name` or `module!export`) |
 | `WXR_TBTRACE_EARLY=mod!fn,…` | The same, armed before the services start |
 | `WXR_DUMPAFTER=<s>` | Dumps all broker thread stacks once after that many seconds (hangs) |
+| `WXR_CRASHDUMP=<folder>` | Writes a memory dump when an app ends in a fail-fast (it can hold account data: delete it afterwards) |
+| `WXR_APPSID=1` | Unfinished: UWP apps sign in with their own AppContainer SID (set it for the broker too), see Known gaps |
 | `WXR_OOP_DELAY=<s>` | Waits before starting the services |
 
 The trace redacts element text and attributes that look like secrets and long values. Win10 symbols for the DLLs come
@@ -102,13 +104,17 @@ Defaults request the Store's client id and scope; `ACPANE_SCOPE` / `ACPANE_CLIEN
 
 ## Known gaps
 
-- The Microsoft Store's sign-in flyout crashes the Store inside `dcomp.dll` (in-app acrylic), before the sign-in starts.
-  That is a rendering problem, separate from the account stack.
-- The page is the older "Add your Microsoft account" layout; Windows' own account chooser path (which gets the newer
-  page) is not driven.
+- Signing out of the Store, a second account and an expired sign-in are not tested.
+- The page is the older "Add your Microsoft account" layout.
 - No Windows Hello / NGC, no XToken device authentication, no work or school accounts.
 - The services run as the current user, not as SYSTEM, so system-store writes go to the per-user overlay.
 - Tested on Windows 10 22H2 files only.
+- Windows Clock (To Do) cannot sign in. The account picker opens and offers the saved account, but the token request for
+  `User.Read Tasks.ReadWrite` fails and Clock shows no message. Probable cause: TokenBroker names the app to the account
+  server by the AppContainer SID in the caller's token (class 31). Our tokens have none, so every UWP app signs in as
+  `ms-app://S-1-5-11/`, a desktop program; the Store's request passes that way. `WXR_APPSID=1` gives the app its real SID.
+  The request then ends without an error in TokenBroker and before the sign-in window starts; not explained yet.
+  The account pane must keep the desktop identity (`pkg_account_pane`): TokenBroker lets no AppContainer app list accounts.
 
 ## Why the tokens did not flow at first (for maintainers)
 
@@ -122,3 +128,23 @@ cause was one level down:
    the missing file failed the whole request (0x80070002, reported as a network error).
 5. The Windows Hello enumeration spun forever on a stub that never said "no more items" (the sign-in window stayed on
    "Please wait").
+6. UserManager took Windows 7 for an edition without winlogon (`RtlIsMultiSessionSku` answered FALSE): it waited 5 minutes
+   for a token to launch the shell with, then stopped. It is now answered TRUE, for `usermgr.dll` only.
+7. The Store said "Check your connection" after a good sign-in: the broker's pipe had no listener for a moment between two
+   requests, and the layer remembered the one failed request for good, so every later token request failed.
+8. For an account Windows already knows, wlidsvc wants a parent window (`HandleAcquireTokensWithNGC`, 0x80070578), which the
+   provider takes from the thread's CoreWindow. `wxrmsaui.exe` has a plain window and hands it over (`provider_window`).
+
+### Why the Store forgot the account at its next start
+
+At start the Store reads its saved account, gets a token for it without a window, and drops the account if any step fails:
+
+1. The layer listed only the subfolders of a settings container, not its values (`EnumerateStateContainerItems`), so the
+   Store found no saved account.
+2. The account's properties cross processes as a string map, whose proxies live in `WinTypes.dll` and were not registered
+   (0x80040155). They are now in `g_oopps` (`wxrmarshal.inc`).
+3. TokenBroker asks how the Windows user signed in, through an LSA extension and an identity store Windows 7 does not have.
+   `wxrwinacct.inc` answers "a local Windows account".
+4. The Store asks Windows which account it used last (`StoreConfiguration.GetStoreWebAccountId`) and removes every saved
+   account with another id. The stand-in always answered "none"; it now keeps the id under
+   `HKCU\Software\wxr\StoreConfiguration` (`rt_storecfg.c`), for sign-ins through this account stack only.

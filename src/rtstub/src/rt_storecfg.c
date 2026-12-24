@@ -225,23 +225,99 @@ HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics_FilterUnsupportedSystemFe
     return S_OK;
 }
 
-/* ---- IStoreConfigurationStatics4.GetStoreWebAccountId: the signed-in account the Store would SHOW. Reports EMPTY on purpose.
- * The functional sign-in (the user ticket on the order) works through rt_onlineid/rt_msa regardless; this is only the cosmetic
- * "signed in as <you>" chip. Returning the account id here flips the Store into full signed-in mode, where it fans out to many
- * authenticated backend calls (its own Windows.Web.Http requests, an Xbox xsts token, the Graph profile) - our user token is
- * not accepted across all of those, so the Store concludes it is offline and locks the UI. Making the
- * chip show would require the token to satisfy those services too (deep, unbounded) for a cosmetic gain, so it stays empty. */
+/* ---- StoreConfiguration's Store account: the web account id the Store hands over once somebody has signed in, which Windows
+ * keeps. At its next start the Store asks for it and keeps a saved Microsoft account only if the ids match, so an empty answer
+ * signs it out at every start.
+ * Kept only for a sign-in through the Win10 account stack (Windows.Security.Authentication.Web.Core.dll, the msa component).
+ * With this DLL's own ticket sign-in (rt_onlineid, rt_msa) nothing is kept and the answer stays empty on purpose: its ticket
+ * serves orders, but not the other services a signed-in Store calls (Xbox, the profile), and the Store then takes itself for
+ * offline and locks the UI. */
+#define STORECFG_KEY L"Software\\wxr\\StoreConfiguration"
+#define STORECFG_ID  L"StoreWebAccountId"
+static const WCHAR *raw(void *hs)
+{
+    static const WCHAR *(WINAPI * p)(void *, UINT32 *);
+    if (!hs) {
+        return L"";
+    }
+    if (!p) {
+        p = (const WCHAR *(WINAPI *)(void *, UINT32 *))rt_winrt_fn("WindowsGetStringRawBuffer");
+    }
+    return p ? p(hs, NULL) : L"";
+}
+static void store_account(WCHAR *id, DWORD cch)
+{
+    DWORD cb = (cch - 1) * sizeof(WCHAR);
+    memset(id, 0, cch * sizeof(WCHAR));
+    if (RegGetValueW(HKEY_CURRENT_USER, STORECFG_KEY, STORECFG_ID, RRF_RT_REG_SZ, NULL, id, &cb)) {
+        id[0] = 0;
+    }
+}
+HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics_SetStoreWebAccountId(void *This, void *webAccountId)
+{
+    const WCHAR *id = raw(webAccountId);
+    LONG r = 0;
+    (void)This;
+    if (!*id) { /* signed out */
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, STORECFG_KEY, STORECFG_ID);
+    } else if (GetModuleHandleA("Windows.Security.Authentication.Web.Core.dll")) {
+        r = RegSetKeyValueW(HKEY_CURRENT_USER, STORECFG_KEY, STORECFG_ID, REG_SZ, id, (lstrlenW(id) + 1) * sizeof(WCHAR));
+    }
+    rt_log("StoreConfiguration.SetStoreWebAccountId(%s) -> %ld", *id ? "an account" : "none", r);
+    return HRESULT_FROM_WIN32(r);
+}
+HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics3_SetStoreWebAccountIdForUser(void *This, void *user, void *webAccountId)
+{
+    (void)user;
+    return S_IStoreConfigurationStatics_SetStoreWebAccountId(This, webAccountId);
+}
 HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics4_GetStoreWebAccountId(void *This, void *out)
 {
+    WCHAR id[256];
     (void)This;
     if (!out) {
         return E_POINTER;
     }
-    *(void **)out = NULL;
+    store_account(id, 256);
+    *(void **)out = id[0] ? rt_hstring(id) : NULL;
+    rt_log("StoreConfiguration.GetStoreWebAccountId -> %s", id[0] ? "an account" : "none");
     return S_OK;
 }
 HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics4_GetStoreWebAccountIdForUser(void *This, void *user, void *out)
 {
     (void)user;
     return S_IStoreConfigurationStatics4_GetStoreWebAccountId(This, out);
+}
+HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics_IsStoreWebAccountId(void *This, void *webAccountId, void *out)
+{
+    WCHAR id[256];
+    (void)This;
+    if (!out) {
+        return E_POINTER;
+    }
+    store_account(id, 256);
+    *(BYTE *)out = id[0] && !lstrcmpiW(id, raw(webAccountId));
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics3_IsStoreWebAccountIdForUser(void *This, void *user, void *webAccountId,
+                                                                                   void *out)
+{
+    (void)user;
+    return S_IStoreConfigurationStatics_IsStoreWebAccountId(This, webAccountId, out);
+}
+HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics3_HasStoreWebAccount(void *This, void *out)
+{
+    WCHAR id[256];
+    (void)This;
+    if (!out) {
+        return E_POINTER;
+    }
+    store_account(id, 256);
+    *(BYTE *)out = id[0] != 0;
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE S_IStoreConfigurationStatics3_HasStoreWebAccountForUser(void *This, void *user, void *out)
+{
+    (void)user;
+    return S_IStoreConfigurationStatics3_HasStoreWebAccount(This, out);
 }

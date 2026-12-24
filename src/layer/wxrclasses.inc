@@ -148,6 +148,10 @@ static const struct {
         {{0xD593A7D5, 0x658F, 0x4FE1, {0x9D, 0x05, 0x0B, 0x13, 0xE1, 0x0D, 0x1A, 0x12}}, L"Windows.Security.Authentication.Web.Core.dll"},
         /* the unmarshal class of a RandomAccessStreamReference that crosses processes (windows.storage.dll) */
         {{0xCCC63AE1, 0x56A5, 0x4F9C, {0xAB, 0xE8, 0xE5, 0x56, 0x74, 0xF0, 0xC0, 0xA6}}, L"windows.storage.dll"},
+        /* PropertySetSerializer: TokenBroker packs a request's properties for the sign-in window with it */
+        {{0xF1C46D71, 0xB791, 0x4110, {0x8D, 0x5C, 0x71, 0x08, 0xF2, 0x2C, 0x10, 0x10}}, L"WinTypes.dll"},
+        /* CLSID_PropertyValueFactory: reads boxed values of another process (they cross by value) */
+        {{0x41FD88F7, 0xF295, 0x4D39, {0x91, 0xAC, 0xA8, 0x5F, 0x31, 0x49, 0xA0, 0x5B}}, L"WinTypes.dll"},
         /* the unmarshal class of an IBuffer that crosses processes (WinTypes.dll) */
         {{0xF6C29334, 0x47DC, 0x4397, {0x91, 0x50, 0xF5, 0x49, 0xCF, 0x1D, 0x48, 0x61}}, L"WinTypes.dll"},
         /* WebAccountProviderTriggerDetails (the factory that makes a background provider task's trigger details from the

@@ -37,3 +37,15 @@ interface IWxrActivationFactory : IWxrInspectable
 {
     HRESULT ActivateInstance([out] IWxrInspectable **instance);
 }
+
+/* IAsyncInfo (asyncinfo.idl): combase holds this one too. An async operation of another process (a stream read of the
+   account pane's icon) is asked for it. */
+[object, uuid(00000036-0000-0000-c000-000000000046), pointer_default(unique)]
+interface IWxrAsyncInfo : IWxrInspectable
+{
+    HRESULT get_Id([out] unsigned __int32 *id);
+    HRESULT get_Status([out] int *status);
+    HRESULT get_ErrorCode([out] HRESULT *errorCode);
+    HRESULT Cancel();
+    HRESULT Close();
+}

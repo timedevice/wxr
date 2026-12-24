@@ -752,22 +752,27 @@ static HANDLE token_real(HANDLE h, int *own)
     }
     return h;
 }
+static void pkg_account_pane(int open);
 static int pkg_appcontainer_for(void *ret_addr);
 /* wxrpackage.inc */
-static ULONG pkg_appcontainer_sid(BYTE *sid, ULONG cap);
+static ULONG pkg_appcontainer_sid(const WCHAR *family, BYTE *sid, ULONG cap);
+static int pkg_appcontainer_client(HANDLE token, void *ret_addr, WCHAR *family);
 /* Win8 token classes Win7 does not know: 29 TokenIsAppContainer, 30 TokenCapabilities, 31 TokenAppContainerSid, 32
    TokenAppContainerNumber. Returns 0 = handled, 1 = buffer too small, -1 = not one of them */
-static int token_win8_class(int cls, void *buf, ULONG len, ULONG *ret, void *caller)
+static int token_win8_class(HANDLE token, int cls, void *buf, ULONG len, ULONG *ret, void *caller)
 {
+    WCHAR family[400];
     ULONG need;
-    int ac;
+    int ac, client;
     if (cls < 29 || cls > 32) {
         return -1;
     }
-    ac = pkg_appcontainer_for(caller); /* the app's own code in a UWP app: AppContainer (wxrpackage.inc) */
+    /* the app's own code in a UWP app: AppContainer; so is the token of a UWP app TokenBroker serves (wxrpackage.inc) */
+    client = pkg_appcontainer_client(token, caller, family);
+    ac = client || pkg_appcontainer_for(caller);
     if (cls == 31 && ac) {
         BYTE s[64];
-        ULONG sl = pkg_appcontainer_sid(s, sizeof s);
+        ULONG sl = pkg_appcontainer_sid(client ? family : NULL, s, sizeof s);
         need = 16 + sl;
         if (ret) {
             *ret = need;
@@ -824,7 +829,7 @@ __declspec(dllexport) LONG WINAPI NtQueryInformationToken(HANDLE h, int cls, voi
         f = (F)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationToken");
     }
     /* STATUS_BUFFER_TOO_SMALL */
-    if ((w = token_win8_class(cls, buf, len, ret, __builtin_return_address(0))) >= 0) {
+    if ((w = token_win8_class(h, cls, buf, len, ret, __builtin_return_address(0))) >= 0) {
         return w ? (LONG)0xC0000023 : 0;
     }
     t = token_real(h, &own);
@@ -851,7 +856,7 @@ __declspec(dllexport) BOOL WINAPI GetTokenInformation(HANDLE h, TOKEN_INFORMATIO
         f = (F)GetProcAddress(GetModuleHandleA("advapi32.dll"), "GetTokenInformation");
     }
     {
-        int w = token_win8_class((int)cls, buf, len, (ULONG *)ret, __builtin_return_address(0));
+        int w = token_win8_class(h, (int)cls, buf, len, (ULONG *)ret, __builtin_return_address(0));
         if (w >= 0) {
             if (w) {
                 SetLastError(ERROR_INSUFFICIENT_BUFFER);
