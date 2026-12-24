@@ -2270,33 +2270,23 @@ static DWORD WINAPI wxr_propsys_getenv(LPCWSTR name, LPWSTR buf, DWORD n)
     return l;
 }
 static BOOL WINAPI storage_tryenter(CRITICAL_SECTION *cs);
+static int threaduse_follow_flag(BYTE *base, DWORD size, DWORD flag, const DWORD *site, int n);
 /* propsys has its own copy of windows.storage's thread use detection (see storage_noaffinity): a property store used
    off its creating apartment answered RPC_E_WRONG_THREAD (StorageFolder.Path from a worker: Photos Legacy never
    scanned its libraries). As there: mode 2 objects obey the process flag, the flag is 2 (off), and a busy object is
    waited for. 19041.3636 (code bytes checked). */
 static void wxr_fix_propsys_threads(WxrMod_ *r)
 {
-    static const struct {
-        DWORD rva;
-        BYTE bytes[8];
-    } use[2] = {{0x2AB11, {0x8B, 0x5D, 0x2C, 0x83, 0xFB, 0x02, 0x74, 0x13}},
-                {0x2AC41, {0x8B, 0x6E, 0x2C, 0x83, 0xFD, 0x02, 0x74, 0x13}}};
+    static const DWORD use[] = {0x0D307, 0x0E798, 0x0E8B9, 0x0EC20, 0x23145, 0x27FF2, 0x2A068, 0x2AB17, 0x2AC47};
+    const int want = (int)(sizeof use / sizeof use[0]);
     volatile LONG *flag = (volatile LONG *)(r->base + 0xE3C50);
     DWORD old;
-    int k;
-    if (r->size < 0xE3C54 || memcmp(r->base + use[0].rva, use[0].bytes, 8) ||
-        memcmp(r->base + use[1].rva, use[1].bytes, 8)) {
-        slog("[ldr] propsys: unknown build, apartment check left on");
-        return;
+    int got = threaduse_follow_flag(r->base, r->size, 0xE3C50, use, want);
+    if (got != want) {
+        slog("[ldr] propsys: %d of %d thread-use checks follow the process flag", got, want);
     }
-    for (k = 0; k < 2; k++) {
-        BYTE *j = r->base + use[k].rva + 6;
-        if (VirtualProtect(j, 2, PAGE_EXECUTE_READWRITE, &old)) {
-            j[0] = 0x90;
-            j[1] = 0x90;
-            VirtualProtect(j, 2, old, &old);
-            FlushInstructionCache(GetCurrentProcess(), j, 2);
-        }
+    if (!got) {
+        return; /* another build: the flag is elsewhere */
     }
     if (VirtualProtect((void *)flag, 4, PAGE_READWRITE, &old)) {
         *flag = 2;
@@ -2719,6 +2709,8 @@ static void wxr_fixups(WxrMod_ *r)
         wxr_fix_winui_input(r);
     } else if (!lstrcmpiW(n, L"propsys.dll")) {
         wxr_fix_propsys(r);
+    } else if (!lstrcmpiW(n, L"windows.storage.dll") && !_wcsnicmp(r->path, g_wxr_img, lstrlenW(g_wxr_img))) {
+        storage_noaffinity((HMODULE)r->base);
     } else if (!lstrcmpiW(n, L"thumbcache.dll")) {
         wxr_fix_thumbcache(r);
     } else if (!lstrcmpiW(n, L"StructuredQuery.dll")) {

@@ -809,7 +809,6 @@ static IUnknown *make_storage_item(const WCHAR *path, HRESULT *phr)
     static int tried;
     void *it = NULL;
     HRESULT hr;
-    /* the image's windows.storage, patched first (thread checks off) - as the COM paths that load it do */
     if (!tried) {
         HMODULE ws = NULL;
         int d;
@@ -819,7 +818,6 @@ static IUnknown *make_storage_item(const WCHAR *path, HRESULT *phr)
         for (d = 0; d < g_ndll; d++) {
             if (!lstrcmpiW(g_dllname[d], L"windows.storage.dll")) {
                 ws = act_load(d);
-                storage_noaffinity(ws);
                 break;
             }
         }

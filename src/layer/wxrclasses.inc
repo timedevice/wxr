@@ -373,18 +373,6 @@ static void mf_register_local(void)
     }
     mmdev_patch(); /* IAudioClient3 for Win10 mfcore's audio renderer */
     {
-        int d2;
-        alock(1);
-        act_init();
-        alock(0);
-        for (d2 = 0; d2 < g_ndll; d2++) {
-            if (!lstrcmpiW(g_dllname[d2], L"windows.storage.dll")) {
-                storage_noaffinity(act_load(d2));
-                break;
-            }
-        }
-    }
-    {
         typedef HRESULT(WINAPI * PCI)(const WCHAR *, void *, REFIID, void **);
         static const GUID iish = {0x43826D1E, 0xE718, 0x42EE, {0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE}};
         HMODULE s = LoadLibraryA("shell32.dll");
@@ -519,14 +507,37 @@ static BOOL WINAPI storage_tryenter(CRITICAL_SECTION *cs)
     EnterCriticalSection(cs);
     return TRUE;
 }
+/* The thread use detection (CObjectWithThreadUseDetection) is inlined all over windows.storage and propsys as
+   `cmp mode, 2; je enforce; mov reg, [flag]`. Removing the `je` makes mode 2 objects obey the process flag. site =
+   the RVAs of the `je`; each is changed only if it is one and the flag is read right after it. */
+static int threaduse_follow_flag(BYTE *base, DWORD size, DWORD flag, const DWORD *site, int n)
+{
+    int k, done = 0;
+    for (k = 0; k < n; k++) {
+        BYTE *j = base + site[k];
+        DWORD old;
+        int len, gap, found = 0;
+        if (site[k] + 24 > size) {
+            continue;
+        }
+        len = j[0] == 0x74 ? 2 : (j[0] == 0x0F && j[1] == 0x84) ? 6 : 0;
+        for (gap = len; len && gap <= len + 4 && !found; gap++) {
+            const BYTE *m = j + gap;
+            found = m[0] == 0x8B && (m[1] & 0xC7) == 0x05 && m + 6 + *(const LONG UNALIGNED *)(m + 2) == base + flag;
+        }
+        if (found && VirtualProtect(j, len, PAGE_EXECUTE_READWRITE, &old)) {
+            memset(j, 0x90, len);
+            VirtualProtect(j, len, old, &old);
+            FlushInstructionCache(GetCurrentProcess(), j, len);
+            done++;
+        }
+    }
+    return done;
+}
 static void storage_noaffinity(HMODULE ws)
 {
-    static LONG done;
     BYTE *b = (BYTE *)ws;
     IMAGE_NT_HEADERS *nt;
-    if (!ws || InterlockedExchange(&done, 1)) {
-        return;
-    }
     nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
     /* per build (from the public PDBs): code = CShellItem::Save+0x5b `mov ecx, [rip+rel]` reading
        s_tbEnforceForProcess (flag), vt = the CShellItem IShellItem2 vtable. 19041.6456 and 19041.3803 (the image)
@@ -555,35 +566,15 @@ static void storage_noaffinity(HMODULE ws)
     } else {
         slog("[storage] windows.storage build not known: shell-item apartment check left on, CShellItem not patched");
     }
-    /* CObjectWithThreadUseDetection::TryEnterOnCurrentThread: objects in mode 2 ("always enforce", [this+0x2c])
-       ignore the process flag (App Installer reading StorageFile.Path on a worker thread failed). `cmp ebx, r14d;
-       je` -> `cmp; nop nop`, so mode 2 obeys the process flag too. 19041.3803 only (code bytes checked). */
+    /* objects in mode 2 ("always enforce") ignore the process flag: App Installer reading StorageFile.Path on a
+       worker thread failed, and so did Paint 3D opening its project folder. 19041.3803 only. */
     {
-        static const struct {
-            DWORD rva;
-            BYTE bytes[6];
-            const char *build;
-        } tue[] = {{0x114962, {0x41, 0x3B, 0xDE, 0x74, 0x13, 0x8B}, "19041.3803"}};
-        int ti, done2 = 0;
-        for (ti = 0; ti < (int)(sizeof tue / sizeof tue[0]); ti++) {
-            if (nt->OptionalHeader.SizeOfImage > tue[ti].rva + 8 && !memcmp(b + tue[ti].rva, tue[ti].bytes, 6)) {
-                DWORD old;
-                BYTE *j = b + tue[ti].rva + 3;
-                if (VirtualProtect(j, 2, PAGE_EXECUTE_READWRITE, &old)) {
-                    j[0] = 0x90;
-                    j[1] = 0x90;
-                    VirtualProtect(j, 2, old, &old);
-                    FlushInstructionCache(GetCurrentProcess(), j, 2);
-                    done2 = 1;
-                    slog("[storage] windows.storage %s: per-object thread-use enforcement follows the process flag",
-                         tue[ti].build);
-                }
-                break;
-            }
-        }
-        if (!done2) {
-            slog("[storage] windows.storage: per-object thread-use enforcement not patched (build not known)");
-        }
+        static const DWORD tue[] = {0x0A2860, 0x10F3E7, 0x113195, 0x114965, 0x114C9C, 0x116829, 0x116BD7, 0x117DF6,
+                                    0x11BE42, 0x127CE8, 0x129765, 0x12A314, 0x12A553, 0x12AAFD, 0x12B05C, 0x159766,
+                                    0x159993, 0x15E35C, 0x16D807, 0x1704B9, 0x17080D, 0x178860};
+        const int want = (int)(sizeof tue / sizeof tue[0]);
+        int got = threaduse_follow_flag(b, nt->OptionalHeader.SizeOfImage, 0x71DC58, tue, want);
+        slog("[storage] windows.storage: %d of %d thread-use checks follow the process flag", got, want);
     }
     /* Win10 CShellItem's BindToHandler(BHID_RandomAccessStream) goes through our file stream as for Win7 items:
        Win10's own path hits an NT call Win7 lacks and crashes */
@@ -806,7 +797,6 @@ static HRESULT com_storage_first(const GUID *clsid, IUnknown *outer, const GUID 
                 break;
             }
         }
-        storage_noaffinity(ws);
     }
     if (!ws || !(gco = (PGCO)GetProcAddress(ws, "DllGetClassObject"))) {
         return REGDB_E_CLASSNOTREG;
