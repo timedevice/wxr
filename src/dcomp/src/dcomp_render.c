@@ -1355,6 +1355,54 @@ static void gr_keep(GraphRun *r, void *u)
     }
 }
 #define FXSET(fx, i, ty, p, n) d2d_fx_SetValue(fx, i, ty, (const BYTE *)(p), n)
+/* A colour or luminosity blend whose upper input is one flat colour (acrylic's and Mica's tint and luminosity layers)
+   is linear in the lower one, so a colour matrix draws it. Win7's D2D1Blend came out as yellow noise there with near
+   white colours (Light acrylic). NULL: not such a blend. */
+static IUnknown *gr_flat_blend(ID2D1DeviceContext *rt, const EffGraph *g, const EffNode *nd)
+{
+    static const GUID blend = {0x81C5B77B, 0x13F8, 0x4CDD, {0xAD, 0x20, 0xC8, 0x90, 0x54, 0x7A, 0xC6, 0x5D}};
+    static const GUID flood = {0x61C23C20, 0xAE69, 0x4D8E, {0x94, 0xCF, 0x50, 0x07, 0x8D, 0xF6, 0x38, 0xF2}};
+    static const float w[3] = {0.3f, 0.59f, 0.11f};
+    const float *f = NULL;
+    const EffNode *fl;
+    UINT32 mode = 0;
+    float m[20] = {0}, a, lum;
+    IUnknown *fx = NULL;
+    BOOL clamp = TRUE;
+    int i, c;
+    if (nd->nin != 2 || nd->in[1] < 0 || !IsEqualGUID(&nd->clsid, &blend)) {
+        return NULL;
+    }
+    fl = &g->node[nd->in[1]];
+    for (i = 0; i < fl->nprop; i++) {
+        if (IsEqualGUID(&fl->clsid, &flood) && fl->prop[i].idx == 0 && fl->prop[i].size == 4 * sizeof(float)) {
+            f = (const float *)fl->prop[i].data;
+        }
+    }
+    for (i = 0; i < nd->nprop; i++) {
+        if (nd->prop[i].idx == 0 && nd->prop[i].size == 4) {
+            memcpy(&mode, nd->prop[i].data, 4);
+        }
+    }
+    /* D2D1_BLEND_MODE_COLOR 22, LUMINOSITY 23 */
+    if (!f || (mode != 22 && mode != 23) ||
+        FAILED(rt->lpVtbl->CreateEffect(rt, &CLSID_D2D1ColorMatrix_r, (ID2D1Effect **)&fx)) || !fx) {
+        return NULL;
+    }
+    a = f[3];
+    lum = w[0] * f[0] + w[1] * f[1] + w[2] * f[2];
+    /* rows: input r, g, b, a, 1; columns: output */
+    for (c = 0; c < 3; c++) {
+        for (i = 0; i < 3; i++) {
+            m[i * 4 + c] = mode == 23 ? (i == c ? 1.0f : 0.0f) - a * w[i] : (i == c ? 1.0f - a : 0.0f) + a * w[i];
+        }
+        m[16 + c] = mode == 23 ? a * lum : a * (f[c] - lum);
+    }
+    m[15] = 1.0f;
+    FXSET(fx, 0, D2D1_PROPERTY_TYPE_MATRIX_5X4, m, sizeof m);
+    FXSET(fx, 2, D2D1_PROPERTY_TYPE_BOOL, &clamp, sizeof clamp);
+    return fx;
+}
 /* the image of node k (or of source parameter -(k+1)); NULL = nothing (an unset parameter, an effect that cannot be
    made) */
 static ID2D1Image *gr_node(GraphRun *r, int k)
@@ -1402,6 +1450,13 @@ static ID2D1Image *gr_node(GraphRun *r, int k)
     nd = &r->g->node[k];
     for (i = 0; i < nd->nin; i++) {
         in[i] = gr_node(r, nd->in[i]);
+    }
+    if ((fx = gr_flat_blend(rt, r->g, nd)) != NULL) {
+        d2d_fx_SetInput(fx, 0, in[0], TRUE);
+        d2d_fx_GetOutput(fx, &out);
+        gr_keep(r, fx);
+        gr_keep(r, out);
+        return out;
     }
     if (FAILED(rt->lpVtbl->CreateEffect(rt, &nd->clsid, (ID2D1Effect **)&fx)) || !fx) {
         fx = NULL;
@@ -1737,24 +1792,27 @@ static D2D1_MATRIX_3X2_F id_matrix(void)
     m._32 = 0;
     return m;
 }
+static Mat local_matrix_2d(const M32 *tm, V2 center, V2 scale, float rotation, V2 offset)
+{
+    Mat m;
+    m.a = tm->M11;
+    m.b = tm->M12;
+    m.c = tm->M21;
+    m.d = tm->M22;
+    m.e = tm->M31;
+    m.f = tm->M32;
+    m = mat_mul(m, mat_translate(-center.X, -center.Y));
+    m = mat_mul(m, mat_scale(scale.X, scale.Y));
+    if (rotation != 0.0f) {
+        m = mat_mul(m, mat_rotate(rotation));
+    }
+    m = mat_mul(m, mat_translate(center.X, center.Y));
+    m = mat_mul(m, mat_translate(offset.X, offset.Y));
+    return m;
+}
 static Mat shape_local_matrix(const Shape *s)
 {
-    Mat tm, m;
-    tm.a = s->tm.M11;
-    tm.b = s->tm.M12;
-    tm.c = s->tm.M21;
-    tm.d = s->tm.M22;
-    tm.e = s->tm.M31;
-    tm.f = s->tm.M32;
-    m = tm;
-    m = mat_mul(m, mat_translate(-s->center.X, -s->center.Y));
-    m = mat_mul(m, mat_scale(s->scale.X, s->scale.Y));
-    if (s->rotation != 0.0f) {
-        m = mat_mul(m, mat_rotate(s->rotation));
-    }
-    m = mat_mul(m, mat_translate(s->center.X, s->center.Y));
-    m = mat_mul(m, mat_translate(s->offset.X, s->offset.Y));
-    return m;
+    return local_matrix_2d(&s->tm, s->center, s->scale, s->rotation, s->offset);
 }
 static void draw_shape(DTarget *t, CObj *sh, Mat pm, float opacity)
 {
@@ -2004,6 +2062,11 @@ static int push_clip(DTarget *t, Visual *v, Mat world, float ew, float eh, ID2D1
             }
         }
         g = geo_create(cg);
+        /* the clip's own transform: XAML clips a ContentDialog with a 1x1 rectangle stretched by it */
+        {
+            const Clip *c = (const Clip *)v->clip;
+            wm = to_d2d(mat_mul(local_matrix_2d(&c->tm, c->center, c->scale, c->rotation, c->offset), world));
+        }
     } else {
         static LONG warned;
         if (!InterlockedExchange(&warned, 1)) {
@@ -2758,6 +2821,9 @@ static void tree_dump(FILE *f, Visual *v, int depth)
     /* the clip's geometry (dcomp rectangle clips arrive as these) */
     if (v->clip && v->clip->cls == CLS_CompositionGeometricClip) {
         CObj *g = ((GeoClip *)v->clip)->geo;
+        const Clip *c = (const Clip *)v->clip;
+        fprintf(f, "%*s<clip off (%.1f,%.1f) scale (%.2f,%.2f) tm (%.2f %.2f / %.1f,%.1f)>\n", depth * 2 + 2, "",
+                c->offset.X, c->offset.Y, c->scale.X, c->scale.Y, c->tm.M11, c->tm.M22, c->tm.M31, c->tm.M32);
         if (!g) {
             fprintf(f, "%*s<clip geometry: none>\n", depth * 2 + 2, "");
         } else if (g->cls == CLS_CompositionRectangleGeometry) {

@@ -41,6 +41,7 @@ typedef struct EffBrush {
     WCHAR lopname[EFF_MAXSRC][40];
     CObj *srcs[EFF_MAXSRC];
     CObj *fact;
+    EffGraph *own; /* the factory's graph with this brush's colours; NULL until it sets one */
 } EffBrush;
 
 static const GUID IID_GfxEffectD2D1Interop_ = {
@@ -414,6 +415,21 @@ static int eff_graph(IUnknown *e, EffFact *f, EffGraph *g, int depth)
     if (FAILED(gfx_GetEffectId(ip, &nd->clsid))) {
         goto out;
     }
+    if (IsEqualGUID(&nd->clsid, &CLSID_D2D1Flood_)) {
+        IUnknown *ge = NULL;
+        if (SUCCEEDED(e->lpVtbl->QueryInterface(e, &IID_GraphicsEffect_, (void **)&ge)) && ge) {
+            if (SUCCEEDED(gfx_effect_get_Name(ge, &hn)) && hn) {
+                const WCHAR *s = WindowsGetStringRawBuffer(hn, NULL);
+                if (s && s[0] && lstrlenW(s) < 33) {
+                    lstrcpyW(nd->colorname, s);
+                    lstrcatW(nd->colorname, L".Color");
+                }
+                WindowsDeleteString(hn);
+                hn = NULL;
+            }
+            ge->lpVtbl->Release(ge);
+        }
+    }
     gfx_GetSourceCount(ip, &n);
     if (n > 8) {
         goto out;
@@ -735,6 +751,9 @@ static void eb_destroy(CObj *o)
     if (b->fact) {
         comp_release(b->fact);
     }
+    if (b->own) {
+        HeapFree(GetProcessHeap(), 0, b->own);
+    }
 }
 static void ef_destroy(CObj *o)
 {
@@ -742,6 +761,40 @@ static void ef_destroy(CObj *o)
     if (f->graph) {
         HeapFree(GetProcessHeap(), 0, f->graph);
     }
+}
+/* A factory is made once and shared (WinUI's AcrylicBrush keeps one per compositor), so its graph holds the colours of
+   whoever came first. Each brush then writes its own into Properties ("TintColor.Color", "LuminosityColor.Color") and
+   again on a theme change: without them a Light app kept Dark acrylic under its black text. */
+static const EffGraph *eff_brush_graph(EffBrush *b, const EffGraph *g)
+{
+    int k, j;
+    if (!b->o.props) {
+        return g;
+    }
+    for (k = 0; k < g->n; k++) {
+        const PEntry *p = g->node[k].colorname[0] ? comp_pset_find(b->o.props, g->node[k].colorname) : NULL;
+        float rgba[4];
+        if (!p || p->kind != 6 /* Color: a, r, g, b in 0-255 */) {
+            continue;
+        }
+        if (!b->own) {
+            if (!(b->own = (EffGraph *)HeapAlloc(GetProcessHeap(), 0, sizeof *g))) {
+                return g;
+            }
+            memcpy(b->own, g, sizeof *g);
+        }
+        for (j = 0; j < 3; j++) {
+            rgba[j] = p->v[j + 1] / 255.0f;
+        }
+        rgba[3] = p->v[0] / 255.0f;
+        for (j = 0; j < b->own->node[k].nprop; j++) {
+            EffProp *fp = &b->own->node[k].prop[j];
+            if (fp->idx == 0 /* D2D1_FLOOD_PROP_COLOR */ && fp->size == sizeof rgba) {
+                memcpy(fp->data, rgba, sizeof rgba);
+            }
+        }
+    }
+    return b->own ? b->own : g;
 }
 const EffGraph *comp_effect_graph(CObj *o, CObj **srcs, int max, int *nsrc)
 {
@@ -755,7 +808,7 @@ const EffGraph *comp_effect_graph(CObj *o, CObj **srcs, int max, int *nsrc)
         srcs[i] = b->srcs[i];
     }
     *nsrc = i;
-    return f->graph;
+    return eff_brush_graph(b, f->graph);
 }
 int comp_effect_composite(CObj *o, UINT32 *mode, CObj **srcs, int max)
 {

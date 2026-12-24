@@ -483,7 +483,8 @@ HRESULT STDMETHODCALLTYPE CI_(IVisual2, get_ParentForTransform)(W(IVisual2) * Th
 }
 HRESULT STDMETHODCALLTYPE CI_(IVisual2, put_ParentForTransform)(W(IVisual2) * This, W(IVisual) * v)
 {
-    VIS(This)->parentForTransform = v ? (Visual *)OBJ_OF(v) : NULL;
+    /* referenced: visual_destroy releases it */
+    comp_assign((CObj **)&VIS(This)->parentForTransform, v ? OBJ_OF(v) : NULL);
     INVALIDATE(OBJ_OF(This));
     return S_OK;
 }

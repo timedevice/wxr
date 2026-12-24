@@ -2037,6 +2037,9 @@ static HRESULT WINAPI real_tex2d_hook(void *self, const TexDesc_ *d, const void 
     if (FAILED(hr) && d) {
         DXFAIL("real CreateTexture2D %ux%u fmt %u usage %u bind 0x%x cpu 0x%x misc 0x%x -> 0x%08lX", d->w, d->h, d->fmt,
                d->usage, d->bind, d->cpu, d->misc, (unsigned long)hr);
+        if (hr == (HRESULT)0x887A0005) {
+            DXFAIL("device %p removed, reason 0x%08lX", self, (unsigned long)d3d_dev_GetDeviceRemovedReason(self));
+        }
     }
     /* textures shared by NT handle get IDXGIResource1 */
     if (SUCCEEDED(hr) && o && *o && d && (d->misc & 0x800)) {

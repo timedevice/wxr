@@ -481,12 +481,16 @@ HRESULT STDMETHODCALLTYPE dcD_CreateAnimation(void *This, void **out)
 typedef struct HFact {
     HObj h;
     CObj *comp;
+    ID3D11Device *cdev; /* the factory's own rendering device, when it is not the composing one */
 } HFact;
 static void fact_dtor(HObj *h)
 {
     HFact *f = (HFact *)h;
     if (f->comp) {
         comp_release(f->comp);
+    }
+    if (f->cdev) {
+        ID3D11Device_Release(f->cdev);
     }
 }
 HRESULT STDMETHODCALLTYPE dcF_CreateSurface(void *This, UINT w, UINT h, DXGI_FORMAT fmt, DXGI_ALPHA_MODE am, void **out)
@@ -502,6 +506,7 @@ HRESULT STDMETHODCALLTYPE dcF_CreateSurface(void *This, UINT w, UINT h, DXGI_FOR
     if (!s) {
         return E_FAIL;
     }
+    dc_surface_set_client(s, f->cdev);
     hr = comp_qi(s, &DCIID_Surface, out);
     comp_release(s);
     return hr;
@@ -520,6 +525,7 @@ HRESULT STDMETHODCALLTYPE dcF_CreateVirtualSurface(void *This, UINT w, UINT h, D
     if (!s) {
         return E_FAIL;
     }
+    dc_surface_set_client(s, f->cdev);
     hr = comp_qi(s, &DCIID_VirtualSurface, out);
     comp_release(s);
     return hr;
@@ -719,6 +725,7 @@ HRESULT STDMETHODCALLTYPE dcD_CreateSurfaceFactory(void *This, IUnknown *renderi
     }
     f->comp = OBJ_OF(This);
     comp_addref(f->comp);
+    f->cdev = renderingDevice ? dc_foreign_device(renderingDevice) : NULL;
     return hobj_return(&f->h, &DCIID_SurfaceFactory, out);
 }
 HRESULT STDMETHODCALLTYPE dcD_CreateSurface(void *This, UINT w, UINT h, DXGI_FORMAT fmt, DXGI_ALPHA_MODE am, void **out)

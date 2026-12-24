@@ -29,6 +29,7 @@ typedef struct DSurf {
     CObj *fwd;
     CView wpart;
     BYTE gdi;           /* texture made GDI-compatible on first BeginDraw(IDXGISurface1) - see surf_begin */
+    BYTE own_cdev;      /* cdev came from a surface factory and is referenced */
     ID3D11Device *cdev; /* the creating compositor's client device (dc_client_device), no reference */
     /* tex opened on cdev (shared handle): what BeginDraw(ID3D11Texture2D) hands a client device */
     ID3D11Texture2D *ctex;
@@ -196,6 +197,9 @@ static void ds_destroy(CObj *o)
         ds_sc_forget(s);
     }
     ds_free_gpu(s);
+    if (s->own_cdev) {
+        ID3D11Device_Release(s->cdev);
+    }
     if (s->fwd) {
         comp_release(s->fwd);
         s->fwd = NULL;
@@ -235,6 +239,17 @@ CObj *dc_create_surface(CObj *comp, int w, int h, DXGI_FORMAT fmt, DXGI_ALPHA_MO
         }
     }
     return o;
+}
+void dc_surface_set_client(CObj *o, ID3D11Device *dev)
+{
+    DSurf *s = (DSurf *)o;
+    if (!dev || s->cdev == dev) {
+        return;
+    }
+    ds_free_gpu(s); /* made again, shareable, on the next use */
+    ID3D11Device_AddRef(dev);
+    s->cdev = dev;
+    s->own_cdev = 1;
 }
 CObj *dc_surface_from_unknown(IUnknown *u)
 {

@@ -618,6 +618,13 @@ static const PropDef k_inset[] = {{L"LeftInset", offsetof(InsetClip, l), 1},
                                   {L"RotationAngle", offsetof(InsetClip, c.rotation), 1},
                                   {L"TransformMatrix", offsetof(InsetClip, c.tm), 6},
                                   {NULL, 0, 0}};
+static const PropDef k_clip[] = {{L"Offset", offsetof(Clip, offset), 2},
+                                 {L"Scale", offsetof(Clip, scale), 2},
+                                 {L"CenterPoint", offsetof(Clip, center), 2},
+                                 {L"AnchorPoint", offsetof(Clip, anchor), 2},
+                                 {L"RotationAngle", offsetof(Clip, rotation), 1},
+                                 {L"TransformMatrix", offsetof(Clip, tm), 6},
+                                 {NULL, 0, 0}};
 static const PropDef k_grad[] = {{L"StartPoint", offsetof(GradBrush, start), 2},
                                  {L"EndPoint", offsetof(GradBrush, end), 2},
                                  {L"Offset", offsetof(GradBrush, offset), 2},
@@ -716,6 +723,8 @@ static const PropDef *find_def(CObj *t, const WCHAR *name)
         d = k_vis;
     } else if (t->cls == CLS_InsetClip) {
         d = k_inset;
+    } else if (comp_is_a(t->cls, CLS_CompositionClip)) {
+        d = k_clip;
     } else if (comp_is_a(t->cls, CLS_CompositionGradientBrush)) {
         d = k_grad;
     } else if (t->cls == CLS_CompositionColorGradientStop) {

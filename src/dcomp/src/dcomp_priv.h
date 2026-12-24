@@ -109,6 +109,10 @@ HRESULT dc_surface_qi_extra(CObj *o, REFIID r, void **p);
 HRESULT dc_target_qi_extra(CObj *o, REFIID r, void **p);
 CObj *dc_create_surface(CObj *comp, int w, int h, DXGI_FORMAT fmt, DXGI_ALPHA_MODE am, int virt);
 CObj *dc_surface_from_unknown(IUnknown *u);
+/* the Direct3D device behind u when it is not the composing one (AddRef'd), else NULL */
+ID3D11Device *dc_foreign_device(IUnknown *u);
+/* draw this surface from dev (NULL: leave it on the composing device) */
+void dc_surface_set_client(CObj *o, ID3D11Device *dev);
 CObj *dc_surface_from_swapchain(CObj *comp, IUnknown *sc); /* new reference; NULL if not a WXR stand-in */
 void dc_repaint_comp(CObj *comp);                           /* any thread: repaint the compositor's targets */
 CObj *dc_create_target(CObj *comp, HWND hwnd, BOOL topmost);

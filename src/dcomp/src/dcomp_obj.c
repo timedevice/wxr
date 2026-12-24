@@ -512,6 +512,29 @@ void dc_dev_lock(int on)
         }
     }
 }
+ID3D11Device *dc_foreign_device(IUnknown *u)
+{
+    ID3D11Device *d = NULL;
+    IUnknown *a = NULL, *b = NULL;
+    BOOL same;
+    if (!u || !g_dev.d3d || FAILED(IUnknown_QueryInterface(u, &IID_ID3D11Device, (void **)&d)) || !d) {
+        return NULL;
+    }
+    ID3D11Device_QueryInterface(d, &IID_IUnknown, (void **)&a);
+    ID3D11Device_QueryInterface(g_dev.d3d, &IID_IUnknown, (void **)&b);
+    same = a == b;
+    if (a) {
+        wxr_Release(a);
+    }
+    if (b) {
+        wxr_Release(b);
+    }
+    if (same) {
+        ID3D11Device_Release(d);
+        return NULL;
+    }
+    return d;
+}
 HRESULT dc_set_rendering_device(IUnknown *u)
 {
     IDXGIDevice *dx = NULL;

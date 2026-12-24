@@ -213,6 +213,7 @@ typedef struct EffNode {
     int in[8];
     int nprop;
     EffProp prop[EFFG_MAXPROP];
+    WCHAR colorname[40]; /* Flood effects: "<effect name>.Color", the brush property that overrides the colour */
 } EffNode;
 typedef struct EffGraph {
     int n, root;
