@@ -25,6 +25,22 @@ static InPointerInfo g_in_pi;
 static CRITICAL_SECTION g_in_cs;
 static LONG g_in_cs_init;
 static volatile LONG g_in_log;
+/* HIMETRIC (0.01 mm) per pixel. PointerPoint maps the himetric location back to pixels through
+   GetPointerDeviceRects, so a whole number keeps the pixel exact; ninput's thresholds (how far a press moves before it
+   is a drag) are in HIMETRIC, so it has to be the real size. */
+static LONG in_himetric(void)
+{
+    static LONG k;
+    if (!k) {
+        HDC dc = GetDC(NULL);
+        int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 0;
+        if (dc) {
+            ReleaseDC(NULL, dc);
+        }
+        k = MulDiv(2540, 1, dpi > 0 ? dpi : 96);
+    }
+    return k;
+}
 static void in_lock(int on)
 {
     if (!g_in_cs_init) {
@@ -156,11 +172,10 @@ static void in_translate(MSG *m)
     g_in_pi.pointerFlags = flags;
     g_in_pi.sourceDevice = IN_MOUSE_DEVICE;
     g_in_pi.hwndTarget = m->hwnd;
-    /* "himetric" = pixels on purpose: PointerPoint maps the himetric location through GetPointerDeviceRects, and
-       both rects are the virtual screen in pixels */
     g_in_pi.ptPixelLocation = pt;
     g_in_pi.ptPixelLocationRaw = pt;
-    g_in_pi.ptHimetricLocation = pt;
+    g_in_pi.ptHimetricLocation.x = pt.x * in_himetric();
+    g_in_pi.ptHimetricLocation.y = pt.y * in_himetric();
     g_in_pi.ptHimetricLocationRaw = g_in_pi.ptHimetricLocation;
     g_in_pi.dwTime = m->time;
     g_in_pi.historyCount = 1;
@@ -495,7 +510,7 @@ __declspec(dllexport) BOOL WINAPI GetPointerDevices(UINT32 *count, void *devs)
     return TRUE;
 }
 /* PointerPoint.GetCurrentPoint needs the mouse's rects (a failure becomes E_INVALIDARG in every Button's
-   OnPointerMoved): the device and display rectangles are both the virtual screen */
+   OnPointerMoved): the virtual screen, for the device in HIMETRIC */
 __declspec(dllexport) BOOL WINAPI GetPointerDeviceRects(HANDLE dev, RECT *dr, RECT *sr)
 {
     RECT v;
@@ -508,7 +523,10 @@ __declspec(dllexport) BOOL WINAPI GetPointerDeviceRects(HANDLE dev, RECT *dr, RE
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    *dr = v;
+    dr->left = v.left * in_himetric();
+    dr->top = v.top * in_himetric();
+    dr->right = v.right * in_himetric();
+    dr->bottom = v.bottom * in_himetric();
     *sr = v;
     return TRUE;
 }
