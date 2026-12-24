@@ -204,11 +204,14 @@ class Gen:
             else: nxt = None
             nd = s.colls.get(nxt, [None])[0] if nxt else None
             # 5th field: what an element is (RT_EL_OBJ / RT_EL_STR / RT_EL_VAL) - IVector<String>.Append hands an HSTRING, not an object
-            el = t[2][0] if kind in ('vectorview', 'vector', 'iterable', 'iterator') else ('obj',)
+            el = t[2][0] if kind in ('vectorview', 'vector', 'iterable', 'iterator') else t[2][1]
             ek = el[0]
             if ek == 'type': ek = 'val' if T[el[1]].kind in ('enum', 'struct') else 'obj'
             ek = {'str': 'STR', 'obj': 'OBJ', 'inst': 'OBJ'}.get(ek, 'VAL')
-            C.append('const RtColl %s = { RT_%s, &%s, NULL, %s, RT_EL_%s };' % (cn, kind.upper(), iv, ('&' + nd) if nd else 'NULL', ek))
+            # 6th field: the IKeyValuePair<String,V> of a map with string keys, which keeps what is inserted
+            pv = 'NULL'
+            if kind == 'map' and t[2][0][0] == 'str' and ek != 'VAL': pv = '&' + s.iid_var(G.inst_iid(('inst', 'Windows.Foundation.Collections.IKeyValuePair`2', t[2])), cn + '_pair')
+            C.append('const RtColl %s = { RT_%s, &%s, NULL, %s, RT_EL_%s, %s };' % (cn, kind.upper(), iv, ('&' + nd) if nd else 'NULL', ek, pv))
         for iid, (cn, kind, res, t) in s.asyncs.items():
             iv = s.iid_var(iid, cn)
             rsz, robj, riv = 8, 'NULL', 'NULL'

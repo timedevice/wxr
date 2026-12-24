@@ -3,7 +3,9 @@
  * objects through Win10 Windows.Storage (StorageFile.GetFileFromPathAsync / StorageFolder.GetFolderFromPathAsync).
  * The picker keeps what the app set (FileTypeFilter, SuggestedStartLocation, CommitButtonText) and the dialog uses it: the app's file
  * types plus "All files", the start folder as the dialog's default folder (Win7 then remembers the last one, as Win10's picker does),
- * the commit text as the OK button. Cancel gives what Win10 gives: a NULL file / folder, an empty file list. FileSavePicker stays a stub (cancel). */
+ * the commit text as the OK button. Cancel gives what Win10 gives: a NULL file / folder, an empty file list.
+ * FileSavePicker shows IFileSaveDialog the same way: its FileTypeChoices, suggested name and default extension fill the dialog, and a new
+ * file is created empty before the app gets it, as Win10's picker does. */
 #define COBJMACROS
 #include "rt_core.h"
 #include <shobjidl.h>
@@ -117,11 +119,13 @@ static HWND owner_window(void)
     return h;
 }
 
-/* ---- what the app set on a FileOpenPicker / FolderPicker (per picker object) ---- */
+/* ---- what the app set on a picker (per picker object) ---- */
 /* start: PickerLocationId + 1 (0 = not set) */
 typedef struct {
     int start;
     WCHAR commit[80];
+    /* FileSavePicker */
+    WCHAR name[MAX_PATH], ext[32], settings[80], enterprise[80];
 } PickState;
 static PickState *pstate(void *This)
 {
@@ -269,6 +273,68 @@ static WCHAR *filter_spec(void *picker)
     }
     return s;
 }
+static HRESULT get_text(void *This, void *a0, size_t off)
+{
+    PickState *p = (PickState *)rt_user(This);
+    const WCHAR *t = p ? (const WCHAR *)((char *)p + off) : L"";
+    if (!a0) {
+        return E_POINTER;
+    }
+    *(void **)a0 = t[0] ? rt_hstring(t) : NULL;
+    return S_OK;
+}
+static HRESULT put_text(void *This, void *a0, size_t off, int cch)
+{
+    PickState *p = pstate(This);
+    if (p) {
+        lstrcpynW((WCHAR *)((char *)p + off), hs_text(a0), cch);
+    }
+    return S_OK;
+}
+#define SAVE_TEXT(iface, prop, field)                                                              \
+    HRESULT STDMETHODCALLTYPE S_##iface##_get_##prop(void *This, void *a0)                         \
+    {                                                                                              \
+        return get_text(This, a0, offsetof(PickState, field));                                     \
+    }                                                                                              \
+    HRESULT STDMETHODCALLTYPE S_##iface##_put_##prop(void *This, void *a0)                         \
+    {                                                                                              \
+        return put_text(This, a0, offsetof(PickState, field),                                      \
+                        sizeof(((PickState *)0)->field) / sizeof(WCHAR));                          \
+    }
+SAVE_TEXT(IFileSavePicker, CommitButtonText, commit)
+SAVE_TEXT(IFileSavePicker, SuggestedFileName, name)
+SAVE_TEXT(IFileSavePicker, DefaultFileExtension, ext)
+SAVE_TEXT(IFileSavePicker, SettingsIdentifier, settings)
+SAVE_TEXT(IFileSavePicker3, EnterpriseId, enterprise)
+HRESULT STDMETHODCALLTYPE S_IFileSavePicker_put_SuggestedStartLocation(void *This, void *a0)
+{
+    return put_start(This, a0);
+}
+HRESULT STDMETHODCALLTYPE S_IFileSavePicker_get_SuggestedStartLocation(void *This, void *a0)
+{
+    return get_start(This, a0);
+}
+HRESULT STDMETHODCALLTYPE S_IFileSavePicker_get_FileTypeChoices(void *This, void *a0)
+{
+    IUnknown *m;
+    if (!a0) {
+        return E_POINTER;
+    }
+    if (!(m = rt_held(This))) {
+        m = (IUnknown *)rt_new_coll(rt_coll_named(
+                "Windows.Foundation.Collections.IMap`2<String,Windows.Foundation.Collections.IVector`1<String>>"));
+        if (!m) {
+            return E_OUTOFMEMORY;
+        }
+        rt_hold(This, m);
+        m->lpVtbl->Release(m);
+    }
+    m->lpVtbl->AddRef(m);
+    *(void **)a0 = m;
+    /* the same map every time: the app inserts its file types into it */
+    return S_OK;
+}
+
 /* PickerLocationId -> known folder (Objects3D / Unspecified: none) */
 static const KNOWNFOLDERID *start_folder(int id)
 {
@@ -291,6 +357,20 @@ static const KNOWNFOLDERID *start_folder(int id)
         return &FOLDERID_VideosLibrary;
     default:
         return NULL;
+    }
+}
+/* SuggestedStartLocation as the dialog's default folder (Win7 then remembers the last one used) */
+static void set_start_folder(IFileDialog *dlg, const PickState *ps)
+{
+    const KNOWNFOLDERID *kf = ps && ps->start ? start_folder(ps->start - 1) : NULL;
+    PIDLIST_ABSOLUTE pidl = NULL;
+    IShellItem *si = NULL;
+    if (kf && SUCCEEDED(SHGetKnownFolderIDList(kf, 0, NULL, &pidl))) {
+        if (SUCCEEDED(SHCreateItemFromIDList(pidl, &IID_IShellItem, (void **)&si))) {
+            IFileDialog_SetDefaultFolder(dlg, si);
+            IShellItem_Release(si);
+        }
+        CoTaskMemFree(pidl);
     }
 }
 /* shows the dialog; returns the number of chosen paths (0: cancelled / failed). paths: CoTaskMemFree each. picker:
@@ -327,18 +407,7 @@ static int run_picker(void *picker, int folders, int multi, WCHAR **paths, int m
         IFileOpenDialog_SetFileTypeIndex(dlg, 1);
         rt_log("picker: file types %ls", spec ? spec : L"(all)");
     }
-    if (ps && ps->start) {
-        const KNOWNFOLDERID *kf = start_folder(ps->start - 1);
-        PIDLIST_ABSOLUTE pidl = NULL;
-        IShellItem *si = NULL;
-        if (kf && SUCCEEDED(SHGetKnownFolderIDList(kf, 0, NULL, &pidl))) {
-            if (SUCCEEDED(SHCreateItemFromIDList(pidl, &IID_IShellItem, (void **)&si))) {
-                IFileOpenDialog_SetDefaultFolder(dlg, si);
-                IShellItem_Release(si);
-            }
-            CoTaskMemFree(pidl);
-        }
-    }
+    set_start_folder((IFileDialog *)dlg, ps);
     if (ps && ps->commit[0]) {
         IFileOpenDialog_SetOkButtonLabel(dlg, ps->commit);
     }
@@ -519,4 +588,140 @@ HRESULT STDMETHODCALLTYPE S_IFolderPicker_PickSingleFolderAsync(void *This, void
     }
     *(void **)a0 = null_op("Windows.Foundation.IAsyncOperation`1<Windows.Storage.StorageFolder>");
     return *(void **)a0 ? S_OK : E_OUTOFMEMORY;
+}
+
+/* the extensions of one FileTypeChoices entry (the app's own IVector<String>) -> "*.png;*.jpg", the first one (with no
+   dot) in first; CoTaskMemAlloc'd, NULL if it has none */
+static WCHAR *choice_spec(IUnknown *vec, WCHAR *first, int cch)
+{
+    PDEL del = (PDEL)winrt_fn("WindowsDeleteString");
+    UINT32 n = 0, i;
+    WCHAR *s = NULL;
+    size_t len = 0;
+    first[0] = 0;
+    if (!vec || FAILED(winrt_vector_get_Size(vec, &n))) {
+        return NULL;
+    }
+    for (i = 0; i < n; i++) {
+        void *h = NULL;
+        const WCHAR *e;
+        WCHAR *t;
+        if (FAILED(winrt_vector_GetAt(vec, i, &h))) {
+            continue;
+        }
+        e = hs_text(h);
+        if (e[0] == L'.') {
+            e++;
+        }
+        if (e[0] && (t = (WCHAR *)CoTaskMemRealloc(s, (len + lstrlenW(e) + 4) * sizeof *s))) {
+            s = t;
+            s[len] = 0;
+            if (len) {
+                lstrcatW(s, L";");
+            } else {
+                lstrcpynW(first, e, cch);
+            }
+            lstrcatW(s, L"*.");
+            lstrcatW(s, e);
+            len = lstrlenW(s);
+        }
+        if (h && del) {
+            del(h);
+        }
+    }
+    return s;
+}
+/* shows the Save dialog; the chosen path (CoTaskMemFree) or NULL */
+static WCHAR *run_save(void *picker)
+{
+    enum {
+        MAXC = 32
+    };
+    IFileSaveDialog *dlg = NULL;
+    COMDLG_FILTERSPEC f[MAXC];
+    WCHAR first[MAXC][32], *path = NULL;
+    PickState *ps = (PickState *)rt_user(picker);
+    IUnknown **vals = NULL, **keys = rt_coll_keys(rt_held(picker));
+    int n = rt_coll_items(rt_held(picker), &vals), i, k = 0, sel = 0;
+    const WCHAR *want = ps ? ps->ext + (ps->ext[0] == L'.') : L"";
+    HRESULT hrinit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED), hr;
+    FILEOPENDIALOGOPTIONS op = 0;
+    hr = CoCreateInstance(&CLSID_FileSaveDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileSaveDialog, (void **)&dlg);
+    rt_log("picker: FileSaveDialog -> 0x%08lX, %d file type(s)", (unsigned long)hr, n);
+    if (SUCCEEDED(hr)) {
+        IFileSaveDialog_GetOptions(dlg, &op);
+        IFileSaveDialog_SetOptions(dlg, op | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT);
+        for (i = 0; i < n && k < MAXC; i++) {
+            WCHAR *spec = choice_spec(vals[i], first[k], 32);
+            if (spec) {
+                if (want[0] && !lstrcmpiW(first[k], want)) {
+                    sel = k;
+                }
+                f[k].pszName = hs_text(keys[i]);
+                f[k++].pszSpec = spec;
+            }
+        }
+        if (k) {
+            IFileSaveDialog_SetFileTypes(dlg, k, f);
+            IFileSaveDialog_SetFileTypeIndex(dlg, sel + 1);
+            /* the dialog follows the type the user picks once there is a default extension */
+            IFileSaveDialog_SetDefaultExtension(dlg, first[sel]);
+        } else if (want[0]) {
+            IFileSaveDialog_SetDefaultExtension(dlg, want);
+        }
+        if (ps && ps->name[0]) {
+            IFileSaveDialog_SetFileName(dlg, ps->name);
+        }
+        if (ps && ps->commit[0]) {
+            IFileSaveDialog_SetOkButtonLabel(dlg, ps->commit);
+        }
+        set_start_folder((IFileDialog *)dlg, ps);
+        hr = IFileSaveDialog_Show(dlg, owner_window());
+        if (SUCCEEDED(hr)) {
+            IShellItem *it = NULL;
+            if (SUCCEEDED(hr = IFileSaveDialog_GetResult(dlg, &it))) {
+                IShellItem_GetDisplayName(it, SIGDN_FILESYSPATH, &path);
+                IShellItem_Release(it);
+            }
+        }
+        rt_log("picker: Save dialog closed (0x%08lX)", (unsigned long)hr);
+        while (k) {
+            CoTaskMemFree((void *)f[--k].pszSpec);
+        }
+        IFileSaveDialog_Release(dlg);
+    }
+    if (SUCCEEDED(hrinit)) {
+        CoUninitialize();
+    }
+    return path;
+}
+HRESULT STDMETHODCALLTYPE S_IFileSavePicker_PickSaveFileAsync(void *This, void *a0)
+{
+    IUnknown *op = NULL;
+    WCHAR *p;
+    if (!a0) {
+        return E_POINTER;
+    }
+    *(void **)a0 = NULL;
+    if ((p = run_save(This))) {
+        /* a StorageFile stands for a file that exists: a new one is created empty, an existing one keeps its contents
+           until the app writes */
+        HANDLE h = CreateFileW(p, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+            from_path(L"Windows.Storage.StorageFile", &IID_IStorageFileStatics_, p, &op);
+        } else {
+            rt_log("picker: cannot create the file (error %lu)", GetLastError());
+        }
+        if (op) {
+            rt_mru_add_path(p, 0);
+        }
+        CoTaskMemFree(p);
+    }
+    if (!op) {
+        op = (IUnknown *)null_op("Windows.Foundation.IAsyncOperation`1<Windows.Storage.StorageFile>");
+    }
+    *(void **)a0 = op;
+    return op ? S_OK : E_OUTOFMEMORY;
 }

@@ -21,6 +21,7 @@ struct RObj {
     const RtAsync *async;
     IUnknown *handler;
     IUnknown **items;
+    IUnknown **keys;
     int nitems, pos;
     IUnknown *result;
     int *ints;
@@ -31,7 +32,8 @@ struct RObj {
     HRESULT asyncerr;
     IUnknown *held;
 };
-/* items: object collections (rt_new_coll_items); result: rt_new_async_result */
+/* items: object collections (rt_new_coll_items); keys: a map's keys (HSTRINGs), one per item; result:
+   rt_new_async_result */
 /* user: hand-written state (rt_set_user), HeapFree'd with the object */
 /* pending: an async operation that has not completed yet (rt_new_async_pending) */
 #define OBJ(t) (((RView *)(t))->o)
@@ -40,18 +42,41 @@ static int item_str(const RObj *o)
 {
     return o->coll && o->coll->elem == RT_EL_STR;
 }
+static IUnknown *str_dup(IUnknown *v)
+{
+    static HRESULT(WINAPI * dup)(void *, void **);
+    void *d = NULL;
+    if (!dup) {
+        dup = (HRESULT(WINAPI *)(void *, void **))rt_winrt_fn("WindowsDuplicateString");
+    }
+    return dup && SUCCEEDED(dup(v, &d)) ? (IUnknown *)d : NULL;
+}
+static void str_free(IUnknown *v)
+{
+    static HRESULT(WINAPI * del)(void *);
+    if (!del) {
+        del = (HRESULT(WINAPI *)(void *))rt_winrt_fn("WindowsDeleteString");
+    }
+    if (del) {
+        del(v);
+    }
+}
+static int str_eq(IUnknown *a, IUnknown *b)
+{
+    static HRESULT(WINAPI * cmp)(void *, void *, INT32 *);
+    INT32 r = 1;
+    if (!cmp) {
+        cmp = (HRESULT(WINAPI *)(void *, void *, INT32 *))rt_winrt_fn("WindowsCompareStringOrdinal");
+    }
+    return cmp && SUCCEEDED(cmp(a, b, &r)) && r == 0;
+}
 static IUnknown *item_dup(const RObj *o, IUnknown *v)
 {
     if (!v) {
         return NULL;
     }
     if (item_str(o)) {
-        static HRESULT(WINAPI * dup)(void *, void **);
-        void *d = NULL;
-        if (!dup) {
-            dup = (HRESULT(WINAPI *)(void *, void **))rt_winrt_fn("WindowsDuplicateString");
-        }
-        return dup && SUCCEEDED(dup(v, &d)) ? (IUnknown *)d : NULL;
+        return str_dup(v);
     }
     v->lpVtbl->AddRef(v);
     return v;
@@ -62,13 +87,7 @@ static void item_free(const RObj *o, IUnknown *v)
         return;
     }
     if (item_str(o)) {
-        static HRESULT(WINAPI * del)(void *);
-        if (!del) {
-            del = (HRESULT(WINAPI *)(void *))rt_winrt_fn("WindowsDeleteString");
-        }
-        if (del) {
-            del(v);
-        }
+        str_free(v);
     } else {
         v->lpVtbl->Release(v);
     }
@@ -76,12 +95,7 @@ static void item_free(const RObj *o, IUnknown *v)
 static int item_eq(const RObj *o, IUnknown *a, IUnknown *b)
 {
     if (item_str(o)) {
-        static HRESULT(WINAPI * cmp)(void *, void *, INT32 *);
-        INT32 r = 1;
-        if (!cmp) {
-            cmp = (HRESULT(WINAPI *)(void *, void *, INT32 *))rt_winrt_fn("WindowsCompareStringOrdinal");
-        }
-        return cmp && SUCCEEDED(cmp(a, b, &r)) && r == 0;
+        return str_eq(a, b);
     }
     return a == b;
 }
@@ -270,6 +284,12 @@ ULONG STDMETHODCALLTYPE rt_Release(void *This)
         }
         for (i = 0; i < o->nitems; i++) {
             item_free(o, o->items[i]);
+            if (o->keys) {
+                str_free(o->keys[i]);
+            }
+        }
+        if (o->keys) {
+            HeapFree(GetProcessHeap(), 0, o->keys);
         }
         if (o->items) {
             HeapFree(GetProcessHeap(), 0, o->items);
@@ -717,6 +737,130 @@ int rt_coll_items(void *coll, IUnknown ***items)
     }
     return o ? o->nitems : 0;
 }
+IUnknown **rt_coll_keys(void *coll)
+{
+    return coll ? OBJ(coll)->keys : NULL;
+}
+/* IMap<String, V>: keeps what the app inserts (FileSavePicker.FileTypeChoices) */
+static int m_find(const RObj *o, IUnknown *k)
+{
+    int i;
+    for (i = 0; i < o->nitems; i++) {
+        if (str_eq(o->keys[i], k)) {
+            return i;
+        }
+    }
+    return -1;
+}
+static HRESULT STDMETHODCALLTYPE m_lookup(void *t, IUnknown *k, IUnknown **v)
+{
+    RObj *o = OBJ(t);
+    int i = m_find(o, k);
+    if (!v) {
+        return E_POINTER;
+    }
+    *v = i < 0 ? NULL : item_dup(o, o->items[i]);
+    return i < 0 ? E_BOUNDS_ : S_OK;
+}
+static HRESULT STDMETHODCALLTYPE m_haskey(void *t, IUnknown *k, BYTE *found)
+{
+    if (!found) {
+        return E_POINTER;
+    }
+    *found = m_find(OBJ(t), k) >= 0;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE m_insert(void *t, IUnknown *k, IUnknown *v, BYTE *replaced)
+{
+    RObj *o = OBJ(t);
+    int i = m_find(o, k);
+    if (replaced) {
+        *replaced = i >= 0;
+    }
+    if (i >= 0) {
+        IUnknown *old = o->items[i];
+        o->items[i] = item_dup(o, v);
+        item_free(o, old);
+        return S_OK;
+    }
+    {
+        HANDLE hp = GetProcessHeap();
+        size_t sz = (o->nitems + 1) * sizeof(IUnknown *);
+        IUnknown **ni = (IUnknown **)(o->items ? HeapReAlloc(hp, 0, o->items, sz) : HeapAlloc(hp, 0, sz)), **nk;
+        if (!ni) {
+            return E_OUTOFMEMORY;
+        }
+        o->items = ni;
+        if (!(nk = (IUnknown **)(o->keys ? HeapReAlloc(hp, 0, o->keys, sz) : HeapAlloc(hp, 0, sz)))) {
+            return E_OUTOFMEMORY;
+        }
+        o->keys = nk;
+    }
+    o->items[o->nitems] = item_dup(o, v);
+    o->keys[o->nitems] = str_dup(k);
+    o->nitems++;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE m_remove(void *t, IUnknown *k)
+{
+    RObj *o = OBJ(t);
+    int i = m_find(o, k);
+    if (i < 0) {
+        return E_BOUNDS_;
+    }
+    item_free(o, o->items[i]);
+    str_free(o->keys[i]);
+    for (o->nitems--; i < o->nitems; i++) {
+        o->items[i] = o->items[i + 1];
+        o->keys[i] = o->keys[i + 1];
+    }
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE m_clear(void *t)
+{
+    RObj *o = OBJ(t);
+    int i;
+    for (i = 0; i < o->nitems; i++) {
+        item_free(o, o->items[i]);
+        str_free(o->keys[i]);
+    }
+    o->nitems = 0;
+    return S_OK;
+}
+static const void *const vt_strmap[] = {RT_BASE,        (void *)m_lookup, (void *)i_size,   (void *)m_haskey,
+                                        (void *)c_null, (void *)m_insert, (void *)m_remove, (void *)m_clear};
+/* IKeyValuePair: an object with one key and one item */
+static HRESULT STDMETHODCALLTYPE p_key(void *t, IUnknown **k)
+{
+    if (!k) {
+        return E_POINTER;
+    }
+    *k = str_dup(OBJ(t)->keys[0]);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE p_value(void *t, IUnknown **v)
+{
+    if (!v) {
+        return E_POINTER;
+    }
+    *v = item_dup(OBJ(t), OBJ(t)->items[0]);
+    return S_OK;
+}
+static const void *const vt_pair[] = {RT_BASE, (void *)p_key, (void *)p_value};
+static IUnknown *m_pair(const RObj *o, int i)
+{
+    RObj *p = obj_new(-1);
+    if (!p) {
+        return NULL;
+    }
+    p->coll = o->coll;
+    obj_add(p, o->coll->pair_iid, vt_pair);
+    if (FAILED(m_insert(&p->v[0], o->keys[i], o->items[i], NULL))) {
+        rt_Release(&p->v[0]);
+        return NULL;
+    }
+    return (IUnknown *)&p->v[0];
+}
 static const void *const vt_mapview[] = {RT_BASE, (void *)c_getat, (void *)c_zero1, (void *)c_zero2, (void *)c_split};
 /* IMap: Lookup, Size, HasKey, GetView, Insert, Remove, Clear */
 static const void *const vt_map[] = {RT_BASE,        (void *)c_getat,  (void *)c_zero1, (void *)c_zero2,
@@ -729,7 +873,7 @@ void *rt_new_coll(const RtColl *c)
         return NULL;
     }
     o->coll = c;
-    obj_add(o, c->iid, vts[c->kind]);
+    obj_add(o, c->iid, c->kind == RT_MAP && c->pair_iid ? vt_strmap : vts[c->kind]);
     /* vector/map: their IIterable */
     if (c->iterator && c->iterator->kind == RT_ITERABLE) {
         obj_add(o, c->iterator->iid, vt_iterable);
@@ -752,7 +896,20 @@ static HRESULT STDMETHODCALLTYPE c_first(void *t, void **out)
     if (!it) {
         return E_NOTIMPL;
     }
-    *out = rt_new_coll_items(it, o->items, o->nitems);
+    if (o->keys) {
+        int i;
+        void *v = rt_new_coll(it);
+        for (i = 0; v && i < o->nitems; i++) {
+            IUnknown *p = m_pair(o, i);
+            if (p) {
+                i_append(v, p);
+                p->lpVtbl->Release(p);
+            }
+        }
+        *out = v;
+    } else {
+        *out = rt_new_coll_items(it, o->items, o->nitems);
+    }
     return *out ? S_OK : E_OUTOFMEMORY;
 }
 

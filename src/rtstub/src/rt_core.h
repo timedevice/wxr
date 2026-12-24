@@ -29,7 +29,8 @@ enum {
     RT_MAPVIEW,
     RT_MAP
 };
-/* collection elements: objects, HSTRINGs, plain values (vectors of values do not keep appended items) */
+/* collection elements (of a map: its values): objects, HSTRINGs, plain values (vectors of values do not keep appended
+   items) */
 enum {
     RT_EL_OBJ,
     RT_EL_STR,
@@ -41,6 +42,7 @@ typedef struct RtColl {
     const GUID *iterable_iid;
     const struct RtColl *iterator;
     int elem;
+    const GUID *pair_iid; /* a map with string keys: its IKeyValuePair; other maps stay empty */
 } RtColl;
 enum {
     RT_A_ACT,
@@ -111,3 +113,5 @@ void *rt_new_async_result(const RtAsync *a, IUnknown *result);
 FARPROC rt_winrt_fn(const char *name);
 /* items appended to an IVector we handed out (AccountsSettingsPane commands); returns the count */
 int rt_coll_items(void *coll, IUnknown ***items);
+/* the keys (HSTRINGs) of an IMap<String, ...> we handed out, in the order of rt_coll_items */
+IUnknown **rt_coll_keys(void *coll);
