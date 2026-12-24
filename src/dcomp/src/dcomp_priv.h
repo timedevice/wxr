@@ -125,6 +125,10 @@ void dc_register_render(void);
 void dc_surface_register(void);
 CObj *comp_create_compositor(void);
 HRESULT dc_snapshot_png(HWND hwnd, const WCHAR *path); /* exported as WxrDcomp_SnapshotToPng */
+/* a visual with its subtree, placed relative to `tparent`, drawn w x h into a texture the CPU can map (BGRA) */
+HRESULT dc_draw_to_cpu(Visual *v, Visual *tparent, UINT w, UINT h, IDXGISurface **out);
+/* dcomp_capture.c: that as an IAsyncOperation<ICompositionSurface> */
+HRESULT dc_capture_op(Visual *v, void *transform_parent, UINT w, UINT h, DXGI_FORMAT fmt, void **op);
 #include "dcomp_tables.h"
 
 /* dcomp_textproxy.c: a loaded DLL by the name in its export directory */

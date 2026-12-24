@@ -3509,6 +3509,116 @@ HRESULT dc_desktop_interop_qi(CObj *o, REFIID r, void **p)
     return E_NOINTERFACE;
 }
 
+HRESULT dc_draw_to_cpu(Visual *v, Visual *tparent, UINT w, UINT h, IDXGISurface **out)
+{
+    DcDev *d = dc_dev();
+    Compositor *c = (Compositor *)v->o.comp;
+    DTarget *t;
+    ID3D11Texture2D *tex = NULL, *cpu = NULL;
+    ID3D11DeviceContext *imm = NULL;
+    IDXGISurface *surf = NULL;
+    ID2D1Bitmap1 *bmp = NULL;
+    D3D11_TEXTURE2D_DESC td;
+    D2D1_BITMAP_PROPERTIES1 bp;
+    D2D1_COLOR_F white = {1, 1, 1, 1}, clear = {0, 0, 0, 0};
+    D2D1_MATRIX_3X2_F id = id_matrix();
+    Visual *tp0;
+    HRESULT hr;
+    *out = NULL;
+    if (!d) {
+        return E_FAIL;
+    }
+    t = (DTarget *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *t);
+    if (!t) {
+        return E_OUTOFMEMORY;
+    }
+    memset(&td, 0, sizeof td);
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    hr = ID3D11Device_CreateTexture2D(d->d3d, &td, NULL, &tex);
+    if (SUCCEEDED(hr)) {
+        td.BindFlags = 0;
+        td.Usage = D3D11_USAGE_STAGING;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        hr = ID3D11Device_CreateTexture2D(d->d3d, &td, NULL, &cpu);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = ID3D11Texture2D_QueryInterface(tex, &IID_IDXGISurface, (void **)&surf);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = ID2D1Device_CreateDeviceContext(d->d2d, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &t->rt);
+    }
+    if (SUCCEEDED(hr)) {
+        memset(&bp, 0, sizeof bp);
+        bp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+        bp.dpiX = 96;
+        bp.dpiY = 96;
+        bp.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET;
+        hr = ID2D1DeviceContext_CreateBitmapFromDxgiSurface(t->rt, surf, &bp, &bmp);
+    }
+    if (SUCCEEDED(hr)) {
+        t->o.comp = v->o.comp;
+        t->w = w;
+        t->h = h;
+        t->cull.right = (float)w;
+        t->cull.bottom = (float)h;
+        t->clipbox = t->cull;
+        DCB_CreateSolidColorBrush(t->rt, &white, NULL, &t->solid);
+        ID2D1DeviceContext_SetTarget(t->rt, (void *)bmp);
+        EnterCriticalSection(&g_dc_lock);
+        c->rendering++;
+        comp_tick(&c->o);
+        dc_dev_lock(1);
+        DCB_BeginDraw(t->rt);
+        DCB_SetTransform(t->rt, &id);
+        DCB_Clear(t->rt, &clear);
+        /* placed by tparent alone: where the visual sits in its own tree must not show */
+        tp0 = v->parentForTransform;
+        v->parentForTransform = tparent;
+        if (!tparent || tparent == v->parent) {
+            float pw, ph;
+            Mat pm = world_of(t, tparent, 0, &pw, &ph);
+            draw_visual(t, v, pw, ph, pm, 1.0f);
+        } else {
+            draw_visual(t, v, (float)w, (float)h, mat_id(), 1.0f);
+        }
+        v->parentForTransform = tp0;
+        hr = DCB_EndDraw(t->rt, NULL, NULL);
+        if (SUCCEEDED(hr)) {
+            ID3D11Device_GetImmediateContext(d->d3d, &imm);
+            ID3D11DeviceContext_CopyResource(imm, (ID3D11Resource *)cpu, (ID3D11Resource *)tex);
+            ID3D11DeviceContext_Release(imm);
+        }
+        dc_dev_lock(0);
+        c->rendering--;
+        LeaveCriticalSection(&g_dc_lock);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = ID3D11Texture2D_QueryInterface(cpu, &IID_IDXGISurface, (void **)out);
+    }
+    release_rt(t);
+    if (bmp) {
+        UREL(bmp);
+    }
+    if (surf) {
+        IDXGISurface_Release(surf);
+    }
+    if (cpu) {
+        ID3D11Texture2D_Release(cpu);
+    }
+    if (tex) {
+        ID3D11Texture2D_Release(tex);
+    }
+    HeapFree(GetProcessHeap(), 0, t);
+    return hr;
+}
+
 /* ---- snapshot: render the tree of the bound window into an offscreen bitmap and save a PNG (WIC) ---- */
 #include <wincodec.h>
 HRESULT dc_snapshot_png(HWND hwnd, const WCHAR *path)

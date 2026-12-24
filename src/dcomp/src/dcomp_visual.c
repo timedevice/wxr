@@ -1534,6 +1534,26 @@ HRESULT dc_partner_qi_extra(CObj *o, REFIID r, void **p)
     return pt_new(o, &IID_ObjPartner_, g_pt_vt, p);
 }
 
+/* {92179CC0-...} visual partner: slot 8 captures the visual (dcomp_capture.c) */
+static HRESULT STDMETHODCALLTYPE vp_capture(PartnerT *t, void *transform_parent, void *graphics, UINT w, UINT h,
+                                            DXGI_FORMAT fmt, DXGI_ALPHA_MODE alpha, void **op)
+{
+    (void)graphics;
+    (void)alpha;
+    return dc_capture_op((Visual *)t->o, transform_parent, w, h, fmt, op);
+}
+static const void *const *vp_vt(void)
+{
+    static const void *vt[64];
+    pt_tables();
+    if (!vt[0]) {
+        int k;
+        for (k = 63; k >= 0; k--) {
+            vt[k] = k == 8 ? (const void *)vp_capture : g_noop_vt[k];
+        }
+    }
+    return vt;
+}
 /* ============================ QueryInterface extras ============================ */
 HRESULT dc_visual_qi_extra(CObj *o, REFIID r, void **p)
 {
@@ -1600,7 +1620,7 @@ HRESULT dc_visual_qi_extra(CObj *o, REFIID r, void **p)
         }
     }
     { /* twinapi.appcore CoreApplicationViewTitleBar (Window.SetTitleBar): {2C4EEF28-...} is the 19041 interop-visual IID (slot 35 SetInput gets the
-           title bar's input sink) and {92179CC0-...} a visual partner interface (slot 10 also gets the sink). Logging probe for the partner. */
+           title bar's input sink) and {92179CC0-...} a visual partner interface (slot 8 captures the visual, slot 10 also gets the sink). */
         static const GUID iid_2c4e = {0x2C4EEF28, 0x1BC0, 0x4736, {0xB7, 0xDD, 0xB6, 0x26, 0x92, 0xF9, 0xBD, 0x67}};
         static const GUID iid_9217 = {0x92179CC0, 0xAE1F, 0x48BC, {0xA3, 0x54, 0x8F, 0x7A, 0x88, 0x00, 0xF2, 0xFB}};
         /* {3B3E3DCF-...}: VisualContentRenderer::EnsureSpriteVisual uses it as the interop visual (slot 11, bitmap
@@ -1614,11 +1634,7 @@ HRESULT dc_visual_qi_extra(CObj *o, REFIID r, void **p)
             return S_OK;
         }
         if (IsEqualGUID(r, &iid_9217)) {
-            v->dcvpl.vt = DCVT_Priv;
-            v->dcvpl.obj = o;
-            comp_addref(o);
-            *p = &v->dcvpl;
-            return S_OK;
+            return pt_new(o, &iid_9217, vp_vt(), p);
         }
     }
     return E_NOINTERFACE;

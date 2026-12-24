@@ -28,6 +28,7 @@ typedef struct DSurf {
     /* surface wrapper (ICompositionSurfaceWrapperPartner): the surface shown in place of this one, see wp_Set */
     CObj *fwd;
     CView wpart;
+    CView reader; /* {43390DE3-...}, see rd_read */
     BYTE gdi;           /* texture made GDI-compatible on first BeginDraw(IDXGISurface1) - see surf_begin */
     BYTE own_cdev;      /* cdev came from a surface factory and is referenced */
     ID3D11Device *cdev; /* the creating compositor's client device (dc_client_device), no reference */
@@ -1010,9 +1011,72 @@ static const struct {
     ULONG(STDMETHODCALLTYPE *Release)(void *);
     HRESULT(STDMETHODCALLTYPE *SetSurface)(void *, IUnknown *);
 } VT_WrapperPartner = {hv_QI, hv_AddRef, hv_Release, wp_Set};
+/* {43390DE3-...} (IUnknown-based), slot 3 (const RECT *, NULL = all; IDXGISurface **): the surface's pixels as a
+   surface the CPU can map. XAML reads a RenderTargetBitmap back with it (GetPixelsAsync) and saves surfaces. */
+static const GUID IID_SurfaceReader_ = {
+        0x43390DE3, 0xAC87, 0x4FC4, {0xA8, 0xEE, 0xBE, 0x3A, 0x1F, 0x43, 0xEB, 0xDD}};
+static HRESULT STDMETHODCALLTYPE rd_read(void *This, const RECT *rc, IDXGISurface **out)
+{
+    DSurf *s = ds_of(((CView *)This)->obj);
+    DcDev *d;
+    D3D11_TEXTURE2D_DESC td;
+    D3D11_BOX box;
+    ID3D11Texture2D *cpu = NULL;
+    ID3D11DeviceContext *imm = NULL;
+    HRESULT hr;
+    if (!out) {
+        return E_POINTER;
+    }
+    *out = NULL;
+    /* those are kept as BGRA */
+    if (s->fmt == DXGI_FORMAT_A8_UNORM) {
+        return E_NOTIMPL;
+    }
+    EnterCriticalSection(&g_dc_lock);
+    hr = ds_ensure(s);
+    d = dc_dev();
+    if (SUCCEEDED(hr)) {
+        box.left = rc && rc->left > 0 ? rc->left : 0;
+        box.top = rc && rc->top > 0 ? rc->top : 0;
+        box.right = rc && rc->right < s->w ? rc->right : s->w;
+        box.bottom = rc && rc->bottom < s->h ? rc->bottom : s->h;
+        box.front = 0;
+        box.back = 1;
+        hr = (LONG)box.right > (LONG)box.left && (LONG)box.bottom > (LONG)box.top ? S_OK : E_INVALIDARG;
+    }
+    if (SUCCEEDED(hr)) {
+        ID3D11Texture2D_GetDesc(s->tex, &td);
+        td.Width = box.right - box.left;
+        td.Height = box.bottom - box.top;
+        td.Usage = D3D11_USAGE_STAGING;
+        td.BindFlags = 0;
+        td.MiscFlags = 0;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        hr = ID3D11Device_CreateTexture2D(d->d3d, &td, NULL, &cpu);
+    }
+    if (SUCCEEDED(hr)) {
+        ID3D11Device_GetImmediateContext(d->d3d, &imm);
+        ID3D11DeviceContext_CopySubresourceRegion(imm, (ID3D11Resource *)cpu, 0, 0, 0, 0, (ID3D11Resource *)s->tex, 0,
+                                                  &box);
+        ID3D11DeviceContext_Release(imm);
+        hr = ID3D11Texture2D_QueryInterface(cpu, &IID_IDXGISurface, (void **)out);
+        ID3D11Texture2D_Release(cpu);
+    }
+    LeaveCriticalSection(&g_dc_lock);
+    comp_log("surface %p %dx%d read back -> 0x%08lX\n", (void *)s, s->w, s->h, (unsigned long)hr);
+    return hr;
+}
+static const void *const VT_SurfaceReader[] = {hv_QI, hv_AddRef, hv_Release, rd_read};
 HRESULT dc_surface_qi_extra(CObj *o, REFIID r, void **p)
 {
     DSurf *s = (DSurf *)o;
+    if (IsEqualGUID(r, &IID_SurfaceReader_)) {
+        s->reader.vt = VT_SurfaceReader;
+        s->reader.obj = o;
+        comp_addref(o);
+        *p = &s->reader;
+        return S_OK;
+    }
     if (IsEqualGUID(r, &IID_SurfaceWrapperPartner_)) {
         s->wpart.vt = &VT_WrapperPartner;
         s->wpart.obj = o;
