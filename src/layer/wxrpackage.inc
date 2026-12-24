@@ -539,7 +539,10 @@ __declspec(dllexport) BOOL WINAPI OpenThreadToken(HANDLE thread, DWORD access, B
     if (!f(thread, access & MAXIMUM_ALLOWED ? access : access | TOKEN_QUERY, self, tok) &&
         !f(thread, access, self, tok)) {
         DWORD e = GetLastError();
-        slog("[token] OpenThreadToken(access 0x%lx, self %d) failed: %lu", (unsigned long)access, (int)self, (unsigned long)e);
+        if (e != ERROR_NO_TOKEN) { /* the thread impersonates nobody: the usual answer */
+            slog("[token] OpenThreadToken(access 0x%lx, self %d) failed: %lu", (unsigned long)access, (int)self,
+                 (unsigned long)e);
+        }
         SetLastError(e);
         return FALSE;
     }
