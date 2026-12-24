@@ -4,6 +4,168 @@
    wait on the handles (IoCompletion handles are polled by our WaitForMultipleObjectsEx) + GetQueueStatus(mask).
    Below: the thread that owns the CoreDispatcher / DXamlCore (first to install a message dispatcher). */
 static volatile DWORD g_view_tid;
+/* Callbacks that must not re-enter a view thread. PPL and .NET return to a UI thread with IContextCallback and
+   IID_ICallbackWithNoReentrancyToApplicationSTA. Windows 10's application STA holds such a call back while its thread
+   is inside another COM call or wait; Win7's ole32 does not know the IID and delivers it there. Paint 3D's engine then
+   finished loading in the middle of a windows.storage call, ahead of its first frame, and drew with shaders it had not
+   unpacked yet. Such a call is posted to a message-only window of the view thread instead: the thread's message loops
+   run it, COM's own waits (which take only COM's messages) do not. */
+typedef HRESULT(STDMETHODCALLTYPE *PCtxFn)(void *data);
+typedef HRESULT(STDMETHODCALLTYPE *PCtxCall)(void *ctx, PCtxFn fn, void *data, REFIID riid, int method, IUnknown *unk);
+typedef struct {
+    PCtxFn fn;
+    void *data;
+    HANDLE done;
+    HRESULT hr;
+} AstaCall;
+typedef struct AstaView {
+    struct AstaView *next;
+    void *ctx; /* the apartment's context object, only compared */
+    HWND hwnd;
+    HANDLE thread;
+} AstaView;
+#define WXR_ASTA_CALL (WM_APP + 1)
+static SRWLOCK g_asta_lk = SRWLOCK_INIT;
+static AstaView *g_asta;
+static PCtxCall g_ctx_call; /* ole32's IContextCallback::ContextCallback */
+/* posts CoreMessaging's pending zero-delay round (wxr_fix_coremessaging), if there is one */
+static BOOL cm_round_now(void)
+{
+    HWND z = t_cmzero;
+    t_cmzero = NULL;
+    return z && PostMessageW(z, WM_TIMER, 1, 0);
+}
+static LRESULT CALLBACK asta_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WXR_ASTA_CALL) {
+        AstaCall *c = (AstaCall *)l;
+        c->hr = c->fn(c->data);
+        SetEvent(c->done); /* c is gone from here on */
+        /* XAML's frames wait for that round, and a timer message only comes when nothing is posted: a long row of
+           callbacks held them up for seconds (Paint 3D crashed: its engine expects a frame before the results of its
+           background work). Posted here, it gets its turn between two callbacks. */
+        cm_round_now();
+        return 0;
+    }
+    if (m == WM_NCDESTROY) {
+        AstaView **pp, *v = NULL;
+        AcquireSRWLockExclusive(&g_asta_lk);
+        for (pp = &g_asta; *pp; pp = &(*pp)->next) {
+            if ((*pp)->hwnd == h) {
+                v = *pp;
+                *pp = v->next;
+                break;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_asta_lk);
+        if (v) {
+            CloseHandle(v->thread);
+            HeapFree(GetProcessHeap(), 0, v);
+        }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static HRESULT STDMETHODCALLTYPE asta_ctx_call(void *ctx, PCtxFn fn, void *data, REFIID riid, int method, IUnknown *unk)
+{
+    static const GUID noreent = {0x0A299774, 0x3E4E, 0xFC42, {0x1D, 0x9D, 0x72, 0xCE, 0xE1, 0x05, 0xCA, 0x57}};
+    AstaCall c = {fn, data, NULL, RPC_E_DISCONNECTED};
+    HANDLE w[2] = {NULL, NULL};
+    BOOL posted = FALSE;
+    AstaView *v;
+    DWORD i;
+    if (fn && riid && IsEqualGUID(riid, &noreent)) {
+        AcquireSRWLockShared(&g_asta_lk);
+        for (v = g_asta; v && v->ctx != ctx; v = v->next) {
+        }
+        /* the thread itself calls straight through, as in ole32 */
+        if (v && GetWindowThreadProcessId(v->hwnd, NULL) != GetCurrentThreadId() &&
+            DuplicateHandle(GetCurrentProcess(), v->thread, GetCurrentProcess(), &w[1], SYNCHRONIZE, FALSE, 0)) {
+            c.done = w[0] = CreateEventW(NULL, TRUE, FALSE, NULL);
+            posted = c.done && PostMessageW(v->hwnd, WXR_ASTA_CALL, 0, (LPARAM)&c);
+        }
+        ReleaseSRWLockShared(&g_asta_lk);
+    }
+    if (posted) {
+        /* an STA caller keeps answering COM; the thread handle ends the wait if the view goes away */
+        if (FAILED(CoWaitForMultipleHandles(0, INFINITE, 2, w, &i))) {
+            WaitForMultipleObjects(2, w, FALSE, INFINITE);
+        }
+    }
+    if (w[0]) {
+        CloseHandle(w[0]);
+    }
+    if (w[1]) {
+        CloseHandle(w[1]);
+    }
+    return posted ? c.hr : g_ctx_call(ctx, fn, data, riid, method, unk);
+}
+/* on the view thread, once its apartment exists */
+static void asta_register(void)
+{
+    /* IID_IContextCallback */
+    static const GUID icc = {0x000001DA, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+    HMODULE in = NULL, fn = NULL;
+    WCHAR path[MAX_PATH];
+    IUnknown *ctx = NULL;
+    WNDCLASSW wc;
+    AstaView *v;
+    void **vt;
+    DWORD old;
+    HRESULT hr = CoGetObjectContext(&icc, (void **)&ctx);
+    if (FAILED(hr) || !ctx) {
+        slog("[pump] no context object for view tid %lu: 0x%08lx", GetCurrentThreadId(), (unsigned long)hr);
+        return;
+    }
+    ctx->lpVtbl->Release(ctx);
+    AcquireSRWLockShared(&g_asta_lk);
+    for (v = g_asta; v && v->ctx != (void *)ctx; v = v->next) {
+    }
+    ReleaseSRWLockShared(&g_asta_lk);
+    if (v) {
+        return;
+    }
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = asta_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"WxrAstaCalls";
+    RegisterClassW(&wc);
+    v = (AstaView *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *v);
+    if (!v) {
+        return;
+    }
+    v->ctx = ctx;
+    v->thread = OpenThread(SYNCHRONIZE, FALSE, GetCurrentThreadId());
+    v->hwnd = v->thread ? CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL)
+                        : NULL;
+    if (!v->hwnd) {
+        if (v->thread) {
+            CloseHandle(v->thread);
+        }
+        HeapFree(GetProcessHeap(), 0, v);
+        return;
+    }
+    AcquireSRWLockExclusive(&g_asta_lk);
+    v->next = g_asta;
+    g_asta = v;
+    /* one table in ole32 for every context object. The module is taken from the addresses: the image's ole32 can be
+       loaded under the same name. */
+    vt = WXR_VTBL(ctx);
+    if (!g_ctx_call &&
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)vt, &in) &&
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)vt[3], &fn) &&
+        in == fn && GetModuleFileNameW(in, path, MAX_PATH) > 10 &&
+        !lstrcmpiW(path + lstrlenW(path) - 10, L"\\ole32.dll") &&
+        VirtualProtect(&vt[3], sizeof vt[3], PAGE_READWRITE, &old)) {
+        g_ctx_call = (PCtxCall)vt[3];
+        InterlockedExchangePointer(&vt[3], (void *)asta_ctx_call);
+        VirtualProtect(&vt[3], sizeof vt[3], old, &old);
+    }
+    ReleaseSRWLockExclusive(&g_asta_lk);
+    slog("[pump] view tid %lu: callbacks without re-entrancy %s", GetCurrentThreadId(),
+         g_ctx_call ? "wait for its message loop" : "not handled (unknown context object)");
+}
 __declspec(dllexport) HRESULT WINAPI CoSetMessageDispatcher(void *a, void *b)
 {
     (void)a;
@@ -12,6 +174,7 @@ __declspec(dllexport) HRESULT WINAPI CoSetMessageDispatcher(void *a, void *b)
         g_view_tid = GetCurrentThreadId();
     }
     slog("[pump] CoSetMessageDispatcher (view tid %lu)", g_view_tid);
+    asta_register();
     return S_OK;
 }
 __declspec(dllexport) HRESULT WINAPI CoBeginProcessEvents(void *ctx)
@@ -163,9 +326,7 @@ static DWORD cm_wait(CmPace *p, DWORD n, const HANDLE *h, DWORD ms, DWORD mask, 
         /* see wxr_fix_coremessaging and CmPace */
         if (t_cmzero && p->idle < 48 &&
             !(LOWORD(GetQueueStatus(QS_ALLINPUT)) & (QS_INPUT | QS_POSTMESSAGE | QS_SENDMESSAGE | QS_PAINT))) {
-            HWND z = t_cmzero;
-            t_cmzero = NULL;
-            if (PostMessageW(z, WM_TIMER, 1, 0)) {
+            if (cm_round_now()) {
                 p->posted = 1;
                 continue;
             }
