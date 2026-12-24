@@ -334,6 +334,11 @@ Mat visual_local_matrix(const Visual *v, float w, float h, float pw, float ph, f
     tm.d = v->tm.M22;
     tm.e = v->tm.M41;
     tm.f = v->tm.M42;
+    /* homogeneous coordinates: XAML's 3D transforms (Paint 3D's text box) leave their scale in M44. Without
+       perspective terms (M14, M24) the matrix is still affine. */
+    if (v->tm.M44 != 1.0f && fabsf(v->tm.M44) > 1e-6f) {
+        tm = mat_mul(tm, mat_scale(1.0f / v->tm.M44, 1.0f / v->tm.M44));
+    }
     m = tm;
     m = mat_mul(m, mat_translate(-v->center.X, -v->center.Y));
     m = mat_mul(m, mat_scale(v->scale.X, v->scale.Y));
