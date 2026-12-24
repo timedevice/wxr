@@ -99,7 +99,8 @@ static const char *const g_wxr_forced[] = {
         "GetPointerInputTransform", "QuirkIsEnabled", "IsWow64Process2", "GetCurrentPackageFullName",
         "GetCurrentPackageFamilyName", "GetCurrentPackagePath", "GetCurrentPackageId", "GetCurrentPackageInfo",
         "GetCurrentApplicationUserModelId", "GetPackageFullName", "GetPackageFamilyName", "GetPackageId",
-        "GetApplicationUserModelId", "RtlQueryPackageClaims", "GetCurrentPackageInfo2", "GetCurrentPackageInfo3",
+        "GetApplicationUserModelId", "RtlQueryPackageClaims", "RtlQueryPackageIdentity",
+        "GetCurrentPackageInfo2", "GetCurrentPackageInfo3",
         "GetPackagePathByFullName", "GetPackagePathByFullName2", "GetStagedPackagePathByFullName",
         "GetStagedPackagePathByFullName2", "PackageFamilyNameFromFullName", "PackageIdFromFullName", "GetPackagePath",
         "FindPackagesByPackageFamily", "GetPackagesByPackageFamily", "GetCurrentPackageContext",
@@ -819,7 +820,7 @@ static void wxr_bind(BYTE *base, const WCHAR *path, DWORD rva)
                 p = wxr_proc(d, NULL, (int)(v & 0xFFFF), 0);
             } else {
                 const char *fn = (const char *)(base + (DWORD)v + 2);
-                p = wxr_proc(d, fn, 0, 0);
+                p = psm_import(path, fn, wxr_proc(d, fn, 0, 0));
                 if (!strncmp(fn, "NdrClientCall", 13) || !strncmp(fn, "NdrServerCall", 13) ||
                     !strncmp(fn, "ObjectStublessClient", 20) || !strcmp(fn, "NdrDllGetClassObject")) {
                     ndr = 1;

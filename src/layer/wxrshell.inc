@@ -2433,6 +2433,214 @@ static ULONG WINAPI wa_sn_ref(void *i)
     (void)i;
     return 2;
 }
+/* CloseRequested (SystemNavigationManagerPreview.CloseRequested, "save your changes?"): the frame's WM_CLOSE goes to the
+   view's handler first. Its args are {C191E857-...}: 6/7 get/put Cancel, 8 GetDeferral; the window closes once the handler
+   and every deferral it took are done and Cancel is not set. One handler per view (UI thread); SystemNavigationManager is
+   the only one that adds one, and it says through put_CanHandleCloseRequested whether the app listens. */
+typedef struct CloseView {
+    DWORD thread;
+    BOOL listens, asking, agreed;
+    IUnknown *handler; /* ITypedEventHandler<IInspectable, ICloseRequestedEventArgs> */
+    unsigned long long token;
+} CloseView;
+static CloseView g_close_views[16];
+static SRWLOCK g_close_lock = SRWLOCK_INIT;
+static CloseView *close_view(BOOL add)
+{
+    DWORD t = GetCurrentThreadId();
+    CloseView *v = NULL;
+    int k;
+    AcquireSRWLockExclusive(&g_close_lock);
+    for (k = 0; k < 16 && !v; k++) {
+        if (g_close_views[k].thread == t) {
+            v = &g_close_views[k];
+        }
+    }
+    for (k = 0; add && k < 16 && !v; k++) {
+        if (!g_close_views[k].thread) {
+            v = &g_close_views[k];
+            v->thread = t;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_close_lock);
+    return v;
+}
+static HRESULT WINAPI wa_sn_can_close(void *i, unsigned char can)
+{
+    CloseView *v = close_view(can);
+    (void)i;
+    if (v) {
+        v->listens = can != 0;
+    }
+    return S_OK;
+}
+static HRESULT WINAPI wa_sn_close_add(void *i, IUnknown *handler, unsigned long long *token)
+{
+    CloseView *v = close_view(TRUE);
+    (void)i;
+    *token = (unsigned long long)InterlockedIncrement(&g_adapter_token);
+    if (v && handler) {
+        IUnknown *old = v->handler;
+        wxr_AddRef(handler);
+        v->handler = handler;
+        v->token = *token;
+        if (old) {
+            wxr_Release(old);
+        }
+    }
+    return S_OK;
+}
+static HRESULT WINAPI wa_sn_close_remove(void *i, unsigned long long token)
+{
+    CloseView *v = close_view(FALSE);
+    (void)i;
+    if (v && v->handler && v->token == token) {
+        IUnknown *old = v->handler;
+        memset(v, 0, sizeof *v);
+        wxr_Release(old);
+    }
+    return S_OK;
+}
+typedef struct CloseArgs {
+    const void *vt, *vt_done; /* the args; the deferrals' completion handler */
+    LONG ref, pending;        /* pending: the handler itself + open deferrals */
+    CloseView *view;
+    HWND window;
+    unsigned char cancel;
+} CloseArgs;
+#define CLOSE_FROM_DONE(i) ((CloseArgs *)((BYTE *)(i) - offsetof(CloseArgs, vt_done)))
+static const GUID SH_IID_ICloseRequestedArgs = {
+        0xC191E857, 0x18EE, 0x4620, {0x86, 0x9C, 0x9C, 0x64, 0xA7, 0x1A, 0x7A, 0x88}};
+static const GUID SH_IID_IDeferralFactory = {
+        0x65A1ECC5, 0x3FB5, 0x4832, {0x8C, 0xA9, 0xF0, 0x61, 0xB2, 0x81, 0xD1, 0x3A}};
+static const GUID SH_IID_DeferralCompleted = {
+        0xED32A372, 0xF3C8, 0x4FAA, {0x9C, 0xFB, 0x47, 0x01, 0x48, 0xDA, 0x38, 0x88}};
+static ULONG WINAPI clr_ar(void *i)
+{
+    return (ULONG)InterlockedIncrement(&((CloseArgs *)i)->ref);
+}
+static ULONG WINAPI clr_rl(void *i)
+{
+    LONG n = InterlockedDecrement(&((CloseArgs *)i)->ref);
+    if (!n) {
+        HeapFree(GetProcessHeap(), 0, i);
+    }
+    return (ULONG)n;
+}
+static HRESULT WINAPI clr_qi(void *i, REFIID iid, void **o)
+{
+    if (IsEqualGUID(iid, &SH_IID_IUnknown) || IsEqualGUID(iid, &SH_IID_IInspectable) || IsEqualGUID(iid, &SH_IID_IAgileObject) ||
+        IsEqualGUID(iid, &SH_IID_ICloseRequestedArgs)) {
+        clr_ar(i);
+        *o = i;
+        return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT WINAPI clr_iids(void *i, ULONG *n, void **ids)
+{
+    (void)i;
+    *n = 0;
+    *ids = NULL;
+    return S_OK;
+}
+static HRESULT WINAPI clr_get_cancel(void *i, unsigned char *cancel)
+{
+    *cancel = ((CloseArgs *)i)->cancel;
+    return S_OK;
+}
+static HRESULT WINAPI clr_put_cancel(void *i, unsigned char cancel)
+{
+    ((CloseArgs *)i)->cancel = cancel;
+    return S_OK;
+}
+/* the handler or one of its deferrals is done (any thread); the last one gives the answer */
+static void clr_done(CloseArgs *a)
+{
+    if (InterlockedDecrement(&a->pending)) {
+        return;
+    }
+    slog("[shell] close request: the app %s", a->cancel ? "stays" : "agrees");
+    a->view->asking = FALSE;
+    if (!a->cancel) {
+        a->view->agreed = TRUE;
+        PostMessageW(a->window, WM_CLOSE, 0, 0);
+    }
+}
+static HRESULT WINAPI cld_qi(void *i, REFIID iid, void **o)
+{
+    if (IsEqualGUID(iid, &SH_IID_IUnknown) || IsEqualGUID(iid, &SH_IID_IAgileObject) ||
+        IsEqualGUID(iid, &SH_IID_DeferralCompleted)) {
+        clr_ar(CLOSE_FROM_DONE(i));
+        *o = i;
+        return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG WINAPI cld_ar(void *i)
+{
+    return clr_ar(CLOSE_FROM_DONE(i));
+}
+static ULONG WINAPI cld_rl(void *i)
+{
+    return clr_rl(CLOSE_FROM_DONE(i));
+}
+static HRESULT WINAPI cld_invoke(void *i)
+{
+    clr_done(CLOSE_FROM_DONE(i));
+    return S_OK;
+}
+static HRESULT WINAPI clr_get_deferral(void *i, void **deferral)
+{
+    CloseArgs *a = (CloseArgs *)i;
+    void *name = hs_new(L"Windows.Foundation.Deferral");
+    void *factory = NULL;
+    HRESULT hr = RoGetActivationFactory(name, &SH_IID_IDeferralFactory, &factory);
+    p_hsdel(name);
+    *deferral = NULL;
+    if (SUCCEEDED(hr)) {
+        InterlockedIncrement(&a->pending);
+        hr = WXR_SLOT(factory, 6, HRESULT(WINAPI *)(void *, void *, void **))(factory, &a->vt_done, deferral);
+        if (FAILED(hr)) {
+            InterlockedDecrement(&a->pending);
+        }
+        wxr_Release((IUnknown *)factory);
+    }
+    return hr;
+}
+static const void *const cvt_args[] = {clr_qi,       clr_ar,         clr_rl,         clr_iids,        wa_null,
+                                       wa_zero_i32, clr_get_cancel, clr_put_cancel, clr_get_deferral};
+static const void *const cvt_done[] = {cld_qi, cld_ar, cld_rl, cld_invoke};
+/* WM_CLOSE of a view's window: TRUE = not now (the app is asked, or said no) */
+static BOOL sh_close_request(HWND h)
+{
+    CloseView *v = close_view(FALSE);
+    CloseArgs *a;
+    HRESULT hr;
+    if (!v || !v->handler || !v->listens || v->agreed) {
+        return FALSE;
+    }
+    if (v->asking) {
+        return TRUE;
+    }
+    a = (CloseArgs *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *a);
+    if (!a) {
+        return FALSE;
+    }
+    a->vt = cvt_args;
+    a->vt_done = cvt_done;
+    a->ref = a->pending = 1;
+    a->view = v;
+    a->window = h;
+    v->asking = TRUE;
+    hr = WXR_SLOT(v->handler, 3, HRESULT(WINAPI *)(void *, void *, void *))(v->handler, NULL, a);
+    slog("[shell] close request to the app -> 0x%08lX", (unsigned long)hr);
+    clr_done(a); /* without an open deferral or Cancel this posts the WM_CLOSE that closes */
+    clr_rl(a);
+    return TRUE;
+}
 static HRESULT WINAPI wa_get_sysnav(void *i, void **o)
 {
     (void)i;
@@ -3176,6 +3384,9 @@ static void wa_vt_init(void)
         wa_sysnav_vt[k] = wa_event_add;
         wa_sysnav_vt[k + 1] = wa_event_remove;
     }
+    wa_sysnav_vt[6] = wa_sn_can_close;
+    wa_sysnav_vt[10] = wa_sn_close_add;
+    wa_sysnav_vt[11] = wa_sn_close_remove;
     /* IApplicationViewClientAdapter */
     for (k = 3; k < 35; k++) {
         wa_view_vt[k] = wa_ok;
@@ -3695,6 +3906,29 @@ static void sh_apply_titlebar(HWND window, BOOL extended)
     SetWindowSubclass(window, sh_frame_subclass, 1, extended);
     sh_refresh_caption(window);
 }
+/* another view of the app is still open: closing this one does not end the app */
+static BOOL CALLBACK sh_other_view(HWND h, LPARAM closing)
+{
+    WCHAR cls[64];
+    DWORD pid = 0;
+    HWND content = (HWND)GetPropW(h, L"WXR.CoreWindow");
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || h == (HWND)closing || content == (HWND)closing) {
+        return TRUE;
+    }
+    return !(content || (GetClassNameW(h, cls, 64) && !lstrcmpW(cls, L"Windows.UI.Core.CoreWindow")));
+}
+/* WM_CLOSE of the app's last view: TRUE = the app suspends and its process ends, the window only disappears */
+static BOOL sh_suspend_close(HWND h)
+{
+    HWND host = (HWND)GetPropW(h, L"WXR.CaptionHost");
+    if (!EnumWindows(sh_other_view, (LPARAM)h) || !psm_close()) {
+        return FALSE;
+    }
+    sh_place_save(h);
+    ShowWindow(host ? host : h, SW_HIDE);
+    return TRUE;
+}
 static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
 {
     (void)id;
@@ -3703,6 +3937,9 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
        and no other WM_ACTIVATE follows */
     if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE && HIWORD(wp)) {
         wp = MAKEWPARAM(LOWORD(wp), 0);
+    }
+    if (msg == WM_CLOSE && (sh_close_request(h) || sh_suspend_close(h))) {
+        return 0;
     }
     {
         HWND host = (HWND)GetPropW(h, L"WXR.CaptionHost");

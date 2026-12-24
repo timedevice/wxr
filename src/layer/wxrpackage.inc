@@ -1570,6 +1570,17 @@ __declspec(dllexport) NTSTATUS NTAPI RtlQueryPackageClaims(PVOID token, PWSTR fu
     return STATUS_SUCCESS;
 }
 
+/* the same question in its older form: no claims, only whether the process is packaged */
+__declspec(dllexport) NTSTATUS NTAPI RtlQueryPackageIdentity(PVOID token, PWSTR full, SIZE_T *fullBytes, PWSTR appid,
+                                                             SIZE_T *appBytes, BOOLEAN *packaged)
+{
+    NTSTATUS st = RtlQueryPackageClaims(token, full, fullBytes, appid, appBytes, NULL, NULL);
+    if (packaged) {
+        *packaged = st == STATUS_SUCCESS;
+    }
+    return st;
+}
+
 /* appmodel-state: per-package state folders (LocalState / RoamingState / TempState) under
    %LOCALAPPDATA%\Packages\<family>. XAML's ApplicationDataProvider asks for them when it builds the resource
    manager. OpenState() returns a non-null cookie, GetStateFolder(state, kind 1|2|3, buf, *cch) returns TRUE and
