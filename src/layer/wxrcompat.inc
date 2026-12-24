@@ -1,7 +1,9 @@
 /* wxrcompat.inc - Win10 behaviour of Win7 APIs: strings, geo ids, system folders, resources, timers, registry query
    sources. WindowsDuplicateString: a duplicate must outlive a fast-pass (reference) source, whose buffer belongs to
-   the caller; KxCom's did not, so every duplicate here is a real copy. WindowsIsStringEmpty: KxCom's always answers
-   FALSE; NULL or zero length = empty. */
+   the caller, so that one is copied. Any other string is shared and counted, as on Win10: apps rely on two reads of
+   the same property giving the same buffer (Paint 3D takes the start of a regex from one read and the end from the
+   next). WindowsIsStringEmpty: KxCom's always answers FALSE; NULL or zero length = empty. */
+#define WXR_HSTRING_REFERENCE 1 /* first DWORD of the HSTRING header: the buffer is the caller's */
 __declspec(dllexport) BOOL WINAPI WindowsIsStringEmpty(void *s)
 {
     UINT32 n = 0;
@@ -16,6 +18,7 @@ __declspec(dllexport) BOOL WINAPI WindowsIsStringEmpty(void *s)
 }
 __declspec(dllexport) HRESULT WINAPI WindowsDuplicateString(void *s, void **out)
 {
+    typedef HRESULT(WINAPI * PDuplicate)(void *, void **);
     UINT32 n = 0;
     const WCHAR *b;
     if (!out) {
@@ -27,6 +30,18 @@ __declspec(dllexport) HRESULT WINAPI WindowsDuplicateString(void *s, void **out)
     }
     if (!hs_init()) {
         return E_FAIL;
+    }
+    if (!(*(const DWORD *)s & WXR_HSTRING_REFERENCE)) {
+        static PDuplicate share; /* of the module the strings come from: it counts and frees them */
+        HMODULE m = NULL;
+        if (!share && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                         (LPCSTR)(void *)p_create, &m)) {
+            share = (PDuplicate)GetProcAddress(m, "WindowsDuplicateString");
+        }
+        if (share && share != WindowsDuplicateString) {
+            return share(s, out);
+        }
     }
     b = p_raw(s, &n);
     return n ? p_create(b, n, out) : S_OK;
