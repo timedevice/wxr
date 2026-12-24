@@ -331,7 +331,11 @@ static void ds_sc_sync(DSurf *s)
             return;
         }
     }
-    if (fr != s->scframe && s->sckm && IDXGIKeyedMutex_AcquireSync(s->sckm, 1, 0) == S_OK) {
+    /* a surface that has no picture yet (the panel left the tree and came back) takes the last one even if an earlier
+       surface has read it: the app presents again only when something changes */
+    if (fr != s->scframe && s->sckm &&
+        (IDXGIKeyedMutex_AcquireSync(s->sckm, 1, 0) == S_OK ||
+         (!s->valid && IDXGIKeyedMutex_AcquireSync(s->sckm, 0, 0) == S_OK))) {
         ID3D11DeviceContext *cx = NULL;
         D3D11_TEXTURE2D_DESC td;
         D3D11_BOX box;
@@ -408,7 +412,7 @@ CObj *dc_surface_from_swapchain(CObj *comp, IUnknown *sc)
     s->fmt = fmt ? (DXGI_FORMAT)fmt : DXGI_FORMAT_B8G8R8A8_UNORM;
     s->pixfmt = (int)s->fmt;
     s->am = am == DXGI_ALPHA_MODE_PREMULTIPLIED ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_IGNORE;
-    s->scframe = fr;
+    s->scframe = fr - 1; /* the current frame is still to be read: the swap chain publishes no other until it is */
     s->sc = sc;
     IUnknown_AddRef(sc);
     share(sc, ds_sc_presented, s, NULL, NULL, NULL, NULL, NULL, NULL);
