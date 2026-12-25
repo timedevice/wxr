@@ -110,7 +110,8 @@ static HRESULT STDMETHODCALLTYPE asta_ctx_call(void *ctx, PCtxFn fn, void *data,
    others. Windows 10's application STA leaves them until the call is over. Paint 3D makes a COM call whenever it is
    activated, which lost the SC_RESTORE that follows a click on its taskbar button. COM asks the thread's message filter
    first: it takes the command and the thread's message loops run it (WXR_ASTA_COMMAND). */
-static __thread HWND t_asta_wnd;
+WXR_THREAD_VAR(HWND, t_asta_wnd)
+#define t_asta_wnd (*t_asta_wnd_ptr())
 static HRESULT STDMETHODCALLTYPE mf_qi(IMessageFilter *f, REFIID riid, void **out)
 {
     if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IMessageFilter)) {
