@@ -25,6 +25,7 @@ typedef struct AstaView {
     HANDLE thread;
 } AstaView;
 #define WXR_ASTA_CALL (WM_APP + 1)
+#define WXR_ASTA_COMMAND (WM_APP + 2)
 static SRWLOCK g_asta_lk = SRWLOCK_INIT;
 static AstaView *g_asta;
 static PCtxCall g_ctx_call; /* ole32's IContextCallback::ContextCallback */
@@ -45,6 +46,12 @@ static LRESULT CALLBACK asta_proc(HWND h, UINT m, WPARAM w, LPARAM l)
            callbacks held them up for seconds (Paint 3D crashed: its engine expects a frame before the results of its
            background work). Posted here, it gets its turn between two callbacks. */
         cm_round_now();
+        return 0;
+    }
+    if (m == WXR_ASTA_COMMAND) {
+        MSG command = *(MSG *)l;
+        HeapFree(GetProcessHeap(), 0, (void *)l);
+        DispatchMessageW(&command);
         return 0;
     }
     if (m == WM_NCDESTROY) {
@@ -99,6 +106,76 @@ static HRESULT STDMETHODCALLTYPE asta_ctx_call(void *ctx, PCtxFn fn, void *data,
     }
     return posted ? c.hr : g_ctx_call(ctx, fn, data, riid, method, unk);
 }
+/* COM's wait for an outgoing call takes system commands off the queue, runs the few that switch tasks and drops the
+   others. Windows 10's application STA leaves them until the call is over. Paint 3D makes a COM call whenever it is
+   activated, which lost the SC_RESTORE that follows a click on its taskbar button. COM asks the thread's message filter
+   first: it takes the command and the thread's message loops run it (WXR_ASTA_COMMAND). */
+static __thread HWND t_asta_wnd;
+static HRESULT STDMETHODCALLTYPE mf_qi(IMessageFilter *f, REFIID riid, void **out)
+{
+    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IMessageFilter)) {
+        *out = f;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE mf_ref(IMessageFilter *f)
+{
+    (void)f;
+    return 1;
+}
+static DWORD STDMETHODCALLTYPE mf_incoming(IMessageFilter *f, DWORD type, HTASK caller, DWORD ticks,
+                                           LPINTERFACEINFO info)
+{
+    (void)f;
+    (void)type;
+    (void)caller;
+    (void)ticks;
+    (void)info;
+    return SERVERCALL_ISHANDLED;
+}
+static DWORD STDMETHODCALLTYPE mf_rejected(IMessageFilter *f, HTASK callee, DWORD ticks, DWORD type)
+{
+    (void)f;
+    (void)callee;
+    (void)ticks;
+    (void)type;
+    return (DWORD)-1; /* the call fails, as without a filter */
+}
+static DWORD STDMETHODCALLTYPE mf_pending(IMessageFilter *f, HTASK callee, DWORD ticks, DWORD type)
+{
+    MSG m;
+    (void)f;
+    (void)callee;
+    (void)ticks;
+    (void)type;
+    while (PeekMessageW(&m, NULL, WM_SYSCOMMAND, WM_SYSCOMMAND, PM_REMOVE | PM_NOYIELD)) {
+        MSG *kept = (MSG *)HeapAlloc(GetProcessHeap(), 0, sizeof *kept);
+        if (kept) {
+            *kept = m;
+            if (!PostMessageW(t_asta_wnd, WXR_ASTA_COMMAND, 0, (LPARAM)kept)) {
+                HeapFree(GetProcessHeap(), 0, kept);
+            }
+        }
+    }
+    return PENDINGMSG_WAITDEFPROCESS; /* the rest as without a filter */
+}
+static void asta_keep_commands(HWND h)
+{
+    static IMessageFilterVtbl vt = {mf_qi, mf_ref, mf_ref, mf_incoming, mf_rejected, mf_pending};
+    static IMessageFilter filter = {&vt};
+    IMessageFilter *previous = NULL;
+    HRESULT hr;
+    t_asta_wnd = h;
+    hr = CoRegisterMessageFilter(&filter, &previous);
+    if (SUCCEEDED(hr) && previous && previous != &filter) { /* the app's own stays */
+        CoRegisterMessageFilter(previous, NULL);
+        previous->lpVtbl->Release(previous);
+    } else if (FAILED(hr)) {
+        slog("[pump] CoRegisterMessageFilter -> 0x%08lx", (unsigned long)hr);
+    }
+}
 /* on the view thread, once its apartment exists */
 static void asta_register(void)
 {
@@ -144,6 +221,7 @@ static void asta_register(void)
         HeapFree(GetProcessHeap(), 0, v);
         return;
     }
+    asta_keep_commands(v->hwnd);
     AcquireSRWLockExclusive(&g_asta_lk);
     v->next = g_asta;
     g_asta = v;
