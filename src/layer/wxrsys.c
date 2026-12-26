@@ -232,6 +232,7 @@ static void obj_type_name(HANDLE h, char *out, size_t n);
 #include "wxrpackage.inc"
 #include "wxrsuspend.inc" /* suspend before the end, as Windows 10 closes apps */
 #include "wxrldr.inc"       /* the loader layer: runs the image's Win10 files */
+#include "wxrtheme.inc"     /* theme animations from Win10's aero.msstyles */
 #include "wxrchild.inc"     /* packaged exes an app starts itself get the layer too */
 #include "wxrstorage.inc"   /* StorageFolder stand-in for Package.InstalledLocation */
 #include "wxrprop.inc"      /* MF property handler for tags, propsys lookup, no third-party in-proc COM */

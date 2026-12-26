@@ -2523,7 +2523,7 @@ typedef struct ScT {
        texture (key 0 = ours to write, 1 = dcomp's to read), then calls dcomp back */
     UINT alpha, fmt0;
     CRITICAL_SECTION cs;
-    int share;
+    int share; /* dcomp has asked for it (log) */
     void *shtex, *shkm;
     HANDLE shh;
     UINT shw, shhgt, shfmt;
@@ -2721,15 +2721,20 @@ static HRESULT WINAPI sct_hdr(ScT *t, UINT type, UINT size, void *data)
    IDXGIKeyedMutex 8 AcquireSync, 9 ReleaseSync; IDXGISwapChain 9 GetBuffer. A D3D11_TEXTURE2D_DESC is 11 UINTs:
    Width Height MipLevels ArraySize Format SampleCount SampleQuality Usage BindFlags CPUAccessFlags MiscFlags. */
 static const GUID IID_DXGIKeyedMutex_ = {0x9d8e1289, 0xd7b3, 0x465f, {0x81, 0x26, 0x25, 0x0e, 0x34, 0x9a, 0xf8, 0x5d}};
-/* before the real Present (a DISCARD back buffer is undefined after it): back buffer -> shared texture, when dcomp
-   has read the previous frame (key 0 free); else this frame is skipped */
+/* AcquireSync for the next frame: key 0 = dcomp has read the last one, key 1 = nobody has, the new one replaces it.
+   Neither: dcomp is copying it now and gives key 0 back at once. */
+static int sct_lock_frame(ScT *t)
+{
+    typedef HRESULT(WINAPI * PAcquire)(void *, UINT64, DWORD);
+    PAcquire acquire = WXR_SLOT(t->shkm, 8, PAcquire);
+    return acquire(t->shkm, 0, 0) == S_OK || acquire(t->shkm, 1, 0) == S_OK || acquire(t->shkm, 0, 50) == S_OK;
+}
+/* before the real Present (a DISCARD back buffer is undefined after it): back buffer -> shared texture. Also before
+   dcomp shows the swap chain: Photos presents a picture once, and only then puts the panel in the tree. */
 static void sct_publish(ScT *t)
 {
     void *bb = NULL, *dev = NULL, *cx = NULL;
     UINT d[11];
-    if (!t->share) {
-        return;
-    }
     EnterCriticalSection(&t->cs);
     if (FAILED(WXR_SLOT(t->real, 9, HRESULT(WINAPI *)(void *, UINT, const GUID *, void **))(t->real, 0,
                                                                                             &IID_D3D11Tex2D_, &bb)) ||
@@ -2766,7 +2771,7 @@ static void sct_publish(ScT *t)
         t->shhgt = d[1];
         t->shfmt = d[4];
     }
-    if (WXR_SLOT(t->shkm, 8, HRESULT(WINAPI *)(void *, UINT64, DWORD))(t->shkm, 0, 0) == S_OK) {
+    if (sct_lock_frame(t)) {
         WXR_SLOT(dev, 40, void(WINAPI *)(void *, void **))(dev, &cx);
         if (cx) {
             if (d[5] > 1) {
@@ -2807,8 +2812,8 @@ static HRESULT WINAPI sct_present1(ScT *t, UINT sync, UINT flags, const void *pa
     return WXR_SLOT(t->real, 22, HRESULT(WINAPI *)(void *, UINT, UINT, const void *))(t->real, sync, flags, params);
 }
 static const void *g_sct_vt[41];
-/* dcomp (Visual::SetContent with a composition swap chain): what to draw. Turns the share on; cb (with ctx) is called
-   after each published frame, cb NULL with the same ctx stops that. h is NULL until the first Present. */
+/* dcomp (Visual::SetContent with a composition swap chain): what to draw. cb (with ctx) is called after each
+   published frame, cb NULL with the same ctx stops that. h is NULL until the first Present. */
 __declspec(dllexport) HRESULT WINAPI WxrSwapChainShare(void *sc, void(WINAPI *cb)(void *), void *ctx, HANDLE *h,
                                                        UINT *w, UINT *hgt, UINT *fmt, UINT *alpha, LONG *frame)
 {
@@ -3134,6 +3139,40 @@ __declspec(dllexport) LONG WINAPI D3DKMTQueryAdapterInfo(KmtQai_ *q)
         st = 0;
     }
     return st;
+}
+
+/* DisplayConfigGetDeviceInfo's Win10 colour queries, which Win7 rejects: DisplayInformation (Windows.Graphics.dll) asks
+   for them when an app adds an AdvancedColorInfoChanged handler, and its failure stopped the app's renderer (Photos'
+   ImageLib). Answered for an ordinary sRGB monitor, with the values Windows.Graphics.dll itself uses when it has no
+   path to the monitor (CoreMonitorInfo::QueryAdvancedColorInfoDefault).
+   Packet: type, size, adapter LUID, id, then the data. */
+__declspec(dllexport) LONG WINAPI WxrDisplayConfigGetDeviceInfo(DWORD *p)
+{
+    typedef LONG(WINAPI * F)(DWORD *);
+    static const DWORD srgb[8] = {655, 338, 307, 610, 153, 61, 320, 337}; /* R, G, B, white: x, y in 1/1024 */
+    static F f;
+    LONG r;
+    if (!f) {
+        f = (F)GetProcAddress(GetModuleHandleW(L"user32.dll"), "DisplayConfigGetDeviceInfo");
+    }
+    r = f ? f(p) : ERROR_NOT_SUPPORTED;
+    if (!r || !p) {
+        return r;
+    }
+    if (p[0] == 9 && p[1] >= 0x20) { /* GET_ADVANCED_COLOR_INFO: not supported, RGB, 8 bits a channel */
+        p[5] = p[6] = 0;
+        p[7] = 8;
+    } else if (p[0] == 11 && p[1] >= 0x18) { /* GET_SDR_WHITE_LEVEL: 1000 = 80 nits */
+        p[5] = 1000;
+    } else if (p[0] == 0xFFFFFFFE && p[1] == 0x808) { /* internal: the monitor's colorimetry */
+        memset(p + 5, 0, 0x808 - 20);
+        memcpy((BYTE *)p + 0x7C0, srgb, sizeof srgb);
+        *(DWORD *)((BYTE *)p + 0x804) = 0x1000; /* its luminance is not known */
+    } else {
+        return r;
+    }
+    slog("[dx] DisplayConfigGetDeviceInfo type %ld: Win7 said %ld, answered for an sRGB monitor", (long)p[0], (long)r);
+    return ERROR_SUCCESS;
 }
 
 /* DWrite: WinUI 3 asks for "Segoe UI Variable" and "Segoe Fluent Icons", which do not exist here.

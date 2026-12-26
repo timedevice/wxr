@@ -68,11 +68,11 @@ static const GUID SH_CLSID_ActivatableApplicationRegistrar = {
 /* ---------------- LaunchActivatedEventArgs ---------------- */
 typedef struct {
     const void *vt_activated, *vt_launch, *vt_launch2, *vt_appview, *vt_prelaunch, *vt_viewswitch, *vt_withuser,
-            *vt_init, *vt_utok, *vt_file, *vt_proto, *vt_proto2;
+            *vt_init, *vt_utok, *vt_file, *vt_neighbors, *vt_caller, *vt_proto, *vt_proto2;
     IUnknown *splash, *ftm;
     LONG ref;
     void *arguments, *tile_id;
-    IUnknown *files, *uri, *data;
+    IUnknown *files, *neighbors, *uri, *data;
     int kind, npaths; /* ActivationKind: 0 Launch, 3 File, 4 Protocol */
     WCHAR **paths, *verb;
     SRWLOCK files_lk;
@@ -81,6 +81,12 @@ typedef struct {
    file(s). */
 static const GUID SH_IID_IFileActivatedEventArgs = {
         0xBB2AFC33, 0x93B1, 0x42ED, {0x8B, 0x26, 0x23, 0x6D, 0xD9, 0xC7, 0x84, 0x96}};
+static const GUID SH_IID_IFileActivatedEventArgsWithNeighboringFiles = {
+        0x433BA1A4, 0xE1E2, 0x48FD, {0xB7, 0xFC, 0xB5, 0xD6, 0xEE, 0xE6, 0x50, 0x33}};
+static const GUID SH_IID_IFileActivatedEventArgsWithCallerPackageFamilyName = {
+        0x2D60F06B, 0xD25F, 0x4D25, {0x86, 0x53, 0xE1, 0xC5, 0xE1, 0x10, 0x83, 0x09}};
+static const GUID SH_IID_IStorageFolderQueryOperations = {
+        0xCB43CCC9, 0x446B, 0x4A4F, {0xBE, 0x97, 0x75, 0x77, 0x71, 0xBE, 0x52, 0x03}};
 static const GUID SH_IID_IVectorViewStorage = {
         0x85575A41, 0x06CB, 0x58D0, {0xB9, 0x8A, 0x7C, 0x8F, 0x06, 0xE6, 0xE9, 0xD7}};
 static const GUID SH_IID_IIterableStorage = {
@@ -96,19 +102,21 @@ static const GUID SH_IID_IProtocolActivatedEventArgs2 = {
         0xD84A0C12, 0x5C8F, 0x438C, {0x83, 0xCB, 0xC2, 0x8F, 0xCC, 0x0B, 0x2F, 0xDB}};
 #define LA_FROM(i, f) ((LArgs *)((char *)(i) - offsetof(LArgs, f)))
 
+/* Each kind answers only the interfaces of its own Win10 class: Photos asks for ILaunchActivatedEventArgs first and
+   takes a file activation that has it for a plain launch. */
 static HRESULT la_qi(LArgs *a, REFIID iid, void **o)
 {
     const void **p = NULL;
     if (!memcmp(iid, &SH_IID_IUnknown, 16) || !memcmp(iid, &SH_IID_IInspectable, 16) ||
         !memcmp(iid, &SH_IID_IActivatedEventArgs, 16)) {
         p = &a->vt_activated;
-    } else if (a->kind != 4 && !memcmp(iid, &SH_IID_ILaunchActivatedEventArgs, 16)) {
+    } else if (a->kind == 0 && !memcmp(iid, &SH_IID_ILaunchActivatedEventArgs, 16)) {
         p = &a->vt_launch;
-    } else if (a->kind != 4 && !memcmp(iid, &SH_IID_ILaunchActivatedEventArgs2, 16)) {
+    } else if (a->kind == 0 && !memcmp(iid, &SH_IID_ILaunchActivatedEventArgs2, 16)) {
         p = &a->vt_launch2;
     } else if (!memcmp(iid, &SH_IID_IApplicationViewActivatedEventArgs, 16)) {
         p = &a->vt_appview;
-    } else if (!memcmp(iid, &SH_IID_IPrelaunchActivatedEventArgs, 16)) {
+    } else if (a->kind == 0 && !memcmp(iid, &SH_IID_IPrelaunchActivatedEventArgs, 16)) {
         p = &a->vt_prelaunch;
     } else if (!memcmp(iid, &SH_IID_IViewSwitcherProvider, 16)) {
         p = &a->vt_viewswitch;
@@ -120,6 +128,10 @@ static HRESULT la_qi(LArgs *a, REFIID iid, void **o)
         p = &a->vt_utok;
     } else if (a->kind == 3 && !memcmp(iid, &SH_IID_IFileActivatedEventArgs, 16)) {
         p = &a->vt_file;
+    } else if (a->kind == 3 && !memcmp(iid, &SH_IID_IFileActivatedEventArgsWithNeighboringFiles, 16)) {
+        p = &a->vt_neighbors;
+    } else if (a->kind == 3 && !memcmp(iid, &SH_IID_IFileActivatedEventArgsWithCallerPackageFamilyName, 16)) {
+        p = &a->vt_caller;
     } else if (a->kind == 4 && !memcmp(iid, &SH_IID_IProtocolActivatedEventArgs, 16)) {
         p = &a->vt_proto;
     } else if (a->kind == 4 && !memcmp(iid, &SH_IID_IProtocolActivatedEventArgs2, 16)) {
@@ -156,6 +168,9 @@ static ULONG la_release(LArgs *a)
         }
         if (a->files) {
             a->files->lpVtbl->Release(a->files);
+        }
+        if (a->neighbors) {
+            a->neighbors->lpVtbl->Release(a->neighbors);
         }
         if (a->uri) {
             a->uri->lpVtbl->Release(a->uri);
@@ -213,6 +228,8 @@ LA_UNK(vt_withuser)
 LA_UNK(vt_init)
 LA_UNK(vt_utok)
 LA_UNK(vt_file)
+LA_UNK(vt_neighbors)
+LA_UNK(vt_caller)
 LA_UNK(vt_proto)
 LA_UNK(vt_proto2)
 static HRESULT WINAPI la_iids(void *i, ULONG *n, GUID **ids)
@@ -904,7 +921,53 @@ static HRESULT WINAPI fa_get_verb(void *i, void **o)
     *o = hs_new(a->verb ? a->verb : L"");
     return S_OK;
 }
+/* get_NeighboringFilesQuery: a query over the folder of the first activated file (what a viewer's previous/next
+   buttons walk). NULL when there is none, as when Win10's caller passed no query. */
+static HRESULT WINAPI fa_get_neighbors(void *i, void **o)
+{
+    LArgs *a = LA_FROM(i, vt_neighbors);
+    HRESULT hr = S_OK;
+    *o = NULL;
+    AcquireSRWLockExclusive(&a->files_lk);
+    if (!a->neighbors && a->npaths) {
+        WCHAR *folder = _wcsdup(a->paths[0]);
+        WCHAR *name = folder ? wcsrchr(folder, L'\\') : NULL;
+        IUnknown *item = NULL;
+        void *ops = NULL;
+        if (name) {
+            /* a drive's root keeps its backslash */
+            name[name > folder && name[-1] == L':'] = 0;
+            item = make_storage_item(folder, &hr);
+        }
+        if (item) {
+            hr = item->lpVtbl->QueryInterface(item, &SH_IID_IStorageFolderQueryOperations, &ops);
+            item->lpVtbl->Release(item);
+        }
+        if (ops) {
+            /* CreateFileQuery() */
+            hr = WXR_SLOT(ops, 7, HRESULT(WINAPI *)(void *, IUnknown **))(ops, &a->neighbors);
+            wxr_Release(ops);
+        }
+        free(folder);
+    }
+    if (a->neighbors) {
+        a->neighbors->lpVtbl->AddRef(a->neighbors);
+        *o = a->neighbors;
+    }
+    ReleaseSRWLockExclusive(&a->files_lk);
+    slog("[shell] args.NeighboringFilesQuery -> %s (0x%08lX)", *o ? "query" : "none", (unsigned long)hr);
+    return S_OK;
+}
+/* get_CallerPackageFamilyName: "" for a desktop caller */
+static HRESULT WINAPI fa_get_caller(void *i, void **o)
+{
+    (void)i;
+    *o = NULL;
+    return S_OK;
+}
 static const void *const lvt_file[] = {LA_HEAD(vt_file), fa_get_files, fa_get_verb};
+static const void *const lvt_neighbors[] = {LA_HEAD(vt_neighbors), fa_get_neighbors};
+static const void *const lvt_caller[] = {LA_HEAD(vt_caller), fa_get_caller};
 static IUnknown *make_file_args_n(WCHAR *const *paths, int n, const WCHAR *verb)
 {
     LArgs *a;
@@ -922,6 +985,8 @@ static IUnknown *make_file_args_n(WCHAR *const *paths, int n, const WCHAR *verb)
     a->vt_init = lvt_init;
     a->vt_utok = lvt_utok;
     a->vt_file = lvt_file;
+    a->vt_neighbors = lvt_neighbors;
+    a->vt_caller = lvt_caller;
     a->ref = 1;
     a->splash = make_splash();
     a->arguments = hs_new(L"");
@@ -1011,6 +1076,8 @@ static IUnknown *make_protocol_args(const WCHAR *uri)
     a->vt_init = lvt_init;
     a->vt_utok = lvt_utok;
     a->vt_file = lvt_file;
+    a->vt_neighbors = lvt_neighbors;
+    a->vt_caller = lvt_caller;
     a->vt_proto = lvt_proto;
     a->vt_proto2 = lvt_proto2;
     a->ref = 1;
@@ -2613,6 +2680,16 @@ static HRESULT WINAPI clr_get_deferral(void *i, void **deferral)
 static const void *const cvt_args[] = {clr_qi,       clr_ar,         clr_rl,         clr_iids,        wa_null,
                                        wa_zero_i32, clr_get_cancel, clr_put_cancel, clr_get_deferral};
 static const void *const cvt_done[] = {cld_qi, cld_ar, cld_rl, cld_invoke};
+/* the app asks something before it closes: its window has to be seen, "Close window" on the taskbar also reaches one
+   that is minimized or behind others */
+static void sh_close_show(HWND h)
+{
+    HWND top = GetAncestor(h, GA_ROOT);
+    if (IsIconic(top)) {
+        ShowWindow(top, SW_RESTORE);
+    }
+    SetForegroundWindow(top);
+}
 /* WM_CLOSE of a view's window: TRUE = not now (the app is asked, or said no) */
 static BOOL sh_close_request(HWND h)
 {
@@ -2623,6 +2700,7 @@ static BOOL sh_close_request(HWND h)
         return FALSE;
     }
     if (v->asking) {
+        sh_close_show(h);
         return TRUE;
     }
     a = (CloseArgs *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *a);
@@ -2638,6 +2716,9 @@ static BOOL sh_close_request(HWND h)
     hr = WXR_SLOT(v->handler, 3, HRESULT(WINAPI *)(void *, void *, void *))(v->handler, NULL, a);
     slog("[shell] close request to the app -> 0x%08lX", (unsigned long)hr);
     clr_done(a); /* without an open deferral or Cancel this posts the WM_CLOSE that closes */
+    if (v->asking) {
+        sh_close_show(h);
+    }
     clr_rl(a);
     return TRUE;
 }
@@ -4139,6 +4220,14 @@ static LRESULT CALLBACK sh_frame_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp
     }
     if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(h, sh_frame_subclass, 1);
+    }
+    /* a caption button of the window's own title bar: user32 waits here for its release */
+    if (msg == WM_NCLBUTTONDOWN && (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE)) {
+        LRESULT r;
+        t_in_caption = 1;
+        r = DefSubclassProc(h, msg, wp, lp);
+        t_in_caption = 0;
+        return r;
     }
     return DefSubclassProc(h, msg, wp, lp);
 }

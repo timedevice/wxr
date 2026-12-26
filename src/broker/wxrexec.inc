@@ -11,6 +11,7 @@
 #include <objbase.h>
 #include <shobjidl.h>
 #include <oleauto.h>
+#include <propsys.h>
 #include "../launcher/wxrclsid.inc"
 
 typedef struct {
@@ -119,6 +120,74 @@ static int wx_aumid(const WxExec *x, WCHAR *out, int cap)
     out[cap - 1] = 0;
     return 1;
 }
+/* The path of an item opened from a library. Its handler (the library folder) refuses every question about the item in
+   this process, which has Windows 10's property system beside Windows 7's. The item's last ID is a serialized property
+   store that carries the file's own ID list as System.DelegateIDList: that is read here with Windows 7's propsys.dll. */
+static LPWSTR wx_library_path(IShellItem *it)
+{
+    typedef HRESULT(WINAPI * PGetIdl)(IUnknown *, LPITEMIDLIST *);
+    typedef BOOL(WINAPI * PGetPath)(LPCITEMIDLIST, LPWSTR);
+    typedef HRESULT(WINAPI * PMemStore)(REFIID, void **);
+    static const PROPERTYKEY delegate = {
+            {0x28636AA6, 0x953D, 0x11D2, {0xB5, 0xD6, 0x00, 0xC0, 0x4F, 0xD9, 0x18, 0xD0}}, 32};
+    static const GUID iid_store = {0x886D8EEB, 0x8CF2, 0x4446, {0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99}};
+    static const GUID iid_persist = {0xE318AD57, 0x0AA0, 0x450F, {0xAC, 0xA5, 0x6F, 0xAB, 0x71, 0x03, 0xD9, 0x17}};
+    WCHAR dll[MAX_PATH];
+    HMODULE sh = LoadLibraryW(L"shell32.dll"), ps;
+    PGetIdl get_idl = sh ? (PGetIdl)GetProcAddress(sh, "SHGetIDListFromObject") : NULL;
+    PGetPath get_path = sh ? (PGetPath)GetProcAddress(sh, "SHGetPathFromIDListW") : NULL;
+    PMemStore mem_store;
+    LPITEMIDLIST l = NULL;
+    const BYTE *id, *last = NULL;
+    BYTE *copy = NULL;
+    IPropertyStore *store = NULL;
+    IPersistSerializedPropStorage *persist = NULL;
+    LPWSTR path = NULL;
+    DWORD cb = 0, start, end;
+    GetSystemDirectoryW(dll, MAX_PATH - 16);
+    lstrcatW(dll, L"\\propsys.dll");
+    ps = LoadLibraryW(dll);
+    mem_store = ps ? (PMemStore)GetProcAddress(ps, "PSCreateMemoryPropertyStore") : NULL;
+    if (!get_idl || !get_path || !mem_store || FAILED(get_idl((IUnknown *)it, &l))) {
+        return NULL;
+    }
+    for (id = (const BYTE *)l; *(const WORD *)id; id += *(const WORD *)id) {
+        last = id;
+        cb = *(const WORD *)id;
+    }
+    /* the store: blocks of {DWORD size, "1SPS", ...}, ended by a zero size */
+    for (start = 0; start + 8 <= cb && memcmp(last + start + 4, "1SPS", 4); start++) {
+    }
+    for (end = start; end + 4 <= cb && *(const DWORD *)(last + end) >= 8 && *(const DWORD *)(last + end) <= cb - end;) {
+        end += *(const DWORD *)(last + end);
+    }
+    if (end > start && end + 4 <= cb && !*(const DWORD *)(last + end) &&
+        (copy = (BYTE *)CoTaskMemAlloc(end + 4 - start))) {
+        PROPVARIANT v;
+        memcpy(copy, last + start, end + 4 - start);
+        memset(&v, 0, sizeof v);
+        if (SUCCEEDED(mem_store(&iid_store, (void **)&store)) &&
+            SUCCEEDED(store->lpVtbl->QueryInterface(store, &iid_persist, (void **)&persist)) &&
+            SUCCEEDED(persist->lpVtbl->SetPropertyStorage(persist, (PCUSERIALIZEDPROPSTORAGE)copy, end + 4 - start)) &&
+            SUCCEEDED(store->lpVtbl->GetValue(store, &delegate, &v)) && v.vt == (VT_VECTOR | VT_UI1) &&
+            (path = (LPWSTR)CoTaskMemAlloc(MAX_PATH * sizeof(WCHAR))) &&
+            !get_path((LPCITEMIDLIST)v.caub.pElems, path)) {
+            CoTaskMemFree(path);
+            path = NULL;
+        }
+        PropVariantClear(&v);
+    }
+    if (persist) {
+        persist->lpVtbl->Release(persist);
+    }
+    if (store) {
+        store->lpVtbl->Release(store);
+    }
+    CoTaskMemFree(copy);
+    CoTaskMemFree(l);
+    L("[exec]     library item: %s", path ? "path from its delegate ID list" : "no delegate ID list");
+    return path;
+}
 /* the items of a shell selection as strings: a file its path, a protocol (kind 4) its URI. Free with wx_free_items. */
 static WCHAR **wx_items(IShellItemArray *a, int kind, int *count)
 {
@@ -136,16 +205,22 @@ static WCHAR **wx_items(IShellItemArray *a, int kind, int *count)
     for (i = 0; i < n; i++) {
         IShellItem *it = NULL;
         LPWSTR name = NULL;
-        if (FAILED(a->lpVtbl->GetItemAt(a, i, &it))) {
+        HRESULT hr = a->lpVtbl->GetItemAt(a, i, &it);
+        if (FAILED(hr)) {
+            L("[exec]     item %lu: GetItemAt 0x%08lX", (unsigned long)i, (unsigned long)hr);
             continue;
         }
-        if ((kind == 3 && SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_FILESYSPATH, &name))) ||
+        if ((kind == 3 && (SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_FILESYSPATH, &name)) ||
+                           (name = wx_library_path(it)))) ||
             SUCCEEDED(it->lpVtbl->GetDisplayName(it, SIGDN_URL, &name))) {
             wx_log_w("    item: ", name);
             if ((items[ni] = _wcsdup(name))) {
                 ni++;
             }
             CoTaskMemFree(name);
+        } else {
+            hr = it->lpVtbl->GetDisplayName(it, SIGDN_FILESYSPATH, &name);
+            L("[exec]     item %lu has no path: 0x%08lX", (unsigned long)i, (unsigned long)hr);
         }
         it->lpVtbl->Release(it);
     }

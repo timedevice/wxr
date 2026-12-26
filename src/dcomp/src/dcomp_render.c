@@ -43,6 +43,9 @@ struct DTarget {
     /* the visual whose brush is drawn; an in-app backdrop pass: drawing ends at `stop` */
     Visual *cur, *stop;
     int stopped, bdpass;
+    UINT shown_w, shown_h; /* size of the last frame drawn */
+    DWORD held;            /* tick since which frames wait for a commit (hold_frame), 0 = none */
+    BOOL queued;           /* a frame is posted behind the app's work (frame_waits) */
 };
 static const WCHAR PROP_TARGET[] = L"wxr.comptarget";
 
@@ -1355,9 +1358,10 @@ static void gr_keep(GraphRun *r, void *u)
     }
 }
 #define FXSET(fx, i, ty, p, n) d2d_fx_SetValue(fx, i, ty, (const BYTE *)(p), n)
-/* A colour or luminosity blend whose upper input is one flat colour (acrylic's and Mica's tint and luminosity layers)
-   is linear in the lower one, so a colour matrix draws it. Win7's D2D1Blend came out as yellow noise there with near
-   white colours (Light acrylic). NULL: not such a blend. */
+/* A colour, luminosity or exclusion blend whose upper input is one flat colour (acrylic's and Mica's tint, luminosity
+   and exclusion layers) is linear in the lower one, so a colour matrix draws it. Win7's D2D1Blend came out as yellow
+   noise there with near white colours (Light acrylic), and its exclusion ignores the colour's alpha: 10% white
+   inverted the picture (Media Player's now playing background). NULL: not such a blend. */
 static IUnknown *gr_flat_blend(ID2D1DeviceContext *rt, const EffGraph *g, const EffNode *nd)
 {
     static const GUID blend = {0x81C5B77B, 0x13F8, 0x4CDD, {0xAD, 0x20, 0xC8, 0x90, 0x54, 0x7A, 0xC6, 0x5D}};
@@ -1384,8 +1388,8 @@ static IUnknown *gr_flat_blend(ID2D1DeviceContext *rt, const EffGraph *g, const 
             memcpy(&mode, nd->prop[i].data, 4);
         }
     }
-    /* D2D1_BLEND_MODE_COLOR 22, LUMINOSITY 23 */
-    if (!f || (mode != 22 && mode != 23) ||
+    /* D2D1_BLEND_MODE_EXCLUSION 19, COLOR 22, LUMINOSITY 23 */
+    if (!f || (mode != 19 && mode != 22 && mode != 23) ||
         FAILED(rt->lpVtbl->CreateEffect(rt, &CLSID_D2D1ColorMatrix_r, (ID2D1Effect **)&fx)) || !fx) {
         return NULL;
     }
@@ -1393,6 +1397,11 @@ static IUnknown *gr_flat_blend(ID2D1DeviceContext *rt, const EffGraph *g, const 
     lum = w[0] * f[0] + w[1] * f[1] + w[2] * f[2];
     /* rows: input r, g, b, a, 1; columns: output */
     for (c = 0; c < 3; c++) {
+        if (mode == 19) {
+            m[c * 4 + c] = 1.0f - 2.0f * a * f[c];
+            m[16 + c] = a * f[c];
+            continue;
+        }
         for (i = 0; i < 3; i++) {
             m[i * 4 + c] = mode == 23 ? (i == c ? 1.0f : 0.0f) - a * w[i] : (i == c ? 1.0f - a : 0.0f) + a * w[i];
         }
@@ -2813,8 +2822,8 @@ static void tree_dump(FILE *f, Visual *v, int depth)
             "clip=%s %s\n",
             depth * 2, "", g_cd[v->o.cls].sname, v->visible, v->opacity, v->offset.X, v->offset.Y, v->size.X, v->size.Y,
             v->relSize.X, v->relSize.Y, v->dcx != NULL,
-            v->backdrop ? " BACKDROP" : v->dragsink ? " DRAG" : v->noinput ? " NOINPUT" : "", v->tm.M11, v->tm.M22,
-            v->tm.M41, v->tm.M42, v->clip ? g_cd[v->clip->cls].sname : "-", bd);
+            v->backdrop ? " BACKDROP" : v->dragsink ? " DRAG" : v->noinput ? " NOINPUT" : v->snap ? " SNAP" : "",
+            v->tm.M11, v->tm.M22, v->tm.M41, v->tm.M42, v->clip ? g_cd[v->clip->cls].sname : "-", bd);
     if (v->parentForTransform) {
         fprintf(f, "%*s<visual %p: transform parent %p>\n", depth * 2 + 2, "", (void *)v,
                 (void *)v->parentForTransform);
@@ -3001,6 +3010,8 @@ static void target_render(DTarget *t)
         dc_dev_lock(1);
         DCB_BeginDraw(t->rt);
         draw_scene(t, t->rt, t->w, t->h);
+        t->shown_w = t->w;
+        t->shown_h = t->h;
         QueryPerformanceCounter(&q2);
         hr = DCB_EndDraw(t->rt, NULL, NULL);
         QueryPerformanceCounter(&q3);
@@ -3117,6 +3128,62 @@ static void target_render(DTarget *t)
     ensure_timer(t, comp_has_active(&c->o));
 }
 
+static void notify_dirty(void)
+{
+    extern IUnknown *g_dc_partner_cbs[4];
+    extern LONG g_dc_npartner;
+    LONG i, m = g_dc_npartner < 4 ? g_dc_npartner : 4;
+    for (i = 0; i < m; i++) {
+        if (g_dc_partner_cbs[i]) {
+            partner_cb_NotifyDirty(g_dc_partner_cbs[i]);
+        }
+    }
+}
+/* DComp shows committed changes only. XAML takes elements out of the tree as soon as a message handler removes them and
+   commits on its next tick, up to 130 ms later; frames drawn in between (animation timer, DirectManipulation's
+   commits) showed the half-changed tree: popups, dialogs and pages blinked away. Such a frame waits: the last one stays
+   on screen and XAML is asked to tick. The limit is for changes that no commit follows. */
+#define HOLD_MAX_MS 400
+#define FRAME_POSTED_ID (TIMER_ID + 1) /* the WM_TIMER frame_waits posts */
+static BOOL hold_frame(DTarget *t)
+{
+    Compositor *c = (Compositor *)t->o.comp;
+    DWORD now = GetTickCount();
+    if (!c->dc_pending || !t->shown_w || t->shown_w != t->w || t->shown_h != t->h) {
+        t->held = 0;
+        return FALSE;
+    }
+    if (!t->held) {
+        t->held = now ? now : 1;
+        ensure_timer(t, TRUE); /* comes back even if nothing is committed */
+        notify_dirty();
+        return TRUE;
+    }
+    if ((LONG)(now - t->held) < HOLD_MAX_MS) {
+        return TRUE;
+    }
+    comp_log("frame held %lu ms without a commit: drawn as it is\n", now - t->held);
+    t->held = 0;
+    return FALSE;
+}
+/* TRUE: not now. The app's queued work goes first (wxrpump.inc WxrFrameYield), with this frame posted behind it. */
+static BOOL frame_waits(DTarget *t)
+{
+    static BOOL(WINAPI * yield)(void);
+    static LONG looked;
+    if (!InterlockedExchange(&looked, 1)) {
+        HMODULE u = GetModuleHandleA("wxrsys.dll");
+        yield = u ? (BOOL(WINAPI *)(void))GetProcAddress(u, "WxrFrameYield") : NULL;
+    }
+    if (t->queued || hold_frame(t)) {
+        return TRUE;
+    }
+    if (yield && yield() && PostMessageW(t->hwnd, WM_TIMER, FRAME_POSTED_ID, 0)) {
+        t->queued = TRUE;
+        return TRUE;
+    }
+    return FALSE;
+}
 static LRESULT CALLBACK target_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     DTarget *t = (DTarget *)GetPropW(hwnd, PROP_TARGET);
@@ -3132,7 +3199,7 @@ static LRESULT CALLBACK target_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case WM_PAINT: {
         PAINTSTRUCT ps;
         BeginPaint(hwnd, &ps);
-        if (!t->in_paint) {
+        if (!t->in_paint && !frame_waits(t)) {
             t->in_paint = TRUE;
             target_render(t);
             t->in_paint = FALSE;
@@ -3141,8 +3208,11 @@ static LRESULT CALLBACK target_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 0;
     }
     case WM_TIMER:
-        if (wp == TIMER_ID) {
-            if (!t->in_paint) {
+        if (wp == TIMER_ID || wp == FRAME_POSTED_ID) {
+            if (wp == FRAME_POSTED_ID) {
+                t->queued = FALSE;
+            }
+            if (!t->in_paint && !frame_waits(t)) {
                 t->in_paint = TRUE;
                 target_render(t);
                 t->in_paint = FALSE;
@@ -3311,20 +3381,24 @@ void dc_commit(CObj *co)
         }
     }
     c->dc_pending = 0;
+    if (c->ntargets) {
+        static void(WINAPI * committed)(void);
+        static LONG looked;
+        if (!InterlockedExchange(&looked, 1)) {
+            HMODULE u = GetModuleHandleA("wxrsys.dll");
+            committed = u ? (void(WINAPI *)(void))GetProcAddress(u, "WxrFrameCommitted") : NULL;
+        }
+        if (committed) {
+            committed();
+        }
+    }
     repaint_targets(c);
     dcomp_commit_done(co);
     /* XAML schedules its next frame when the compositor reports itself dirty (partner_cb_NotifyDirty). Only while
        the scene is changing (or did within 2 s, for time-driven animations), else the two tick each other forever.
        DirectManipulation commits its own device after moving content (dcomp_manip.c): XAML must tick to apply it. */
     if (dcomp_manip_take_dirty() || (g_dc_last_change && GetTickCount() - g_dc_last_change < 2000)) {
-        extern IUnknown *g_dc_partner_cbs[4];
-        extern LONG g_dc_npartner;
-        LONG i, m = g_dc_npartner < 4 ? g_dc_npartner : 4;
-        for (i = 0; i < m; i++) {
-            if (g_dc_partner_cbs[i]) {
-                partner_cb_NotifyDirty(g_dc_partner_cbs[i]);
-            }
-        }
+        notify_dirty();
     }
 }
 

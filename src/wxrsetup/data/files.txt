@@ -85,6 +85,8 @@
 \Windows\System32\Windows.Networking.dll
 \Windows\System32\Windows.System.Profile.SystemId.dll
 \Windows\System32\thumbcache.dll
+\Windows\System32\Windows.ApplicationModel.LockScreen.dll
+\Windows\System32\RTMediaFrame.dll
 \Windows\System32\efswrt.dll
 \Windows\System32\feclient.dll
 \Windows\System32\WindowsCodecs.dll
@@ -151,6 +153,8 @@
 \Windows\SystemResources
 \Windows\Globalization
 \Windows\Fonts\segmdl2.ttf
+# XAML's theme animations (fades, popups, list items) are defined in the theme file
+\Windows\Resources\Themes\aero\aero.msstyles
 
 # --- registry data that "wxrsetup register" reads (Win7 cannot load Win10 hives; setup parses the file)
 \Windows\System32\config\SOFTWARE

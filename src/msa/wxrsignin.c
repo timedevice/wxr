@@ -1,4 +1,7 @@
-/* wxrsignin.exe - WXR Sign-in: signs a Microsoft account in for WXR's Microsoft Store (the "Microsoft account sign-in" component).
+/* wxrsignin.exe - WXR Sign-in: signs a Microsoft account in for WXR's Microsoft Store.
+ *
+ * DEPRECATED: Windows' own sign-in (src\msa\ui, docs\msa-signin.md) replaced it. It is not packaged or installed any more;
+ * "build.ps1 msa" still builds it.
  *
  * The OAuth 2.0 device-code flow against the consumer Microsoft-account service (login.live.com): this program shows a short code,
  * the user enters it at https://www.microsoft.com/link on any device, and Microsoft's own page does the password and two-step

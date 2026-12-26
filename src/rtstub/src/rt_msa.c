@@ -391,7 +391,7 @@ static char *request_ticket(const char *service, const char *policy)
  * code redeems for the per-service user RPS ticket the Store's order needs. Once the credential is present, no Win10 and
  * no re-import are involved: the ticket is fetched on demand and cached for its lifetime, and the refresh token itself
  * renews silently (no 2FA). Obtaining it the first time is the sign-in front end's job (the device-code flow of WXR Sign-in,
- * src\msa\wxrsignin.c, which hands it over as user.import); this file only persists and consumes it, so the auth surface
+ * src\msa\wxrsignin.c, deprecated, which hands it over as user.import); this file only persists and consumes it, so the auth surface
  * stays in one place.
  * State: <root>\ProgramData\Identity\user.ini
  *   [user]            Id = <the signed-in account's id>

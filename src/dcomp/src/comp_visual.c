@@ -347,6 +347,16 @@ Mat visual_local_matrix(const Visual *v, float w, float h, float pw, float ph, f
     }
     m = mat_mul(m, mat_translate(v->center.X, v->center.Y));
     m = mat_mul(m, mat_translate(ox - v->anchor.X * sw, oy - v->anchor.Y * sh));
+    /* EnablePixelSnapping (XAML sets it on whatever is not being moved): Win10's compositor rounds the offsets of this
+       visual's own transform when it is axis-aligned (dwmcore CVisual::UsePixelSnapping, tolerance 1/12288). Without
+       it a SemanticZoom list of odd width sat half a pixel off and its text was smeared. */
+    if (v->snap) {
+        const float eps = 8.13802e-05f;
+        if ((fabsf(m.b) < eps && fabsf(m.c) < eps) || (fabsf(m.a) < eps && fabsf(m.d) < eps)) {
+            m.e = floorf(m.e + 0.5f);
+            m.f = floorf(m.f + 0.5f);
+        }
+    }
     if (ew) {
         *ew = sw;
     }

@@ -412,7 +412,7 @@ CObj *dc_surface_from_swapchain(CObj *comp, IUnknown *sc)
     s->fmt = fmt ? (DXGI_FORMAT)fmt : DXGI_FORMAT_B8G8R8A8_UNORM;
     s->pixfmt = (int)s->fmt;
     s->am = am == DXGI_ALPHA_MODE_PREMULTIPLIED ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_IGNORE;
-    s->scframe = fr - 1; /* the current frame is still to be read: the swap chain publishes no other until it is */
+    s->scframe = fr - 1; /* the current frame is still to be read: the app may present no other */
     s->sc = sc;
     IUnknown_AddRef(sc);
     share(sc, ds_sc_presented, s, NULL, NULL, NULL, NULL, NULL, NULL);

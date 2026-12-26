@@ -156,13 +156,16 @@ static HRESULT kf_fallback(int k, void **out)
         hr = winrt_storagefile_GetFileFromPathAsync(st, hp, &op);
     }
     if (SUCCEEDED(hr) && op && SUCCEEDED(hr = op->lpVtbl->QueryInterface(op, &iinfo, (void **)&info))) {
+        /* COM calls only, no window messages (see await_obj in rt_pickers.c) */
+        HANDLE never = CreateEventW(NULL, TRUE, FALSE, NULL);
         while (SUCCEEDED(winrt_asyncinfo_get_Status(info, &status)) && status == 0 && GetTickCount() - t0 < 10000) {
-            MSG m;
-            while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&m);
-                DispatchMessageW(&m);
+            DWORD i;
+            if (!never || CoWaitForMultipleHandles(0, 1, 1, &never, &i) != RPC_S_CALLPENDING) {
+                Sleep(1);
             }
-            MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+        }
+        if (never) {
+            CloseHandle(never);
         }
         hr = status == 1 ? winrt_asyncop_GetResults(op, out) : E_FAIL;
     }
@@ -1056,7 +1059,7 @@ static int cat_ns_dll(const WCHAR *cls, const WCHAR *dll)
     return n > 0 && !_wcsnicmp(cls, dll, n) && cls[n] == L'.';
 }
 /* environment.ini [msa] signin=windows: Windows' own sign-in (the token broker, the AccountsControl app, the Microsoft
-   account provider) serves the account classes instead of WXR Sign-in's stand-ins (the default) */
+   account provider) serves the account classes instead of the signed-out stand-ins. Setup writes it with the sign-in component. */
 static int msa_windows_signin(void)
 {
     static int v = -1;

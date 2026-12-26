@@ -46,6 +46,17 @@ static int xml_attr(const char *tag, const char *attr, char *out, size_t cap)
     }
     return 0;
 }
+/* the next VisualElements start tag; its attributes can start on the next line */
+static char *visual_elements(char *p)
+{
+    while ((p = strstr(p, "VisualElements")) != NULL) {
+        p += 14;
+        if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+            return p - 14;
+        }
+    }
+    return NULL;
+}
 static char *read_all(const WCHAR *p, DWORD *n)
 {
     HANDLE f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -365,14 +376,14 @@ static int do_sync(const char *root8, const char *self8)
                 ap += 12;
             }
             if (ap) {
-                char *ve = strstr(ap, "VisualElements "), *end = strstr(ap, "</Application>");
+                char *ve = visual_elements(ap), *end = strstr(ap, "</Application>");
                 if (ve && (!end || ve < end)) {
                     xml_attr(ve, "DisplayName", dn, sizeof dn);
                     xml_attr(ve, "Square44x44Logo", logo, sizeof logo);
                 }
                 /* AppListEntry sits on VisualElements: not in the app list (Clock's widget server) */
                 {
-                    char *ve = strstr(ap, "VisualElements "), *end = strstr(ap, "</Application>"), le[16];
+                    char *ve = visual_elements(ap), *end = strstr(ap, "</Application>"), le[16];
                     if (ve && (!end || ve < end) && xml_attr(ve, "AppListEntry", le, sizeof le) &&
                         !_stricmp(le, "none")) {
                         continue;
@@ -454,7 +465,7 @@ static int do_sync(const char *root8, const char *self8)
                 WCHAR sp[MAX_PATH] = L"", bgw[40], scw[16];
                 int scale = 100;
                 if (ap) {
-                    char *end = strstr(ap, "</Application>"), *ve = strstr(ap, "VisualElements "),
+                    char *end = strstr(ap, "</Application>"), *ve = visual_elements(ap),
                          *ss = strstr(ap, "SplashScreen ");
                     if (ve && (!end || ve < end)) {
                         xml_attr(ve, "BackgroundColor", vbg, sizeof vbg);

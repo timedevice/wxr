@@ -1269,6 +1269,15 @@ static HRESULT STDMETHODCALLTYPE dcR_bool(void *This, BOOL b)
     (void)b;
     return S_OK;
 }
+static HRESULT STDMETHODCALLTYPE dcR_EnablePixelSnapping(void *This, BOOL on)
+{
+    Visual *v = VIS(This);
+    if (v->snap != (on != 0)) {
+        v->snap = on != 0;
+        INVALIDATE(&v->o);
+    }
+    return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE dcR_redirect(void *This)
 {
     (void)This;
@@ -1284,7 +1293,8 @@ static const void *const *visr_vt(void)
             DCVT_VisR[k] = DCVT_Vis[k];
         }
         DCVT_VisR[44] = DCVT_VisR[45] = (void *)dcR_get_float;
-        DCVT_VisR[46] = DCVT_VisR[47] = (void *)dcR_bool;
+        DCVT_VisR[46] = (void *)dcR_EnablePixelSnapping;
+        DCVT_VisR[47] = (void *)dcR_bool;
         DCVT_VisR[48] = (void *)dcR_redirect;
         DCVT_VisR[49] = DCVT_VisR[50] = (void *)dcV_SetTransformParent2;
     }

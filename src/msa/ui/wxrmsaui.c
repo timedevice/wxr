@@ -17,10 +17,15 @@
        (ResumeAuthentication / FailAuthentication), which reports the result to the token broker.
    The WinRT objects are called through their vtables (the interfaces are in the winmds: tools\winmd.py). */
 #define COBJMACROS
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601 /* TaskDialogIndirect */
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
 #include <wincrypt.h>
+#include <commctrl.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -29,6 +34,29 @@
 
 /* ------------------------------------------------------------------ log */
 static char g_dir[MAX_PATH], g_logpath[MAX_PATH];
+#ifdef WXR_RETAIL /* retail build: no log */
+#define wlog(...) ((void)0)
+#else
+/* cuts the query string and fragment off every address in s: ids, state and account names travel there */
+static void strip_queries(char *s)
+{
+    char *r = s, *w = s;
+    int url = 0, cut = 0;
+    for (; *r; r++) {
+        if (!url && !_strnicmp(r, "http", 4)) {
+            url = 1;
+        } else if (url && (strchr(" \"'<>", *r) || (unsigned char)*r < 0x20)) {
+            url = cut = 0;
+        }
+        if (url && (*r == '?' || *r == '#')) {
+            cut = 1;
+        }
+        if (!cut) {
+            *w++ = *r;
+        }
+    }
+    *w = 0;
+}
 static void wlog(const char *fmt, ...)
 {
     char b[2400];
@@ -38,6 +66,7 @@ static void wlog(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(b + n, sizeof b - n, fmt, ap);
     va_end(ap);
+    strip_queries(b);
     OutputDebugStringA(b);
     if ((f = fopen(g_logpath, "ab"))) {
         fputs(b, f);
@@ -45,6 +74,7 @@ static void wlog(const char *fmt, ...)
         fclose(f);
     }
 }
+#endif
 
 /* ------------------------------------------------------------------ WinRT plumbing */
 typedef HRESULT(WINAPI *PHsCreate)(const WCHAR *, UINT32, void **);
@@ -942,7 +972,7 @@ static void on_page_message(const char *text)
         }
         free(out);
     } else if (!strcmp(type, "event")) {
-        wlog("event %s %.200s", name, text);
+        wlog("event %s", name);
         if (!strcmp(name, "CloudExperienceHost.done")) {
             /* tokenProviderManager._onDone: the web flow ended without saving anything (PPCRL_REQUEST_E_USER_CANCELED) */
             exec_fail("0x80048842", "0x8000ffff");
@@ -950,7 +980,7 @@ static void on_page_message(const char *text)
             wlog("  (not implemented yet: the device ticket / NGC step of the page's flow)");
         }
     } else {
-        wlog("message %s: %.200s", type, text);
+        wlog("message %s", type);
     }
     jfree(m);
 }
@@ -1081,7 +1111,7 @@ static HRESULT __stdcall Dlg_Invoke0(Dlg *d, void *url, void *ctx, void *priv)
     pairs = propset_pairs(ctx, &n);
     for (p = pairs, i = 0; i < n; i++) {
         char *k = p, *v = p + strlen(p) + 1;
-        wlog("  context header %s: %.120s", k, v);
+        wlog("  context header %s (%u chars)", k, (unsigned)strlen(v));
         add_hdr(&r->headers, &len, &cap, k, v);
         p = v + strlen(v) + 1;
     }
@@ -1365,6 +1395,90 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 
+/* ------------------------------------------------------------------ the WebView2 runtime */
+#define WEBVIEW2_URL L"https://developer.microsoft.com/microsoft-edge/webview2/"
+static HMODULE webview2_loader(void)
+{
+    WCHAR ll[MAX_PATH], *sl;
+    MultiByteToWideChar(CP_ACP, 0, g_dir, -1, ll, MAX_PATH);
+    if ((sl = wcsrchr(ll, L'\\'))) {
+        wcscpy(sl + 1, L"WebView2Loader.dll");
+    }
+    return LoadLibraryW(ll);
+}
+static int webview2_installed(void)
+{
+    typedef HRESULT(WINAPI * PVersion)(PCWSTR, WCHAR **);
+    HMODULE m = webview2_loader();
+    PVersion fn = m ? (PVersion)GetProcAddress(m, "GetAvailableCoreWebView2BrowserVersionString") : NULL;
+    WCHAR *v = NULL;
+    HRESULT hr = fn ? fn(NULL, &v) : E_NOTIMPL;
+    int ok = SUCCEEDED(hr) && v && v[0];
+    wlog("WebView2 runtime: 0x%08lX %ls", (unsigned long)hr, ok ? v : L"(none)");
+    CoTaskMemFree(v);
+    return ok;
+}
+static HRESULT CALLBACK webview2_dialog(HWND h, UINT msg, WPARAM wp, LPARAM lp, LONG_PTR ref)
+{
+    (void)wp;
+    (void)ref;
+    if (msg == TDN_CREATED) {
+        SetForegroundWindow(h);
+    } else if (msg == TDN_HYPERLINK_CLICKED) {
+        ShellExecuteW(h, L"open", (const WCHAR *)lp, NULL, NULL, SW_SHOWNORMAL);
+    }
+    return S_OK;
+}
+/* the runtime is not installed: says so, with a link to Microsoft's download page */
+static void webview2_missing(void)
+{
+    typedef HRESULT(WINAPI * PTaskDialog)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
+    WCHAR shell[MAX_PATH] = L"";
+    ACTCTXW ac;
+    HANDLE ctx;
+    ULONG_PTR cookie = 0;
+    BOOL active;
+    HMODULE cc;
+    PTaskDialog td;
+    TASKDIALOGCONFIG c;
+    HRESULT hr = E_NOTIMPL;
+    /* TaskDialogIndirect is in Common Controls 6: shell32's own manifest (resource 124) selects it */
+    GetSystemDirectoryW(shell, MAX_PATH - 12);
+    wcscat(shell, L"\\shell32.dll");
+    memset(&ac, 0, sizeof ac);
+    ac.cbSize = sizeof ac;
+    ac.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID;
+    ac.lpSource = shell;
+    ac.lpResourceName = MAKEINTRESOURCEW(124);
+    ctx = CreateActCtxW(&ac);
+    active = ctx != INVALID_HANDLE_VALUE && ActivateActCtx(ctx, &cookie);
+    cc = LoadLibraryW(L"comctl32.dll");
+    td = cc ? (PTaskDialog)GetProcAddress(cc, "TaskDialogIndirect") : NULL;
+    memset(&c, 0, sizeof c);
+    c.cbSize = sizeof c;
+    c.dwFlags = TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION;
+    c.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    c.pszWindowTitle = L"Microsoft account";
+    c.pszMainIcon = TD_WARNING_ICON;
+    c.pszMainInstruction = L"Signing in needs Microsoft Edge WebView2";
+    c.pszContent = L"The Microsoft account page is shown with the WebView2 runtime, which is not installed on this computer.\n\n"
+                   L"<a href=\"" WEBVIEW2_URL L"\">Download WebView2 from Microsoft</a>\n\n"
+                   L"Install it, then sign in again.";
+    c.pfCallback = webview2_dialog;
+    if (td) {
+        hr = td(&c, NULL, NULL, NULL);
+    }
+    if (active) {
+        DeactivateActCtx(0, cookie);
+    }
+    wlog("WebView2 is missing: the user was told (0x%08lX)", (unsigned long)hr);
+    if (FAILED(hr) && MessageBoxW(NULL, L"Signing in needs Microsoft's WebView2 runtime, which is not installed on this computer.\n\n"
+                                        L"Open Microsoft's download page now? Install it, then sign in again.",
+                                  L"Microsoft account", MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) == IDYES) {
+        ShellExecuteW(NULL, L"open", WEBVIEW2_URL, NULL, NULL, SW_SHOWNORMAL);
+    }
+}
+
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE pi, LPSTR cmd, int show)
 {
     typedef HRESULT(WINAPI * PGetObj)(void **);
@@ -1400,7 +1514,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE pi, LPSTR cmd, int show)
     wlog("RoInitialize 0x%08lX", (unsigned long)hr);
 
     /* the objects the provider's executor gets back from the token broker (the operation's request, responses) are marshaled
-       with Web.Core's own marshalers and WinTypes' proxies: bound here first (as wxrbgtask.exe does) */
+       with Web.Core's own marshalers and WinTypes' proxies: bound here first */
     {
         static const GUID mc[] = {{0xFE3C02B0, 0xB9FF, 0x4A45, {0xAE, 0x19, 0xE9, 0xA8, 0xD4, 0x89, 0x35, 0x11}},
                                   {0xDB5286F5, 0xC166, 0x4032, {0x95, 0xE2, 0x70, 0xD6, 0x2C, 0x8D, 0x26, 0xDA}},
@@ -1431,6 +1545,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE pi, LPSTR cmd, int show)
     hr = getobj ? getobj(&args) : E_NOTIMPL;
     wlog("activation object: 0x%08lX %p", (unsigned long)hr, args);
     if (hr != S_OK || !args) {
+        if (!webview2_installed()) {
+            webview2_missing();
+            return 1;
+        }
         MessageBoxA(NULL, "This window is started by the token broker when an app asks for a Microsoft account.", "WXR Microsoft account", MB_OK);
         return 1;
     }
@@ -1530,6 +1648,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE pi, LPSTR cmd, int show)
     if (!g_exec) {
         return 1;
     }
+    if (!webview2_installed()) {
+        webview2_missing();
+        exec_fail("0x80048842", "0x80070002");
+        return 1;
+    }
     provider_window();
 
     /* the window and WebView2 */
@@ -1559,29 +1682,19 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE pi, LPSTR cmd, int show)
         _snwprintf(udf, MAX_PATH, L"%ls\\Users\\%ls\\msa-webview", wdir, user);
         CreateDirectoryW(udf, NULL);
     }
-    {
-        WCHAR ll[MAX_PATH];
-        MultiByteToWideChar(CP_ACP, 0, g_dir, -1, ll, MAX_PATH);
-        if ((sl = wcsrchr(ll, L'\\'))) {
-            wcscpy(sl + 1, L"WebView2Loader.dll");
-        }
-        ldr = LoadLibraryW(ll);
-    }
+    ldr = webview2_loader();
     cenv = ldr ? (PCreateEnv)GetProcAddress(ldr, "CreateCoreWebView2EnvironmentWithOptions") : NULL;
     if (!cenv) {
         wlog("WebView2Loader.dll: not found (%lu)", GetLastError());
-        MessageBoxA(g_hwnd, "The Microsoft Edge WebView2 runtime is required to sign in to a Microsoft account.\r\n"
-                            "Install it from https://developer.microsoft.com/microsoft-edge/webview2/ and try again.",
-                    "WXR Microsoft account", MB_OK | MB_ICONERROR);
         exec_fail("0x80048842", "0x80070002");
         return 1;
     }
     hr = cenv(NULL, udf, NULL, &g_hdl[0]);
     wlog("CreateCoreWebView2EnvironmentWithOptions: 0x%08lX", (unsigned long)hr);
     if (FAILED(hr)) {
-        MessageBoxA(g_hwnd, "The Microsoft Edge WebView2 runtime is required to sign in to a Microsoft account.\r\n"
-                            "Install it from https://developer.microsoft.com/microsoft-edge/webview2/ and try again.",
-                    "WXR Microsoft account", MB_OK | MB_ICONERROR);
+        MessageBoxW(g_hwnd, L"The Microsoft account page could not be opened: the WebView2 runtime did not start.\n\n"
+                            L"Repair or reinstall Microsoft Edge WebView2, then sign in again.",
+                    L"Microsoft account", MB_OK | MB_ICONERROR);
         exec_fail("0x80048842", "0x80070002");
         return 1;
     }

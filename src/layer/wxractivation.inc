@@ -114,6 +114,17 @@ static void cat_add(const WCHAR *c, int dll)
     g_cattail[h] = g_ncat + 1;
     g_ncat++;
 }
+/* 0 for a name a DLL is known to mention without serving it. Windows.ApplicationModel.LockScreen.dll (the lock screen
+   and UserProfilePersonalizationSettings) sorts before WinTypes.dll and Windows.UI.dll and mentions PropertyValue and
+   CoreWindow: every app would load it. */
+static int scan_serves(int dll, const WCHAR *cls)
+{
+    if (!lstrcmpiW(g_dllname[dll], L"Windows.ApplicationModel.LockScreen.dll")) {
+        return !wcsncmp(cls, L"Windows.ApplicationModel.LockScreen.", 36) ||
+               !wcscmp(cls, L"Windows.System.UserProfile.UserProfilePersonalizationSettings");
+    }
+    return 1;
+}
 static void scan_file(const WCHAR *path, int dll)
 {
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -153,7 +164,9 @@ static void scan_file(const WCHAR *path, int dll)
             }
             if (*e == 0 && k > 12 && dots >= 2) {
                 tmp[k] = 0;
-                cat_add(tmp, dll);
+                if (scan_serves(dll, tmp)) {
+                    cat_add(tmp, dll);
+                }
                 j += (DWORD)(k * 2);
             }
         }
@@ -557,6 +570,21 @@ static HMODULE act_load(int d)
         }
     }
     return g_dllmod[d];
+}
+/* DisableThreadLibraryCalls (forced): Win7 refuses it for a DLL with static thread-local storage, which needs the
+   thread calls; Win10 answers TRUE and keeps them. Win10 DLLs return the answer from DllMain
+   (Windows.ApplicationModel.LockScreen.dll), so a refusal failed their load with ERROR_DLL_INIT_FAILED. */
+BOOL WINAPI WxrDisableThreadLibraryCalls(HMODULE m)
+{
+    BYTE *b = (BYTE *)m;
+    if (DisableThreadLibraryCalls(m)) {
+        return TRUE;
+    }
+    if (b && *(WORD *)b == IMAGE_DOS_SIGNATURE) {
+        IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+        return nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS].VirtualAddress != 0;
+    }
+    return FALSE;
 }
 /* LoadLibraryW (forced; exported as "LoadLibraryW" through wxrsys.def so wxrsys's own calls keep kernel32's): the
    same rules as below */

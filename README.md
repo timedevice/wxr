@@ -23,7 +23,7 @@ Please consider lowering your expectations. A sizeable amount of apps, UI parts,
 Custom install (and Repair or Change later) lets you choose:
 - **UWP apps** (on by default): Windows' own XAML, which most Store apps use. WinUI 3 apps are always supported and don't need it.
 - **GDK games**: the runtime of PC games built with Microsoft's Game Development Kit. Setup downloads Microsoft's Gaming Services package (about 200 MB, internet needed) and keeps only the three runtime files it needs.
-- **Microsoft account sign-in** (experimental): adds WXR Sign-in, so the Microsoft Store can use your account. How it works: [docs/msa-signin.md](docs/msa-signin.md).
+- **Microsoft account sign-in** (experimental): Windows 10's MSA login stack is extracted, as well as 2 system apps. This allows a full working login to Microsoft Store. **Microsoft Edge WebView2 is required.** How it works: [docs/msa-signin.md](docs/msa-signin.md).
 
 ### After installing
 
@@ -32,7 +32,9 @@ WXR comes without apps. You can get them in these ways:
 - With `wxrpkg store <ProductId>`, which installs free apps without an account.
 - From **.msix / .appxbundle** files: open them with App Installer or install them with `wxrpkg add`, or with `Add-AppxPackage` in PowerShell.
 
-Installed apps appear in the Start menu under **WXR**. **WXR > Tools** has **Uninstall apps** and, with the sign-in component, **WXR Sign-in**.
+Installed apps appear in the Start menu under **WXR**. **WXR > Tools** currently has **Uninstall apps**.
+
+![Showcase](docs/images/showcaseimage1.png)
 
 ## Compatibility list
 
@@ -40,14 +42,15 @@ Installed apps appear in the Start menu under **WXR**. **WXR > Tools** has **Uni
 |---|---|
 | Windows Calculator | Full functionality excluding Graphing mode. |
 | Media Player | Proper file handling, decoding and playback of most audio file types, and CD drive support. Video playback is not functional. |
-| Windows Clock | Partial functionality. |
-| Microsoft Store | Renders correctly and can read and handle installed apps and packages. When signed in with WXR Sign-in it can install free apps; some fail for reasons not known yet. Showing the signed-in account and paid purchases do not work. |
+| Paint 3D | Fully functional excluding "3D Library" features. |
+| Microsoft Store | Can browse, when signed in downloading / installing / uninstalling works for apps that are not encrypted. (Requires MSA component from installer) |
 | WinUI 3 Gallery | Functional for a large number of controls. |
 | Notepad (Windows 11) | Fully functional excluding AI tools and logging in; can have rendering bugs. |
 | App Installer | Installs .msix / .appxbundle files. |
 | Minecraft for Windows (Bedrock) | Playable with keyboard and mouse. No internet connections, logging in or controllers; it runs as a trial. It cannot be installed from the Store. Add it with `wxrpkg add` from an existing installation (the XboxGames folder of a Windows 10 PC), with the GDK component installed. |
+| **Other apps or games** | See [docs/compatibility.md](docs/compatibility.md) |
 
-![Showcase](docs/images/showcaseimage1.png)
+
 
 ## Commands
 
@@ -78,7 +81,6 @@ PowerShell users get `Add-AppxPackage`, `Get-AppxPackage` and `Remove-AppxPackag
 | Command | What it does |
 |---|---|
 | `wxruninstall` | Uninstall apps: lists apps, then all packages; uninstalls the one you pick. |
-| `wxrsignin [--status \| --signout]` | WXR Sign-in: signs a Microsoft account in with a code entered at microsoft.com/link (sign-in component only). |
 
 **Setup: `wxrsetup`** (all commands take `--root <folder>`; `--yes` skips confirmations)
 
@@ -87,7 +89,7 @@ PowerShell users get `Add-AppxPackage`, `Get-AppxPackage` and `Remove-AppxPackag
 | `wxrsetup check [system \| root]` | Checks this computer and/or the install folder. |
 | `wxrsetup inspect <iso>` | Shows the Windows editions and build in an ISO, .esd or .wim. |
 | `wxrsetup create` | Creates the installation folder. |
-| `wxrsetup extract <iso> [--components uwp\|none]` | Copies the Windows 10 files from the ISO. |
+| `wxrsetup extract <iso> [--components <uwp,msa \| none>]` | Copies the Windows 10 files from the ISO. On an existing installation, adds the ones a newer WXR version needs. |
 | `wxrsetup components <uwp,gdk,msa \| none> [--iso <iso>]` | Installs the components named and removes the others. |
 | `wxrsetup register` | Makes the registry changes WXR needs (administrator). |
 | `wxrsetup install-layer <folder>` | Installs WXR's own files into `<root>\Layer`. |
@@ -118,7 +120,7 @@ Only needed to work on WXR itself. Contributors fetch the dependencies themselve
 | `src\wxrpkg` | `wxrpkg.exe`: package deployment, Store downloads, GDK runtime, Appx PowerShell module |
 | `src\wxrsetup` | `wxrsetup.exe`: creates a root, extracts the Win10 files from the ISO (`data\files.txt`), components |
 | `src\installer` | `WxrInstaller.exe`: the setup wizard (WinForms, .NET 3.5) |
-| `src\msa` | WXR Sign-in (`wxrsignin.c`), kept apart from the rest |
+| `src\msa` | `wxrmsaui.exe` (WebView2 holder), probes and shims for the real Windows 10 MSA stack |
 | `data\ordmap` | ordinal -> name maps deployed to `Layer\ordmap` |
 | `tools` | debug and run scripts; `tools\native` = native debug tools |
 

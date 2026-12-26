@@ -318,6 +318,7 @@ typedef struct {
     DWORD wstart;
     int idle;   /* the score: 0 (busy) .. 64 (idle) */
     int posted; /* this call posted the timer */
+    LONGLONG frame, commit; /* QPC since which a frame has waited (WxrFrameYield), else 0; of the last commit */
 } CmPace;
 WXR_THREAD_VAR(CmPace, t_cmpace)
 static void cm_pace_enter(CmPace *p)
@@ -350,6 +351,59 @@ static void cm_pace_enter(CmPace *p)
     }
 }
 static DWORD cm_wait(CmPace *p, DWORD n, const HANDLE *h, DWORD ms, DWORD mask, DWORD flags);
+/* dcomp.dll, before it draws a frame on this thread: TRUE = CoreMessaging has work queued, which was posted; the frame
+   comes after it. XAML does one thing in several dispatches with a commit between them (a dialog's dimming layer: its
+   exit transition is taken off, then the Unloaded handler closes it). On Windows 10 they all run before the next
+   frame. Here frames are drawn on this thread and the next one is due when one is done, so the message loop took frame
+   after frame and never came to CoMsgWait: the states in between were seen (the dimming came back for up to 160 ms). A
+   frame waits until FRAME_YIELD_MS after it was due or after the last commit, FRAME_YIELD_MAX_MS in all, and not for
+   rounds that do nothing (CmPace). Without a commit in the last FRAME_COMMIT_MS nothing is under way: a running
+   animation alone does not wait. */
+#define FRAME_YIELD_MS 8
+#define FRAME_YIELD_MAX_MS 60
+#define FRAME_COMMIT_MS 100
+__declspec(dllexport) BOOL WINAPI WxrFrameYield(void)
+{
+    CmPace *p = t_cmpace_ptr();
+    LARGE_INTEGER q, f;
+    LONGLONG ms;
+    BOOL work;
+    cm_pace_enter(p);
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&f);
+    ms = f.QuadPart / 1000;
+    if (!p->frame) {
+        p->frame = q.QuadPart;
+    }
+    if (p->commit && q.QuadPart - p->commit < FRAME_COMMIT_MS * ms &&
+        q.QuadPart - (p->commit > p->frame ? p->commit : p->frame) < FRAME_YIELD_MS * ms &&
+        q.QuadPart - p->frame < FRAME_YIELD_MAX_MS * ms) {
+        work = cm_poll();
+        if (work) {
+            p->idle = 0;
+        }
+        if (t_cmzero && p->idle < 48 && cm_round_now()) {
+            p->ret = q.QuadPart;
+            work = TRUE;
+        }
+        if (work) {
+            return TRUE;
+        }
+    }
+    p->frame = 0;
+    return FALSE;
+}
+/* dcomp.dll: the app committed, so more of its work may follow: a score that says idle is taken back some */
+__declspec(dllexport) void WINAPI WxrFrameCommitted(void)
+{
+    CmPace *p = t_cmpace_ptr();
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    p->commit = q.QuadPart;
+    if (p->idle > 40) {
+        p->idle = 40;
+    }
+}
 __declspec(dllexport) DWORD WINAPI CoMsgWaitInProcessEvents(void *ctx, DWORD n, const HANDLE *h, DWORD ms, DWORD mask,
                                                             DWORD flags)
 {

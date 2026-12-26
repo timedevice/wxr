@@ -58,27 +58,32 @@ HRESULT from_path(const WCHAR *cls, const GUID *iid, const WCHAR *path, IUnknown
     rt_log("picker: %ls from %ls -> 0x%08lX", cls, path, (unsigned long)hr);
     return hr;
 }
-/* waits (pumping messages: the operation may need this thread) and takes the result of an IAsyncOperation<T> (T an
-   object) rt_accesslist.c: Win10's pickers add what the user picked to the app's MostRecentlyUsedList */
+/* waits for an IAsyncOperation<T> (T an object) and takes its result. The operation may need this thread, so COM calls
+   are taken meanwhile, but no window messages: apps ask in the middle of a CoreMessaging round, and CoreMessaging's
+   wake-up messages dispatched inside its own round are lost, after which XAML gets no more timers or events (Photos'
+   collection stayed empty). rt_accesslist.c: Win10's pickers add what the user picked to the app's MostRecentlyUsedList */
 void rt_mru_add_path(const WCHAR *path, int dir);
 IUnknown *await_obj(IUnknown *op)
 {
     IUnknown *info = NULL, *r = NULL;
     int st = 0;
-    MSG m;
+    HANDLE never;
     if (!op || FAILED(op->lpVtbl->QueryInterface(op, &IID_IAsyncInfo_p, (void **)&info))) {
         return NULL;
     }
+    never = CreateEventW(NULL, TRUE, FALSE, NULL);
     for (;;) {
+        DWORD i;
         /* get_Status: 0 = Started */
         if (FAILED(winrt_asyncinfo_get_Status(info, &st)) || st != 0) {
             break;
         }
-        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
+        if (!never || CoWaitForMultipleHandles(0, 1, 1, &never, &i) != RPC_S_CALLPENDING) {
+            Sleep(1);
         }
-        MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+    }
+    if (never) {
+        CloseHandle(never);
     }
     if (st != 1) {
         HRESULT e = 0;

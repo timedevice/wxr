@@ -8,6 +8,11 @@ Status: the Microsoft Store's own **Sign in** works with a real account: the acc
 account's data, and the sign-in is still there after the Store is restarted. Signing out and switching accounts are not
 tested yet (see [Known gaps](#known-gaps)). Everything is optional (setup component "Microsoft account sign-in") and off by default.
 
+Install it with the setup program, or with `wxrsetup components uwp,msa --iso <Windows 10 ISO>` (the list names every
+component to keep). The sign-in window needs Microsoft Edge WebView2; setup and the window itself say so when it is
+missing, with a link to Microsoft's download page. The older command line tool WXR Sign-in (`wxrsignin.exe`) is
+deprecated: it is no longer installed, and setup removes it.
+
 ## What runs where
 
 ```
@@ -40,10 +45,10 @@ tested yet (see [Known gaps](#known-gaps)). Everything is optional (setup compon
 | Layer (`wxrsys.dll`) | `src/layer` | Win10 API shims the account stack needs (below) |
 | Broker (`wxrsvc.exe`) | `src/broker/wxroop.inc`, `wxrsvc.c`, `wxrsvc.rc` | Hosts TokenBroker, UserManager and wlidsvc on demand; serves their factories |
 | Sign-in window (`wxrmsaui.exe`) | `src/msa/ui/wxrmsaui.c` | WebView2 host + CloudExperienceHost bridge, plain C over COM vtables |
-| Background task host | `src/msa/ondemand` | `OnDemandBrokerClient.dll` + `wxrbgtask.exe`: what TokenBroker needs to run the provider's background task |
+| Background task stand-in | `src/msa/ondemand` | `OnDemandBrokerClient.dll`: answers TokenBroker's background task sessions; the sign-in does not need the tasks themselves |
 | Probes | `src/msa/native` | `acpane_probe.c` (requests a token like an app would), `actprobe.c` (activates a WinRT class) |
 | Interface lister | `tools/winmd.py` | Prints interface IDs and vtable order from `.winmd` files (used to write the COM calls) |
-| Setup | `src/wxrsetup` | Copies the Win10 files (`[msa]` in `files.txt`) and registers the apps and registry keys (`k_msa_keys`) |
+| Setup | `src/wxrsetup` | Copies the Win10 files (`[msa]` in `files.txt`), registers the apps and registry keys (`k_msa_keys`) and turns the sign-in on (`environment.ini` `[msa] signin=windows`) |
 
 Win10 files used (copied by setup from the user's own ISO, never shipped): `TokenBroker.dll`, `usermgr.dll`,
 `usermgrcli.dll`, `wlidsvc.dll`, `wlidcli.dll`, `msauserext.dll`, `vaultcli.dll`, `Windows.Security.Authentication.Web.Core.dll`,
@@ -77,7 +82,8 @@ Windows 7 lacks several things these DLLs rely on. All are small and live in the
   requests, responses, cookies or form data are logged, and addresses are logged without their query string.
 - State kept by wlidsvc is Windows' own: `HKCU\Software\Microsoft\IdentityCRL` and the Credential Manager entries named
   `MicrosoftAccount:…` and `WindowsLive:…`. Removing an account is done through Windows' own account APIs.
-- Logs: `<root>\Layer\wxrmsaui.log`, `<root>\Logs\wxrsvc.log`, `<root>\Layer\wxrsys.log`.
+- Logs (development builds only; the released packages write none of them): `<root>\Layer\wxrmsaui.log`,
+  `<root>\Layer\override\odbc.log`, `<root>\Logs\wxrsvc.log`, `<root>\Layer\wxrsys.log`.
 - The Store's client id used by the probe is public; it is not a secret.
 
 ## Debugging aids (environment variables, off by default)

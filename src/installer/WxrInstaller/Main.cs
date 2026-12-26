@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using WxrInstaller.Controls;
@@ -23,8 +25,6 @@ namespace WxrInstaller
 
         const string DefaultRoot = @"C:\WXR";
 
-        // component list (same order as listComponents.Items): description, default, name for "wxrsetup components"
-        // (wxrsetup installs and removes them and records them in environment.ini [components])
         static readonly string[] ComponentInfo = {
             "Apps built on Windows' own XAML (Windows.UI.Xaml) and WinUI 2, which most Store apps use: Calculator, Clock, " +
             "Media Player, Microsoft Store and others. Adds about 30 MB of Windows 10 files from the ISO.\r\n\r\n" +
@@ -38,13 +38,18 @@ namespace WxrInstaller
             "trial) and game controllers. Games are added from an installed copy, for example the XboxGames folder of a " +
             "Windows 10 PC, with wxrpkg add.",
 
-            "Experimental. Lets the Microsoft Store use your Microsoft account, so it can show your library and install " +
-            "free apps and apps your account owns (some free apps still fail, for reasons not known yet).\r\n\r\n" +
-            "Sign in with WXR Sign-in in the Start menu: it shows a code that you enter at microsoft.com/link on any " +
-            "device. Your password is entered on Microsoft's page only and never passes through WXR; the sign-in is " +
-            "stored encrypted for your Windows user. No background service is installed.\r\n\r\n" +
-            "Not working yet: buying paid apps and showing the signed-in account in the Store.\r\n\r\n" +
-            "Without it, the Store works signed out and free apps still install without an account (wxrpkg store).",
+            "Experimental. Sign in to apps with your Microsoft account through Windows 10's own sign-in. Setup takes it from the " +
+            "ISO and registers its two system apps: the account window and the Microsoft account provider.\r\n\r\n" +
+            "Use an app's own Sign in button, for example in the Microsoft Store. Your password is entered on Microsoft's page " +
+            "only; Windows' own account service keeps the sign-in.\r\n\r\n" +
+            "Requires Microsoft Edge WebView2. Setup will tell you if it is missing.\r\n\r\n" +
+            "This component allows unencrypted apps to be installed from Store.",
+        };
+        // what the files box says for a component that files.txt has no files for
+        static readonly string[] ComponentOtherFiles = {
+            null,
+            "Downloaded from Microsoft\r\n(not in the ISO):\r\n\r\nxgameruntime.dll\r\ngamelaunchhelper.dll\r\ngameconfighelper.dll",
+            null,
         };
         static readonly bool[] ComponentDefault = { true, false, false };
         static readonly string[] ComponentKey = { "uwp", "gdk", "msa" };
@@ -63,7 +68,7 @@ namespace WxrInstaller
         string checkedFolder;               // the folder the last successful folder check was for (Install needs it to match the page)
 
         // results of the checks on the ISO / folder page
-        bool isoOk, folderOk, anyBuild, imageExtracted, rootExisting, uwpFiles, msaFiles;   // uwpFiles: the folder has Windows' XAML files; msaFiles: Windows' own sign-in
+        bool isoOk, folderOk, anyBuild, imageExtracted, rootExisting, coreFiles, uwpFiles, msaFiles;   // coreFiles: the folder has every Windows 10 file this version always needs; uwpFiles: the folder has Windows' XAML files; msaFiles: Windows' own sign-in
         int isoGen, folderGen;               // drop results of checks that were overtaken by a newer edit
         readonly Timer isoTimer = new Timer(), folderTimer = new Timer();
 
@@ -90,8 +95,9 @@ namespace WxrInstaller
             isoTimer.Interval = folderTimer.Interval = 500;
             isoTimer.Tick += delegate { isoTimer.Stop(); CheckIso(); };
             folderTimer.Tick += delegate { folderTimer.Stop(); CheckFolder(); };
-            linkFaq.LinkClicked += delegate { OpenUrl("https://github.com/"); };       // TODO: or maybe not hyperlinks, possibly write full FAQ in installer later
-            linkGetApps.LinkClicked += delegate { OpenUrl("https://github.com/"); };
+            linkRepo.LinkClicked += delegate { OpenUrl("https://github.com/timedevice/wxr"); };
+            buttonCalculator.Click += buttonCalculator_Click;
+            linkWebView2.LinkClicked += delegate { OpenUrl("https://developer.microsoft.com/microsoft-edge/webview2/"); };
             linkGetIso.LinkClicked += delegate { OpenUrl("https://www.microsoft.com/software-download/windows10"); };
             labelCheckNote.Text = "Checking this computer...";
             linkExpress.Enabled = linkCustom.Enabled = false;
@@ -207,7 +213,7 @@ namespace WxrInstaller
             return mode == Mode.Express && flow == Flow.Install ? ComponentDefault[i] : i < listComponents.Items.Count && listComponents.GetItemChecked(i);
         }
 
-        bool NeedIso() { return !imageExtracted || (ComponentWanted(CompUwp) && !uwpFiles) || (ComponentWanted(CompMsa) && !msaFiles); }
+        bool NeedIso() { return !imageExtracted || !coreFiles || (ComponentWanted(CompUwp) && !uwpFiles) || (ComponentWanted(CompMsa) && !msaFiles); }
 
         void buttonCancel_Click(object sender, EventArgs e) { Close(); }
 
@@ -236,6 +242,7 @@ namespace WxrInstaller
                 {
                     linkRepair.Enabled = true;
                     imageExtracted = r.Data("image") == "extracted";
+                    coreFiles = r.Data("corefiles") == "1";
                     uwpFiles = r.Data("uwpfiles") == "1";
                     msaFiles = r.Data("msafiles") == "1";
                     for (int i = 0; i < ComponentKey.Length && i < listComponents.Items.Count; i++)
@@ -307,7 +314,8 @@ namespace WxrInstaller
             string iso = textIso.Text.Trim(); int gen = ++isoGen;
             if (iso.Length == 0)
             {
-                SetStatus(labelIsoStatus, 0, !NeedIso() ? "Not needed: the install folder already has the Windows 10 files." : "");
+                SetStatus(labelIsoStatus, 0, !NeedIso() ? "Not needed: the install folder already has the Windows 10 files." :
+                                             imageExtracted ? "More Windows 10 files are needed. Select the ISO that WXR was installed from." : "");
                 UpdateButtons(); return;
             }
             RunInBackground(delegate
@@ -342,6 +350,7 @@ namespace WxrInstaller
                     checkedFolder = r.Ok ? dir : null;                // only a record of what was checked: never the target of anything
                     rootExisting = r.Data("root") == "existing";
                     imageExtracted = rootExisting && r.Data("image") == "extracted";
+                    coreFiles = rootExisting && r.Data("corefiles") == "1";
                     uwpFiles = rootExisting && r.Data("uwpfiles") == "1";
                     msaFiles = rootExisting && r.Data("msafiles") == "1";
                     string prefix = mode == Mode.Express ? dir + ": " : "";
@@ -390,6 +399,43 @@ namespace WxrInstaller
         {
             int i = listComponents.SelectedIndex;
             textComponentInfo.Text = i >= 0 && i < ComponentInfo.Length ? ComponentInfo[i] : "";
+            textComponentFiles.Text = i >= 0 && i < ComponentKey.Length ? ComponentFiles(i) : "";
+        }
+
+        /// <summary>The component's section of data\files.txt: what wxrsetup takes from the ISO for it, by folder (Windows\System32, ...).</summary>
+        static string ComponentFiles(int i)
+        {
+            if (ComponentOtherFiles[i] != null) return ComponentOtherFiles[i];
+            string list = Path.Combine(Path.Combine(SetupTool.BundleDir, "data"), "files.txt");
+            StringBuilder b = new StringBuilder("From the Windows 10 ISO");
+            string folder = null;
+            try
+            {
+                bool mine = false;
+                List<KeyValuePair<string, string>> files = new List<KeyValuePair<string, string>>();   // folder, the path in it
+                foreach (string raw in File.ReadAllLines(list))
+                {
+                    string s = raw.Trim();
+                    if (s.Length == 0 || s[0] == '#') continue;
+                    if (s[0] == '[') mine = s == "[" + ComponentKey[i] + "]";
+                    else if (mine)
+                    {
+                        s = s.TrimStart('\\');
+                        int cut = s.IndexOf('\\', s.IndexOf('\\') + 1);
+                        files.Add(new KeyValuePair<string, string>(cut < 0 ? "" : s.Substring(0, cut), s.Substring(cut + 1)));
+                    }
+                }
+                List<string> done = new List<string>();
+                foreach (KeyValuePair<string, string> first in files)
+                {
+                    if (done.Contains(folder = first.Key)) continue;
+                    done.Add(folder);
+                    b.Append("\r\n\r\n" + folder + ":");
+                    foreach (KeyValuePair<string, string> f in files) if (f.Key == folder) b.Append("\r\n" + f.Value);
+                }
+            }
+            catch (IOException) { } catch (UnauthorizedAccessException) { }
+            return folder == null ? "The file list (data\\files.txt) could not be read." : b.ToString();
         }
 
         void listComponents_ItemCheck(object sender, ItemCheckEventArgs e)
@@ -422,9 +468,11 @@ namespace WxrInstaller
                 // 2 the Windows 10 files (UWP's XAML and Windows' own sign-in in the same pass when they are chosen)
                 Ui(delegate { stepList.Current = 2; });
                 if (!Step(2, r = SetupTool.Run(dir, OnLine, "create"), false)) return;
-                string image = SetupTool.Run(dir, null, "check", "root").Data("image");
+                r = SetupTool.Run(dir, null, "check", "root");
+                string image = r.Data("image");
+                bool addCore = image == "extracted" && r.Data("corefiles") == "0";     // an older version's files: extract adds the missing ones
                 if (image == "incomplete" && !Step(2, SetupTool.Run(dir, OnLine, "--yes", "purge", "image"), false)) return;   // an earlier run was stopped half-way
-                if (image != "extracted")
+                if (image != "extracted" || addCore)
                 {
                     List<string> isoParts = new List<string>();
                     if (comps[CompUwp]) isoParts.Add("uwp");
@@ -437,20 +485,31 @@ namespace WxrInstaller
                 Ui(delegate { stepList.Current = 3; });
                 string stop = StopWxr(dir);
                 if (stop != null) { Fail(stop); return; }
-                if (!Step(3, SetupTool.Run(dir, OnLine, "install-layer", Path.Combine(bundle, "layer")))) return;
+                // (setup in <root>\Setup has no layer folder: there the installed layer stays)
+                string layer = Path.Combine(bundle, "layer");
+                if (flow == Flow.Repair && !Directory.Exists(layer) && File.Exists(Path.Combine(dir, @"Layer\wxrpkg.exe"))) Ui(delegate { stepList.Current = 4; });
+                else if (!Step(3, SetupTool.Run(dir, OnLine, "install-layer", layer))) return;
                 // 4 registry changes outside the folder, VxKex for the broker
                 if (!Step(4, SetupTool.Run(dir, OnLine, "register"))) return;
                 // 5 the optional components: added and removed to match the list (GDK downloads; UWP added later reads the ISO)
-                List<string> c = new List<string>(new string[] { "components", compList, "--bundle", bundle });
+                List<string> c = new List<string>(new string[] { "components", compList });
                 if (needIso && iso.Length > 0) { c.Add("--iso"); c.Add(iso); }
                 if (any) c.Add("--any-build");
-                if (!Step(5, SetupTool.Run(dir, OnLine, c.ToArray()))) return;
+                if (!Step(5, r = SetupTool.Run(dir, OnLine, c.ToArray()))) return;
+                bool noWebView2 = comps[CompMsa] && r.Data("webview2") == "missing";
                 // 6 the setup program into <root>\Setup + Programs and Features
                 if (!Step(6, SetupTool.Run(dir, OnLine, "install-setup", bundle))) return;
-                string done = "WXR does not come with any apps. The links below explain how to get them.";
-                if (comps[CompMsa]) done += "\nTo use your Microsoft account in the Store, open WXR Sign-in (Start menu, WXR folder).";
+                string done = "WXR does not come with any apps.";
+                if (comps[CompMsa]) done += "\nTo use your Microsoft account, choose Sign in in an app, for example in the Microsoft Store.";
                 if (comps[CompGdk]) done += "\nGDK games are added with wxrpkg add; their GameInput is set up then.";
-                Ui(delegate { Finished(flow == Flow.Repair ? "WXR is repaired" : "WXR is installed", done, true); });
+                Ui(delegate
+                {
+                    labelWebView2.Visible = linkWebView2.Visible = noWebView2;
+                    labelGetApps.Text = "To install an app, open a command prompt in " + Path.Combine(dir, "Layer") + " and run:  wxrpkg store <ProductId>\n" +
+                                        "The ProductId is the last part of the app's address on apps.microsoft.com.";
+                    calculatorWorks = comps[CompUwp];
+                    Finished(flow == Flow.Repair ? "WXR is repaired" : "WXR is installed", done, true);
+                });
             });
         }
 
@@ -561,11 +620,14 @@ namespace WxrInstaller
             });
         }
 
+        bool calculatorWorks;    // Calculator needs the UWP component
+
         void Finished(string title, string text, bool showLinks)
         {
             installing = false;
             titleLabel6.Text = title; labelDone.Text = text;
-            linkFaq.Visible = linkGetApps.Visible = showLinks;
+            labelGetApps.Visible = linkRepo.Visible = showLinks;
+            buttonCalculator.Visible = labelCalculator.Visible = showLinks && calculatorWorks;
             ShowPage(pageDone);
         }
 
@@ -618,6 +680,40 @@ namespace WxrInstaller
         void Ui(MethodInvoker m)
         {
             try { if (!IsDisposed && IsHandleCreated) BeginInvoke(m); } catch (InvalidOperationException) { }   // the window is closing
+        }
+
+        void buttonCalculator_Click(object sender, EventArgs e)
+        {
+            const string cmd = "wxrpkg store 9wzdncrfhvn5";
+            string layer = Path.Combine(workRoot, "Layer");
+            try
+            {
+                RunAsUser("cmd.exe", "/k echo ^> " + cmd + " & " + cmd + " && echo. && echo Calculator is in the Start menu, in the WXR folder.", layer);
+                buttonCalculator.Enabled = false;    // once is enough
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "The command prompt could not be opened (" + ex.Message + ").\n\nOpen one in " + layer + " and run:\n" + cmd,
+                                Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        /// <summary>Starts a program with the user's normal rights: setup is elevated, so the desktop's Explorer is asked to start it.
+        /// (wxrpkg can start WXR's broker, which must not run elevated: apps could not reach it.)</summary>
+        static void RunAsUser(string file, string args, string dir)
+        {
+            object windows = Com(Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")), "Windows", BindingFlags.InvokeMethod);
+            // FindWindowSW(CSIDL_DESKTOP, empty, SWC_DESKTOP, out hwnd, SWFO_NEEDDISPATCH)
+            object desktop = Com(windows, "FindWindowSW", BindingFlags.InvokeMethod, 0, Type.Missing, 8, 0, 1);
+            if (desktop == null) throw new InvalidOperationException("Explorer is not running");
+            object shell = Com(Com(desktop, "Document", BindingFlags.GetProperty), "Application", BindingFlags.GetProperty);
+            Com(shell, "ShellExecute", BindingFlags.InvokeMethod, file, args, dir, "open", 1);
+        }
+
+        static object Com(object o, string name, BindingFlags kind, params object[] args)
+        {
+            try { return o.GetType().InvokeMember(name, kind, null, o, args); }
+            catch (TargetInvocationException ex) { throw ex.InnerException ?? ex; }
         }
 
         static void OpenUrl(string url) { try { Process.Start(url); } catch (System.ComponentModel.Win32Exception) { } }

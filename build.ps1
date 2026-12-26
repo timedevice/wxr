@@ -1,5 +1,5 @@
 # build.ps1 - builds WXR with the MinGW-w64 toolchain in deps\toolchain. Output goes to out\.
-# Usage: .\build.ps1 [target ...]     targets: layer launcher broker dcomp rtstub wxrpkg wxrsetup msa tools   (default: all of them)
+# Usage: .\build.ps1 [target ...]     targets: layer launcher broker dcomp rtstub wxrpkg wxrsetup tools   (default: all of them)
 #                                     plus installer (needs VS 2019) and package (out\package: what users download)
 #   out\sysdll\wxrsys.dll   loader layer + Win8/10 API implementations (kept apart from the host tools: forwarders would find it first)
 #   out\wxrrun.exe          debug launcher            out\wxr.exe        launcher (activate/sync)
@@ -10,13 +10,13 @@
 #   out\dcomp\dcomp.dll      our DirectComposition + Windows.UI.Composition
 #   out\layer\               wxrpkg.exe + Appx module + data + licences, laid out like <root>\Layer
 #   out\wxrsetup\            wxrsetup.exe + libwim + data + licences
-#   out\msa\wxrsignin.exe    WXR Sign-in (the optional "Microsoft account sign-in" component; src\msa)
+#   out\msa\wxrsignin.exe    WXR Sign-in, deprecated and not packaged (target msa only)
 #   out\tools\               native debug tools (+ dbghelp.dll from deps)
 # Prints "build ok" at the end; anything else means the build failed (the old binaries in out\ are then stale).
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Targets)   # every name on the command line (with -File, a plain [string[]] takes only the first)
-if (-not $Targets) { $Targets = @('layer','launcher','broker','dcomp','rtstub','wxrpkg','wxrsetup','msa','tools') }
+if (-not $Targets) { $Targets = @('layer','launcher','broker','dcomp','rtstub','wxrpkg','wxrsetup','tools') }
 $ErrorActionPreference = 'Stop'
-$Version = '0.5.0'   # the release version: setup's Programs and Features entry and Layer\layer.txt (bump before each release)
+$Version = '0.7.0'   # the release version: setup's Programs and Features entry and Layer\layer.txt (bump before each release)
 $W = $PSScriptRoot; $src = "$W\src"; $out = "$W\out"; $deps = "$W\deps"
 $tc = "$deps\toolchain\x\mingw64\bin"; $wim = "$deps\toolchain\wimlib\bin"
 if (-not (Test-Path "$tc\gcc.exe")) { throw "toolchain missing: $tc (see README.md, 'Dependencies')" }
@@ -26,10 +26,10 @@ function Run([string[]]$a) {   # warnings on stderr must not abort (Windows Powe
   Write-Host "gcc $($a -join ' ')"; $ErrorActionPreference = 'Continue'; & $cc @a 2>&1 | ForEach-Object { "$_" }; if ($LASTEXITCODE) { throw "build failed" } }
 function New-Dirs([string[]]$d) { New-Item -ItemType Directory -Force $d | Out-Null }
 $Targets = $Targets | ForEach-Object { $_ -split ',' } | Where-Object { $_ }
-# "retail": the runtime (layer, dcomp, rtstub, broker) is built with -DWXR_RETAIL = no logging at all (no wxrsys.log,
+# "retail": the runtime (layer, dcomp, rtstub, broker, sign-in) is built with -DWXR_RETAIL = no logging at all (no wxrsys.log,
 # wxr_activation.log, wxrsvc.log, no debug output). With no other target named, everything is built.
 $RetailFlags = @(); if ($Targets -contains 'retail') { $RetailFlags = @('-DWXR_RETAIL'); $Targets = @($Targets | Where-Object { $_ -ne 'retail' })
-  if (-not $Targets) { $Targets = @('layer','launcher','broker','dcomp','rtstub','wxrpkg','wxrsetup','msa','tools') }; Write-Host 'retail build: no logging' }
+  if (-not $Targets) { $Targets = @('layer','launcher','broker','dcomp','rtstub','wxrpkg','wxrsetup','tools') }; Write-Host 'retail build: no logging' }
 New-Dirs $out
 
 if ($Targets -contains 'layer') {
@@ -47,14 +47,13 @@ if ($Targets -contains 'broker') {
   New-Dirs "$W\obj"
   & "$tc\windres.exe" "$src\broker\wxrsvc.rc" -O coff -o "$W\obj\wxrsvc_rc.o"
   if ($LASTEXITCODE) { throw "windres failed" }
-  Run (@('-O2','-w') + $RetailFlags + @('-o',"$out\wxrsvc.exe","$src\broker\wxrsvc.c","$W\obj\wxrsvc_rc.o",'-ldbghelp','-lole32','-loleaut32','-luuid'))
+  Run (@('-O2','-w','-mwindows') + $RetailFlags + @('-o',"$out\wxrsvc.exe","$src\broker\wxrsvc.c","$W\obj\wxrsvc_rc.o",'-ldbghelp','-lole32','-loleaut32','-luuid'))
   New-Dirs "$out\msa"
-  Run @('-shared','-O2','-s','-w','-o',"$out\msa\OnDemandBrokerClient.dll","$src\msa\ondemand\ondemand.c",'-lole32')
-  Run @('-O2','-s','-w','-o',"$out\wxrbgtask.exe","$src\msa\ondemand\wxrbgtask.c",'-lole32','-luuid')
+  Run (@('-shared','-O2','-s','-w') + $RetailFlags + @('-o',"$out\msa\OnDemandBrokerClient.dll","$src\msa\ondemand\ondemand.c",'-lole32'))
 # the Microsoft account sign-in window (WebView2: header and loader from deps\webview2sdk, NuGet Microsoft.Web.WebView2)
 $wv2 = "$deps\webview2sdk\pkg\build\native"
 if (Test-Path "$wv2\include\WebView2.h") {
-    Run @('-O2','-s','-w','-mwindows','-I',"$wv2\include",'-o',"$out\wxrmsaui.exe","$src\msa\ui\wxrmsaui.c",'-lole32','-luuid')
+    Run (@('-O2','-s','-w','-mwindows') + $RetailFlags + @('-I',"$wv2\include",'-o',"$out\wxrmsaui.exe","$src\msa\ui\wxrmsaui.c",'-lole32','-luuid','-lshell32'))
     Copy-Item "$wv2\x64\WebView2Loader.dll" "$out\WebView2Loader.dll" -Force
 }
   $o = "$W\obj\wxrps"; New-Dirs $o
@@ -109,7 +108,7 @@ if ($Targets -contains 'wxrsetup') {
   Copy-Item "$wim\COPYING.txt", "$wim\COPYING.GPLv3.txt", "$wim\COPYING.LGPLv3.txt", "$wim\COPYING.libdivsufsort-lite.txt" "$o\licenses\wimlib" -Force
   Copy-Item "$s\data\*.txt" "$o\data" -Force
 }
-if ($Targets -contains 'msa') {
+if ($Targets -contains 'msa') {   # deprecated: Windows' own sign-in (wxrmsaui.exe) replaced it
   New-Dirs "$out\msa"
   Run @('-O2','-Wall','-static','-o',"$out\msa\wxrsignin.exe","$src\msa\wxrsignin.c",'-lwinhttp','-lcrypt32','-lshell32')
 }
@@ -135,10 +134,13 @@ if ($Targets -contains 'package') {
   New-Dirs $pk, $pl, "$pl\override", "$pl\ordmap"
   Copy-Item "$src\installer\WxrInstaller\bin\Release\WxrInstaller.exe", "$src\installer\WxrInstaller\bin\Release\WxrInstaller.exe.config" $pk
   Copy-Item "$out\wxrsetup\*" $pk -Recurse
-  New-Dirs "$pk\msa"; Copy-Item "$out\msa\wxrsignin.exe" "$pk\msa"   # the optional sign-in component: wxrsetup components copies it into Layer
   Copy-Item "$out\layer\*" $pl -Recurse                                     # wxrpkg, Appx module, data, licences
   Copy-Item "$out\sysdll\wxrsys.dll", "$out\wxrstub.dll", "$out\wxr.exe", "$out\wxrsvc.exe", "$out\wxruninstall.exe", "$out\wxrhandler.exe", "$out\wxrps.dll" $pl
   Copy-Item "$out\dcomp\dcomp.dll" "$pl\override"
+  # Microsoft account sign-in: the sign-in window and the DLL the token broker asks for background task sessions
+  Copy-Item "$out\wxrmsaui.exe", "$out\WebView2Loader.dll" $pl
+  Copy-Item "$out\msa\OnDemandBrokerClient.dll" "$pl\override"
+  New-Dirs "$pl\licenses\webview2"; Copy-Item "$deps\webview2sdk\pkg\LICENSE.txt", "$deps\webview2sdk\pkg\NOTICE.txt" "$pl\licenses\webview2"
   Copy-Item "$W\data\ordmap\*.txt" "$pl\ordmap"
   $n = (Get-ChildItem $pk -Recurse -File).Count; $mb = [math]::Round((Get-ChildItem $pk -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
   Write-Host "package: $pk ($n files, $mb MB)"

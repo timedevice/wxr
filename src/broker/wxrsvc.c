@@ -1,5 +1,7 @@
 /* wxrsvc.exe - hosts the CoreMessagingRegistrar service (ServiceMain of the image's CoreMessaging.dll) in an ordinary process on Windows 7.
-   usage: wxrsvc.exe <systemdir>      leave it running; stop with Ctrl+C or by creating the event "Local\wxrsvc.stop.<root tag>" (wxrsvc.exe --wxr <root> stop; wxrpipe.inc). */
+   usage: wxrsvc.exe --wxr <root>      runs until its event "Local\wxrsvc.stop.<root tag>" is set (wxrsvc.exe --wxr <root> stop; wxrpipe.inc).
+   A program of the Windows subsystem: COM starts it for "Open with" and protocols, and a console program would get a
+   console window there. From a command prompt its messages go to that console (console_of_parent). */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -216,8 +218,16 @@ static LONG CALLBACK svc_veh(PEXCEPTION_POINTERS e)
 #include "wxroop.inc"    /* WXR: Win10 services that serve WinRT classes out of process (TokenBroker) */
 #include "wxrbroker.inc" /* WXR: activation by AUMID */
 #include "wxrexec.inc"   /* WXR: DelegateExecute handler for file types and protocols */
+/* the starter's console for the messages, unless the output is already redirected */
+static void console_of_parent(void)
+{
+    if (!GetStdHandle(STD_OUTPUT_HANDLE) && AttachConsole(ATTACH_PARENT_PROCESS)) {
+        freopen("CONOUT$", "w", stdout);
+    }
+}
 int main(int argc, char **argv)
 {
+    console_of_parent();
     AddVectoredExceptionHandler(1, svc_veh);
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     char sysd[MAX_PATH], p[MAX_PATH];

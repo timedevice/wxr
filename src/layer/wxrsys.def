@@ -67,6 +67,11 @@ WxrUnimpl
     PrivateCoInternetCombineIUri
     GetStringValueForManifestField = WxrGetStringValueForManifestField
     GetDoubleClickTime = WxrGetDoubleClickTime
+    OpenThemeData = WxrOpenThemeData
+    CloseThemeData = WxrCloseThemeData
+    GetThemeAnimationProperty = WxrGetThemeAnimationProperty
+    GetThemeAnimationTransform = WxrGetThemeAnimationTransform
+    GetThemeTimingFunction = WxrGetThemeTimingFunction
 FindResourceExW = WxrFindResourceExW
 FindResourceW = WxrFindResourceW
 LoadResource = WxrLoadResource
@@ -75,5 +80,7 @@ LoadStringW = WxrLoadStringW
 SHGetKnownFolderPath = shell32.SHGetKnownFolderPath
 WxrGetActivatedEventArgs
 CoGetApartmentType = WxrCoGetApartmentType
+DisableThreadLibraryCalls = WxrDisableThreadLibraryCalls
+DisplayConfigGetDeviceInfo = WxrDisplayConfigGetDeviceInfo
 CoGetCallContext = WxrCoGetCallContext
 CreateProcessW = WxrCreateProcessW

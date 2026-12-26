@@ -236,6 +236,7 @@ static int in_is_client_mouse(const MSG *m)
 /* per-thread state through TlsAlloc: gcc ignores __declspec(thread) (see WXR_THREAD_VAR in wxrsys.c) */
 typedef struct {
     int sending, selective;
+    int caption; /* user32 tracks a pressed caption button */
     HHOOK hook;
 } InTls_;
 static DWORD g_in_tls = TLS_OUT_OF_INDEXES;
@@ -257,6 +258,7 @@ static InTls_ *in_tls(void)
     return p;
 }
 #define t_in_sending (in_tls()->sending)
+#define t_in_caption (in_tls()->caption)
 /* WinUI 3 (Microsoft.UI.Input): pointer input reaches the hidden InputSiteWindowClass child as WM_POINTER*, routed
    on Win10 by DWM. Threads that create an input-site window get a selective rewrite: mouse messages for a
    DesktopChildSiteBridge window, or already aimed at an input site (capture), are delivered to its
@@ -278,9 +280,33 @@ static HWND in_site_target(HWND h)
     }
     return NULL;
 }
+/* DirectManipulation tells XAML about a viewport (started, moved, finished) through a queue: it posts message 0x96 and
+   Win10's win32k hands that message to DM's registered PreDispatchHook, which calls the event handlers and swallows it.
+   Without this XAML never learned of a wheel scroll: its offset stayed 0, the scrollbar did not move and the next layout
+   jumped back to the top. Done where the message leaves the queue, so Win7's own move/size and menu loops deliver it
+   too. */
+#define DMANIP_WM_EVENT 0x0096
+extern void *g_dmanip_prehook; /* wxrwin8.inc */
+static int in_dmanip_event(MSG *m)
+{
+    typedef BOOL(WINAPI * PreHook)(MSG *, LRESULT *, void **);
+    LRESULT r = 0;
+    void *ctx = NULL;
+    if (m->message != DMANIP_WM_EVENT || !g_dmanip_prehook) {
+        return 0;
+    }
+    if (!((PreHook)g_dmanip_prehook)(m, &r, &ctx)) {
+        return 0;
+    }
+    m->message = WM_NULL;
+    return 1;
+}
 static LRESULT CALLBACK in_getmsg_hook(int code, WPARAM wp, LPARAM lp)
 {
     GUITHREADINFO gti;
+    if (code == HC_ACTION && wp == PM_REMOVE && lp && in_dmanip_event((MSG *)lp)) {
+        return CallNextHookEx(NULL, code, wp, lp);
+    }
     gti.cbSize = sizeof gti;
     if (code == HC_ACTION && wp == PM_REMOVE && lp && GetGUIThreadInfo(GetCurrentThreadId(), &gti) &&
         (gti.flags & (GUI_INMOVESIZE | GUI_INMENUMODE | GUI_SYSTEMMENUMODE))) {
@@ -293,8 +319,8 @@ static LRESULT CALLBACK in_getmsg_hook(int code, WPARAM wp, LPARAM lp)
     }
     gti.cbSize = sizeof gti;
     /* Windows' own move/size loop pumps the mouse messages through this hook too; it must see them, or a drag
-       freezes and cancels */
-    if (code == HC_ACTION && wp == PM_REMOVE && lp && !t_in_sending &&
+       freezes and cancels. So does the one that waits for the release of a caption button. */
+    if (code == HC_ACTION && wp == PM_REMOVE && lp && !t_in_sending && !t_in_caption &&
         !(GetGUIThreadInfo(GetCurrentThreadId(), &gti) &&
           (gti.flags & (GUI_INMOVESIZE | GUI_INMENUMODE | GUI_SYSTEMMENUMODE)))) {
         MSG *m = (MSG *)lp, p = *m;

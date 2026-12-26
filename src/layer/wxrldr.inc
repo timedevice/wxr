@@ -57,6 +57,9 @@ static volatile LONG g_wxr_nthunk, g_wxr_nbind;
 
 /* the forced list: wxrsys's version wins over the host's for WXR modules */
 static const char *const g_wxr_forced[] = {
+        /* theme animations (wxrtheme.inc) */
+        "OpenThemeData", "CloseThemeData", "GetThemeAnimationProperty", "GetThemeAnimationTransform",
+        "GetThemeTimingFunction",
         "InternetSetOptionW", "HttpAddRequestHeadersA", "HttpAddRequestHeadersW", "CoCreateFreeThreadedMarshaler",
         "GetRestrictedErrorInfo", "AppPolicyGetWindowingModel", "PSLookupPropertyHandlerCLSIDAndPath",
         "PSLookupPropertyHandlerCLSID", "RoGetActivationFactory", "RoActivateInstance", "CreateUri",
@@ -85,7 +88,7 @@ static const char *const g_wxr_forced[] = {
         "RoGetMatchingRestrictedErrorInfo", "RtlQueryWnfStateData", "GetPointerInfo", "GetPointerType",
         "GetPointerCursorId", "GetPointerFrameInfo", "GetPointerInfoHistory", "GetPointerFrameInfoHistory",
         "SkipPointerFrameMessages", "EnableMouseInPointer", "IsMouseInPointerEnabled", "WindowsConcatString",
-        "WindowsDuplicateString", "WindowsIsStringEmpty", "CoIncrementMTAUsage", "CoGetApartmentType", "CoGetCallContext", "OpenProcessToken", "DuplicateTokenEx", "OutputDebugStringW", "IsDebuggerPresent", "OpenThreadToken", "ImpersonateLoggedOnUser", "SetThreadToken",
+        "WindowsDuplicateString", "WindowsIsStringEmpty", "CoIncrementMTAUsage", "CoGetApartmentType", "DisableThreadLibraryCalls", "DisplayConfigGetDeviceInfo", "CoGetCallContext", "OpenProcessToken", "DuplicateTokenEx", "OutputDebugStringW", "IsDebuggerPresent", "OpenThreadToken", "ImpersonateLoggedOnUser", "SetThreadToken",
         "CreateProcessAsUserW", "CreateProcessW", "CM_Register_Notification", "CM_Unregister_Notification", "SHCoCreateInstance",
         "CoCreateInstanceEx", "CoWaitForMultipleHandles", "MFCreateAudioRenderer", "MFCreateAudioRendererActivate",
         "ActivateAudioInterfaceAsync", "SetThreadpoolTimer", "WaitForThreadpoolWorkCallbacks",
@@ -2393,8 +2396,8 @@ static BOOL WINAPI wxr_edp_unmanaged(void)
 {
     return FALSE;
 }
-/* a memory stream (at position 0) holding up to max bytes of src, read from its start */
-static HRESULT wxr_stream_copy(IStream *src, ULONGLONG max, IStream **out)
+/* a memory stream (at position 0) holding all of src */
+static HRESULT wxr_stream_copy(IStream *src, IStream **out)
 {
     IStream *c = NULL;
     LARGE_INTEGER zero;
@@ -2408,13 +2411,12 @@ static HRESULT wxr_stream_copy(IStream *src, ULONGLONG max, IStream **out)
         return hr;
     }
     hr = src->lpVtbl->Seek(src, zero, STREAM_SEEK_SET, NULL);
-    while (SUCCEEDED(hr) && max) {
+    while (SUCCEEDED(hr)) {
         got = 0;
-        hr = src->lpVtbl->Read(src, buf, max < sizeof buf ? (ULONG)max : (ULONG)sizeof buf, &got);
+        hr = src->lpVtbl->Read(src, buf, sizeof buf, &got);
         if (FAILED(hr) || !got) {
             break;
         }
-        max -= got;
         hr = c->lpVtbl->Write(c, buf, got, &put);
     }
     if (SUCCEEDED(hr)) {
@@ -2439,7 +2441,7 @@ static HRESULT WINAPI wxr_thumb_clone(void *unused, IStream *src, const IID *rii
     *out = NULL;
     hr = src->lpVtbl->Clone(src, &c);
     if (hr == E_NOTIMPL) {
-        hr = wxr_stream_copy(src, (ULONGLONG)-1, &c);
+        hr = wxr_stream_copy(src, &c);
     }
     if (SUCCEEDED(hr)) {
         hr = c->lpVtbl->Seek(c, zero, STREAM_SEEK_SET, NULL);
@@ -2452,10 +2454,14 @@ static HRESULT WINAPI wxr_thumb_clone(void *unused, IStream *src, const IID *rii
     }
     return SUCCEEDED(hr) ? S_OK : hr;
 }
-/* shcore ordinal 1: (stream, size) to a memory stream of that data. Unimplemented it returned S_OK and no stream. */
-static HRESULT WINAPI wxr_shcore_ord1(IStream *src, DWORD size, const IID *riid, void **out)
+/* shcore #1 (named via ordmap): a memory stream of the next size bytes of src. thumbcache and windows.storage hand
+   thumbnails out in one; unimplemented it returned S_OK and no stream. */
+__declspec(dllexport) HRESULT WINAPI SHCreateReadOnlySharedMemoryStream(IStream *src, DWORD size, REFIID riid, void **out)
 {
     IStream *c = NULL;
+    LARGE_INTEGER zero;
+    BYTE buf[4096];
+    ULONG got, put;
     HRESULT hr;
     if (!out) {
         return E_POINTER;
@@ -2464,29 +2470,31 @@ static HRESULT WINAPI wxr_shcore_ord1(IStream *src, DWORD size, const IID *riid,
     if (!src) {
         return E_INVALIDARG;
     }
-    hr = wxr_stream_copy(src, size, &c);
+    zero.QuadPart = 0;
+    hr = CreateStreamOnHGlobal(NULL, TRUE, &c);
+    while (SUCCEEDED(hr) && size) {
+        got = 0;
+        hr = src->lpVtbl->Read(src, buf, size < sizeof buf ? size : (DWORD)sizeof buf, &got);
+        if (SUCCEEDED(hr) && !got) {
+            hr = E_FAIL; /* the source ends early */
+        }
+        if (SUCCEEDED(hr)) {
+            hr = c->lpVtbl->Write(c, buf, got, &put);
+            size -= got;
+        }
+    }
+    if (SUCCEEDED(hr)) {
+        hr = c->lpVtbl->Seek(c, zero, STREAM_SEEK_SET, NULL);
+    }
     if (SUCCEEDED(hr)) {
         hr = c->lpVtbl->QueryInterface(c, riid, out);
+    }
+    if (c) {
         c->lpVtbl->Release(c);
     }
     return hr;
 }
-static int wxr_ordinal_swap(ULONGLONG *names, ULONGLONG *ft, unsigned ordinal, void *fn)
-{
-    int n = 0;
-    for (; *names; names++, ft++) {
-        DWORD old;
-        if (!(*names & IMAGE_ORDINAL_FLAG64) || IMAGE_ORDINAL64(*names) != ordinal ||
-            !VirtualProtect(ft, sizeof *ft, PAGE_READWRITE, &old)) {
-            continue;
-        }
-        *ft = (ULONGLONG)fn;
-        VirtualProtect(ft, sizeof *ft, old, &old);
-        n++;
-    }
-    return n;
-}
-/* 19041: the function above at RVA 0x3FC4, prologue checked */
+/* 19041: thumbcache's clone function (wxr_thumb_clone replaces it) at RVA 0x3FC4, prologue checked */
 static int wxr_patch_thumb_clone(WxrMod_ *r)
 {
     static const BYTE was[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x30};
@@ -2524,10 +2532,6 @@ static void wxr_fix_thumbcache(WxrMod_ *r)
             streams += wxr_name_swap(r->base, (ULONGLONG *)(r->base + id->OriginalFirstThunk),
                                      (ULONGLONG *)(r->base + id->FirstThunk),
                                      "CreateRandomAccessStreamOverStream", (void *)CreateRandomAccessStreamOverStream);
-            if (!_stricmp((const char *)(r->base + id->Name), "SHCORE.dll")) {
-                streams += wxr_ordinal_swap((ULONGLONG *)(r->base + id->OriginalFirstThunk),
-                                            (ULONGLONG *)(r->base + id->FirstThunk), 1, (void *)wxr_shcore_ord1);
-            }
         }
     }
     dd = nt->OptionalHeader.DataDirectory[13];

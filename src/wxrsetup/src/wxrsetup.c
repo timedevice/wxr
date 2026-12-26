@@ -345,8 +345,10 @@ static void now_str(WCHAR *out)
    uwp  Windows' own XAML for UWP apps: the [uwp] section of data\files.txt, from the ISO
    gdk  the GDK game runtime (xgameruntime.dll & co.) from Microsoft's Gaming Services package, and each game's own GameInput
         redistributable: both through "wxrpkg gdk" (it downloads; setup never ships Microsoft files)
-   msa  the Microsoft account sign-in tool (msa\wxrsignin.exe of the setup bundle -> Layer) and its Start menu entry; with msa=0 the
-        layer does not use a signed-in account (rt_msa.c reads the same key) */
+   msa  Windows' own Microsoft account sign-in: the [msa] section of data\files.txt, from the ISO, its two system apps
+        (registered through wxrpkg), its registry keys and environment.ini [msa] signin=windows, which makes the layer
+        use it; with msa=0 the layer does not use a signed-in account (rt_msa.c reads the same key).  The sign-in window
+        (wxrmsaui.exe) is part of the layer and needs Microsoft's WebView2 runtime. */
 static const WCHAR *const k_comp[] = {L"uwp", L"gdk", L"msa"};
 #define NCOMP    3
 #define COMP_UWP 0
@@ -407,14 +409,78 @@ static const WCHAR *const k_msa_keys[] = {
         L"Microsoft\\Windows\\CurrentVersion\\Internet Settings\\5.0\\User Agent\\Post Platform"};
 #define MSA_NKEYS 4
 #define MSA_OVERLAY L"Software\\WXR\\Machine\\SOFTWARE\\"
+static WCHAR **read_list(const WCHAR *name, const WCHAR *sections, int *count);
+static void free_list(WCHAR **v, int n);
+/* core entries of data\files.txt that are not in the root: a newer version of WXR can need more Windows 10 files than the
+   installed image has. 0 also when this very list was extracted already (environment.ini [image] list): what is missing
+   then is not in the user's image, and asking for the ISO again would not help. */
+static void core_list_id(WCHAR **files, int n, WCHAR *out)
+{
+    unsigned h = 2166136261u;
+    const WCHAR *c;
+    int i;
+    for (i = 0; i < n; i++) {
+        for (c = files[i]; *c; c++) {
+            h = (h ^ (unsigned)towlower(*c)) * 16777619u;
+        }
+        h = (h ^ '\n') * 16777619u;
+    }
+    _snwprintf(out, 16, L"%08X", h);
+}
+static int core_files_missing(void)
+{
+    WCHAR p[MAX_PATH], id[16], had[16], **files;
+    int n, i, missing = 0;
+    files = read_list(L"files.txt", L",core,", &n);
+    for (i = 0; i < n; i++) {
+        if (wcspbrk(files[i], L"*?")) {
+            continue;
+        }
+        _snwprintf(p, MAX_PATH, L"%ls%ls%ls", g_root, files[i][0] == '\\' ? L"" : L"\\", files[i]);
+        missing += !exists(p);
+    }
+    core_list_id(files, n, id);
+    free_list(files, n);
+    ini_get(L"image", L"list", had, 16);
+    return wcscmp(id, had) ? missing : 0;
+}
+/* every entry of [msa] is there: a root extracted before an entry was added takes the section again */
 static int msa_files_present(void)
 {
-    WCHAR p[MAX_PATH], a[MAX_PATH], s[MAX_PATH];
-    _snwprintf(p, MAX_PATH, L"%ls\\Windows\\System32\\TokenBroker.dll", g_root);
-    _snwprintf(a, MAX_PATH, L"%ls\\" MSA_APP_DIR L"\\AppxManifest.xml", g_root);
-    /* the last file added to [msa]: a root extracted before it takes the section again */
-    _snwprintf(s, MAX_PATH, L"%ls\\Windows\\System32\\vaultcli.dll", g_root);
-    return exists(p) && exists(a) && exists(s);
+    WCHAR p[MAX_PATH], **files;
+    int n, i, ok;
+    files = read_list(L"files.txt", L",msa,", &n);
+    ok = n > 0;
+    for (i = 0; i < n && ok; i++) {
+        if (wcspbrk(files[i], L"*?")) {
+            continue;
+        }
+        _snwprintf(p, MAX_PATH, L"%ls%ls%ls", g_root, files[i][0] == '\\' ? L"" : L"\\", files[i]);
+        ok = exists(p);
+    }
+    free_list(files, n);
+    _snwprintf(p, MAX_PATH, L"%ls\\" MSA_APP_DIR L"\\AppxManifest.xml", g_root);
+    return ok && exists(p);
+}
+/* the version of the WebView2 runtime the sign-in window would use (asked through the layer's own loader); 0 = none */
+static int webview2_version(WCHAR *out, int cap)
+{
+    typedef HRESULT(WINAPI * PVersion)(const WCHAR *, WCHAR **);
+    WCHAR p[MAX_PATH], *v = NULL;
+    HMODULE m;
+    PVersion fn;
+    out[0] = 0;
+    _snwprintf(p, MAX_PATH, L"%ls\\Layer\\WebView2Loader.dll", g_root);
+    if (!(m = LoadLibraryW(p))) {
+        return 0;
+    }
+    fn = (PVersion)GetProcAddress(m, "GetAvailableCoreWebView2BrowserVersionString");
+    if (fn && SUCCEEDED(fn(NULL, &v)) && v) {
+        lstrcpynW(out, v, cap);
+        CoTaskMemFree(v);
+    }
+    FreeLibrary(m);
+    return out[0] != 0;
 }
 /* the recorded choice; -1 = not recorded (roots from before the split: uwp then follows the files, the others count
    as off) */
@@ -1305,6 +1371,7 @@ static int check_root(void)
                 _snwprintf(k, 32, L"comp.%ls", k_comp[i]);
                 data(k, comp_on(i) ? L"1" : L"0");
             }
+            data(L"corefiles", core_files_missing() ? L"0" : L"1");
             data(L"uwpfiles", uwp_present() ? L"1" : L"0");
             data(L"msafiles", msa_files_present() ? L"1" : L"0");
         }
@@ -1942,9 +2009,10 @@ static int ps_module_path(void)
 static int tool_lnk(const WCHAR *name, const WCHAR *exe, const WCHAR *desc); /* below */
 static int cmd_install_layer(const WCHAR *src)
 {
-    WCHAR full[MAX_PATH], p[MAX_PATH], ver[128] = L"", *l;
+    WCHAR full[MAX_PATH], p[MAX_PATH], ver[128] = L"", st[64], *l;
     RmStat rs = {0};
     unsigned n = 0;
+    int missing;
     FILE *f;
     if (!src) {
         err(L"install-layer needs the folder of a built layer (for example E:\\WXR\\out\\layer)");
@@ -1994,7 +2062,11 @@ static int cmd_install_layer(const WCHAR *src)
     ini_set(L"layer", L"version", ver);
     ini_set(L"layer", L"source", full);
     info(L"Layer installed: %u files in %ls", n, p);
-    { /* WXR's own tools in the Start menu (the sign-in tool is the msa component's: wxrsetup components) */
+    ini_get(L"image", L"state", st, 64);
+    if (!wcscmp(st, L"extracted") && (missing = core_files_missing()) != 0) {
+        warn(L"this version needs %d Windows 10 file(s) the installation does not have: run wxrsetup extract <iso>", missing);
+    }
+    { /* WXR's own tools in the Start menu */
         WCHAR t[MAX_PATH];
         join(t, p, L"wxruninstall.exe");
         if (exists(t)) {
@@ -2220,6 +2292,22 @@ static int cmd_extract(const WCHAR *src, const WCHAR *edition, int keep_temp, in
         err(L"data\\files.txt or data\\isos.txt is missing next to wxrsetup.exe");
         goto out;
     }
+    if (adding && wcsstr(sections, L",core,")) { /* only the core files that are missing: WXR may be using the others */
+        int ncore, k, n = 0;
+        WCHAR **core = read_list(L"files.txt", L",core,", &ncore);
+        for (i = 0; i < nfiles; i++) {
+            for (k = 0; k < ncore && wcscmp(files[i], core[k]); k++) {
+            }
+            _snwprintf(p, MAX_PATH, L"%ls%ls%ls", g_root, files[i][0] == '\\' ? L"" : L"\\", files[i]);
+            if (k < ncore && (wcspbrk(files[i], L"*?") || exists(p))) {
+                free(files[i]);
+            } else {
+                files[n++] = files[i];
+            }
+        }
+        nfiles = n;
+        free_list(core, ncore);
+    }
     if (!GetFullPathNameW(src, MAX_PATH, p, NULL) || !exists(p)) {
         err(L"cannot find %ls", src);
         goto out;
@@ -2338,7 +2426,9 @@ static int cmd_extract(const WCHAR *src, const WCHAR *edition, int keep_temp, in
                              WIMLIB_EXTRACT_FLAG_NO_ACLS | WIMLIB_EXTRACT_FLAG_GLOB_PATHS)) != 0) {
         wprintf(L"\n");
         err(L"extraction failed: %ls", W.error_string((enum wimlib_error_code)i));
-        err(L"the image is incomplete: run 'wxrsetup purge image', then extract again");
+        if (!adding) {
+            err(L"the image is incomplete: run 'wxrsetup purge image', then extract again");
+        }
         goto out;
     }
     info(L"Extracted in %lu s", (GetTickCount() - t0) / 1000);
@@ -2372,6 +2462,13 @@ static int cmd_extract(const WCHAR *src, const WCHAR *edition, int keep_temp, in
             ini_set(L"image", L"extracted", t);
         }
         ini_set(L"image", L"files", n);
+    }
+    if (wcsstr(sections, L",core,")) {
+        int ncore;
+        WCHAR id[16], **core = read_list(L"files.txt", L",core,", &ncore);
+        core_list_id(core, ncore, id);
+        free_list(core, ncore);
+        ini_set(L"image", L"list", id);
     }
     if (wcsstr(sections, L",uwp,")) {
         ini_set(L"components", L"uwp", L"1");
@@ -2560,12 +2657,48 @@ static int tool_lnk(const WCHAR *name, const WCHAR *exe, const WCHAR *desc)
     }
     return SUCCEEDED(hr);
 }
-/* components <list> [--iso <file>] [--bundle <dir>]: installs what the list names and removes what it leaves out.
-   bundle = the folder of the setup program (default: wxrsetup's own folder), for msa\wxrsignin.exe. */
-static int cmd_components(const WCHAR *list, const WCHAR *iso, const WCHAR *bundle, const WCHAR *edition, int any_build)
+#define WEBVIEW2_URL L"https://developer.microsoft.com/microsoft-edge/webview2/"
+/* the layer's files Windows' own sign-in runs with: the sign-in window, its WebView2 loader and the DLL the token broker
+   asks for background task sessions */
+static const WCHAR *const k_msa_layer[] = {L"wxrmsaui.exe", L"WebView2Loader.dll", L"override\\OnDemandBrokerClient.dll"};
+/* some of [msa] is there (an extraction that stopped half-way too) */
+static int msa_files_any(void)
+{
+    WCHAR p[MAX_PATH];
+    _snwprintf(p, MAX_PATH, L"%ls\\Windows\\System32\\TokenBroker.dll", g_root);
+    if (exists(p)) {
+        return 1;
+    }
+    _snwprintf(p, MAX_PATH, L"%ls\\" MSA_APP_DIR, g_root);
+    return exists(p);
+}
+/* WXR Sign-in (wxrsignin.exe), which older versions installed: the tool, its copy in Setup and its Start menu entry. Its saved account
+   (ProgramData\Identity\user.ini) stays. */
+static void remove_old_signin(void)
+{
+    WCHAR p[MAX_PATH], dir[MAX_PATH], lnk[MAX_PATH];
+    int gone;
+    _snwprintf(p, MAX_PATH, L"%ls\\Layer\\wxrsignin.exe", g_root);
+    gone = DeleteFileW(p);
+    _snwprintf(p, MAX_PATH, L"%ls\\Setup\\msa\\wxrsignin.exe", g_root); /* the installed copy of the setup program */
+    if (DeleteFileW(p)) {
+        gone = 1;
+    }
+    *wcsrchr(p, '\\') = 0;
+    RemoveDirectoryW(p);
+    tool_lnk_path(L"WXR Sign-in", dir, lnk);
+    if (lnk[0] && footprint_has(L"FILE", lnk) && DeleteFileW(lnk)) {
+        gone = 1;
+    }
+    if (gone) {
+        info(L"Removed WXR Sign-in (wxrsignin.exe): replaced by Windows' own sign-in");
+    }
+}
+/* components <list> [--iso <file>]: installs what the list names and removes what it leaves out. */
+static int cmd_components(const WCHAR *list, const WCHAR *iso, const WCHAR *edition, int any_build)
 {
     int want[NCOMP], i, failed = 0;
-    WCHAR st[64], p[MAX_PATH], src[MAX_PATH], pkg[MAX_PATH], args[MAX_PATH + 32];
+    WCHAR st[64], pkg[MAX_PATH], args[MAX_PATH + 32];
     if (!list) {
         err(L"components needs a list, e.g. 'uwp,gdk' or 'none' (known: uwp, gdk, msa)");
         return 2;
@@ -2629,128 +2762,122 @@ static int cmd_components(const WCHAR *list, const WCHAR *iso, const WCHAR *bund
         info(L"GDK games: not installed");
     }
 
-    /* msa: the sign-in tool + Start menu entry */
-    _snwprintf(p, MAX_PATH, L"%ls\\Layer\\wxrsignin.exe", g_root);
-    if (want[COMP_MSA]) {
-        info(L"Microsoft account sign-in: installing WXR Sign-in");
-        if (bundle) {
-            _snwprintf(src, MAX_PATH, L"%ls\\msa\\wxrsignin.exe", bundle);
-        } else {
-            exe_dir(src);
-            wcscat(src, L"\\msa\\wxrsignin.exe");
-        }
-        if (!exists(src)) {
-            err(L"%ls is missing from the setup files", src);
-            failed++;
-        } else if (!CopyFileW(src, p, FALSE)) {
-            err(L"cannot copy %ls (error %lu)", src, GetLastError());
-            failed++;
-        } else {
-            if (tool_lnk(L"WXR Sign-in", p, L"Sign in to a Microsoft account for WXR's Microsoft Store")) {
-                info(L"  Start menu: WXR > Tools > WXR Sign-in");
-            } else {
-                warn(L"  could not create the Start menu entry; run %ls", p);
-            }
-            ini_set(L"components", L"msa", L"1");
-        }
-    } else {
-        WCHAR dir[MAX_PATH], lnk[MAX_PATH];
-        if (comp_recorded(COMP_MSA) != 0 || exists(p)) {
-            info(L"Microsoft account sign-in: removing WXR Sign-in and the signed-in account");
-            DeleteFileW(p);
-            tool_lnk_path(L"WXR Sign-in", dir, lnk);
-            if (lnk[0]) {
-                DeleteFileW(lnk);
-            }
-            _snwprintf(dir, MAX_PATH, L"%ls\\ProgramData\\Identity\\user.ini", g_root);
-            /* the account; device.ini stays */
-            DeleteFileW(dir);
-            _snwprintf(dir, MAX_PATH, L"%ls\\ProgramData\\Identity\\user.import", g_root);
-            DeleteFileW(dir);
-            if (exists(p)) {
-                err(L"cannot delete %ls (in use?)", p);
-                failed++;
-            }
-        } else {
-            info(L"Microsoft account sign-in: not installed");
-        }
-        if (!exists(p)) {
-            ini_set(L"components", L"msa", L"0");
-        }
-    }
-    /* msa, part 2: Windows' own sign-in from the ISO ([msa] in data\files.txt); its two apps (AccountsControl, the
-       Microsoft account provider) are registered through wxrpkg like any package. Optional: WXR Sign-in works without
-       it. */
+    /* msa: Windows' own sign-in from the ISO ([msa] in data\files.txt); its two apps (AccountsControl, the Microsoft
+       account provider) are registered through wxrpkg like any package */
+    remove_old_signin();
     {
-        WCHAR rec[MSA_NAPPS][MAX_PATH], a2[3 * MAX_PATH];
-        int k, any = 0;
+        WCHAR rec[MSA_NAPPS][MAX_PATH], a2[3 * MAX_PATH], p[MAX_PATH];
+        int k, any = 0, bad = 0;
         for (k = 0; k < MSA_NAPPS; k++) {
             _snwprintf(rec[k], MAX_PATH, L"%ls\\ProgramData\\Packages\\%ls.ini", g_root, k_msa_apps[k].full);
             any |= exists(rec[k]);
         }
         if (want[COMP_MSA]) {
+            info(L"Microsoft account sign-in: setting up Windows' own sign-in");
             if (!msa_files_present()) {
                 if (!iso) {
-                    warn(L"Microsoft account sign-in: Windows' own sign-in needs the Windows 10 ISO (--iso <file>); "
-                         L"WXR Sign-in works without it");
-                } else {
-                    info(L"Microsoft account sign-in: adding Windows' own sign-in from the Windows 10 image");
-                    if (cmd_extract(iso, edition, 0, any_build, L",msa,", 1)) {
-                        failed++;
-                    }
+                    err(L"adding Microsoft account sign-in needs the Windows 10 ISO (--iso <file>)");
+                    bad++;
+                } else if (cmd_extract(iso, edition, 0, any_build, L",msa,", 1)) {
+                    bad++;
+                } else if (!msa_files_present()) {
+                    err(L"the Windows 10 image does not have every file Microsoft account sign-in needs");
+                    bad++;
                 }
             }
-            for (k = 0; k < MSA_NAPPS && msa_files_present(); k++) {
+            for (k = 0; k < MSA_NAPPS && !bad; k++) {
                 int r;
                 if (exists(rec[k])) {
+                    info(L"  %ls is registered", k_msa_apps[k].what);
                     continue;
                 }
+                info(L"  registering %ls", k_msa_apps[k].what);
                 _snwprintf(a2, 3 * MAX_PATH, L"--root \"%ls\" add \"%ls\\%ls\"", g_root, g_root, k_msa_apps[k].dir);
-                if ((r = run_logged(pkg, a2)) != 0) {
+                if ((r = run_logged(pkg, a2)) != 0 || !exists(rec[k])) {
                     err(L"%ls could not be registered (wxrpkg exit code %d)", k_msa_apps[k].what, r);
-                    failed++;
+                    bad++;
                 }
             }
             /* the registry keys (k_msa_keys) */
-            if (msa_files_present()) {
+            if (!bad) {
                 WCHAR hp[MAX_PATH], to[600];
                 Hive hv;
                 _snwprintf(hp, MAX_PATH, L"%ls\\Windows\\System32\\config\\SOFTWARE", g_root);
                 if (!hive_open(&hv, hp)) {
-                    warn(L"Microsoft account sign-in: %ls", hv.err);
+                    err(L"Microsoft account sign-in: %ls", hv.err);
+                    bad++;
                 } else {
                     for (k = 0; k < MSA_NKEYS; k++) {
                         _snwprintf(to, 600, L"HKCU\\" MSA_OVERLAY L"%ls", k_msa_keys[k]);
                         if (reg_from_hive(&hv, k_msa_keys[k], to) == REG_FAILED) {
-                            failed++;
+                            bad++;
                         }
                     }
                     hive_close(&hv);
                 }
             }
-        } else if (msa_files_present() || any) {
-            info(L"Microsoft account sign-in: removing Windows' own sign-in");
-            for (k = 0; k < MSA_NAPPS; k++) {
-                int r;
-                if (!exists(rec[k])) {
-                    continue;
+            /* WXR's own part, installed with the layer */
+            for (k = 0; k < (int)(sizeof k_msa_layer / sizeof k_msa_layer[0]); k++) {
+                _snwprintf(p, MAX_PATH, L"%ls\\Layer\\%ls", g_root, k_msa_layer[k]);
+                if (!exists(p)) {
+                    err(L"%ls is missing: install the layer again (wxrsetup install-layer)", p);
+                    bad++;
                 }
-                _snwprintf(a2, 3 * MAX_PATH, L"--root \"%ls\" remove %ls", g_root, k_msa_apps[k].full);
-                if ((r = run_logged(pkg, a2)) != 0) {
-                    err(L"%ls could not be removed (wxrpkg exit code %d)", k_msa_apps[k].what, r);
+            }
+            if (!bad) {
+                WCHAR ver[64];
+                ini_set(L"components", L"msa", L"1");
+                ini_set(L"msa", L"signin", L"windows");
+                info(L"  sign in from an app that offers it, for example the Microsoft Store");
+                if (webview2_version(ver, 64)) {
+                    info(L"  WebView2 runtime: %ls", ver);
+                    data(L"webview2", ver);
+                } else {
+                    warn(L"Microsoft account sign-in needs Microsoft's WebView2 runtime, which is not installed: get it from "
+                         WEBVIEW2_URL);
+                    data(L"webview2", L"missing");
+                }
+            }
+            failed += bad;
+        } else {
+            if (comp_recorded(COMP_MSA) > 0 || any || msa_files_any()) {
+                info(L"Microsoft account sign-in: removing it");
+                ini_set(L"components", L"msa", L"0");
+                WritePrivateProfileStringW(L"msa", L"signin", NULL, g_ini);
+                /* an account WXR Sign-in saved; device.ini stays */
+                _snwprintf(p, MAX_PATH, L"%ls\\ProgramData\\Identity\\user.ini", g_root);
+                DeleteFileW(p);
+                _snwprintf(p, MAX_PATH, L"%ls\\ProgramData\\Identity\\user.import", g_root);
+                DeleteFileW(p);
+                for (k = 0; k < MSA_NAPPS; k++) {
+                    int r;
+                    if (!exists(rec[k])) {
+                        continue;
+                    }
+                    _snwprintf(a2, 3 * MAX_PATH, L"--root \"%ls\" remove %ls", g_root, k_msa_apps[k].full);
+                    if ((r = run_logged(pkg, a2)) != 0) {
+                        err(L"%ls could not be removed (wxrpkg exit code %d)", k_msa_apps[k].what, r);
+                        failed++;
+                    }
+                }
+                for (k = 0; k < MSA_NKEYS; k++) {
+                    WCHAR key[600], full[600];
+                    _snwprintf(key, 600, MSA_OVERLAY L"%ls", k_msa_keys[k]);
+                    _snwprintf(full, 600, L"HKCU\\%ls", key);
+                    if (!footprint_has(L"REGKEY", full)) {
+                        continue; /* another WXR installation made it and still uses it */
+                    }
+                    if (RegDeleteTreeW(HKEY_CURRENT_USER, key) == ERROR_SUCCESS) {
+                        RegDeleteKeyW(HKEY_CURRENT_USER, key);
+                        info(L"  removed registry key HKCU\\%ls", key);
+                    }
+                }
+                if (!remove_section(L"msa")) {
                     failed++;
                 }
-            }
-            for (k = 0; k < MSA_NKEYS; k++) {
-                WCHAR key[600];
-                _snwprintf(key, 600, MSA_OVERLAY L"%ls", k_msa_keys[k]);
-                if (RegDeleteTreeW(HKEY_CURRENT_USER, key) == ERROR_SUCCESS) {
-                    RegDeleteKeyW(HKEY_CURRENT_USER, key);
-                    info(L"  removed registry key HKCU\\%ls", key);
-                }
-            }
-            if (!remove_section(L"msa")) {
-                failed++;
+            } else {
+                info(L"Microsoft account sign-in: not installed");
+                ini_set(L"components", L"msa", L"0");
             }
         }
     }
@@ -3038,7 +3165,8 @@ static void usage(void)
             L"                    and/or the install folder (empty or WXR, local NTFS, free space)\n"
             L"  inspect <file>    show the Windows editions and build in an ISO / install.esd / install.wim\n"
             L"  create            create the environment folders (safe to run again)\n"
-            L"  extract <file>    take the Windows 10 files from an ISO (or install.esd / install.wim)\n"
+            L"  extract <file>    take the Windows 10 files from an ISO (or install.esd / install.wim);\n"
+            L"                    installed already: adds the files a newer version of WXR needs\n"
             L"  components <list> install the optional components named (uwp, gdk, msa; 'none' = none) and remove the "
             L"others\n"
             L"  register          make the registry changes WXR needs outside its folder (some need administrator)\n"
@@ -3057,19 +3185,17 @@ static void usage(void)
             L"  --keep-temp       extract: keep the install.esd copied out of the ISO in <root>\\Temp\n"
             L"  --any-build       extract: accept an image build that is not in data\\isos.txt\n"
             L"  --components <l>  extract: the optional ISO parts to take (default: as recorded, else uwp)\n"
-            L"  --iso <file>      components: the Windows 10 ISO, when a component needs files from it\n"
-            L"  --bundle <dir>    components: the setup program's folder (default: wxrsetup's own)\n\n"
+            L"  --iso <file>      components: the Windows 10 ISO, when a component needs files from it\n\n"
             L"components:\n"
             L"  uwp  Windows' own XAML for UWP apps (Calculator, Store, ...), from the ISO\n"
             L"  gdk  the runtime of GDK PC games, downloaded from Microsoft (Gaming Services) by wxrpkg\n"
-            L"  msa  WXR Sign-in, for a Microsoft account in the Store (experimental); with the ISO also Windows' own\n"
-            L"       sign-in (the token broker and the AccountsControl app)\n",
+            L"  msa  Windows' own Microsoft account sign-in, from the ISO (experimental): the token broker, the account\n"
+            L"       service and two system apps; the sign-in window needs Microsoft's WebView2 runtime\n",
             WXR_SETUP_VERSION);
 }
 int wmain(int argc, WCHAR **argv)
 {
-    const WCHAR *root = NULL, *cmd = NULL, *arg = NULL, *edition = NULL, *expect = NULL, *comps = NULL, *iso = NULL,
-                *bundle = NULL;
+    const WCHAR *root = NULL, *cmd = NULL, *arg = NULL, *edition = NULL, *expect = NULL, *comps = NULL, *iso = NULL;
     int i, rc, keep_temp = 0, any_build = 0;
     for (i = 1; i < argc; i++) {
         if (!wcscmp(argv[i], L"--root") && i + 1 < argc) {
@@ -3078,8 +3204,6 @@ int wmain(int argc, WCHAR **argv)
             comps = argv[++i];
         } else if (!wcscmp(argv[i], L"--iso") && i + 1 < argc) {
             iso = argv[++i];
-        } else if (!wcscmp(argv[i], L"--bundle") && i + 1 < argc) {
-            bundle = argv[++i];
         } else if (!wcscmp(argv[i], L"--expect") && i + 1 < argc) {
             expect = argv[++i];
         } else if (!wcscmp(argv[i], L"--edition") && i + 1 < argc) {
@@ -3143,8 +3267,8 @@ int wmain(int argc, WCHAR **argv)
     } else if (!wcscmp(cmd, L"install-setup")) {
         rc = cmd_install_setup(arg);
     } else if (!wcscmp(cmd, L"extract")) {
-        int want[NCOMP], uwp, msa;
-        WCHAR secs[40];
+        int want[NCOMP], uwp, msa, adding = 0;
+        WCHAR secs[40], st[64] = L"";
         if (comps) {
             if (!parse_components(comps, want)) {
                 return 2;
@@ -3158,10 +3282,18 @@ int wmain(int argc, WCHAR **argv)
             }
             msa = is_wxr_root() && comp_recorded(COMP_MSA) == 1;
         }
+        if (is_wxr_root()) {
+            ini_get(L"image", L"state", st, 64);
+        }
+        if (!wcscmp(st, L"extracted") && core_files_missing()) { /* an older version's image: add what this one needs */
+            adding = 1;
+            uwp = uwp && !uwp_present();
+            msa = msa && !msa_files_present();
+        }
         _snwprintf(secs, 40, L",core,%ls%ls", uwp ? L"uwp," : L"", msa ? L"msa," : L"");
-        rc = cmd_extract(arg, edition, keep_temp, any_build, secs, 0);
+        rc = cmd_extract(arg, edition, keep_temp, any_build, secs, adding);
     } else if (!wcscmp(cmd, L"components")) {
-        rc = cmd_components(arg, iso, bundle, edition, any_build);
+        rc = cmd_components(arg, iso, edition, any_build);
     } else if (!wcscmp(cmd, L"register")) {
         rc = cmd_register();
     } else if (!wcscmp(cmd, L"install-layer")) {

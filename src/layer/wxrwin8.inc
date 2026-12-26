@@ -548,7 +548,7 @@ __declspec(dllexport) LONG WINAPI ApiSetQueryApiSetPresenceEx(void *name, unsign
 }
 /* user32 private ordinal #2587 (name unknown): DirectManipulation registers its Pre/PostDispatchHook with win32k,
    which calls them around message dispatch. Failing made IDirectManipulationManager::Activate fail and XAML stop
-   rendering. Kept for the input layer; win32k-side dispatch is not emulated. */
+   rendering. The input layer hands DM's event message to the pre hook (wxrinput.inc in_dmanip_event). */
 void *g_dmanip_prehook, *g_dmanip_posthook;
 __declspec(dllexport) BOOL WINAPI WxrDManipRegisterDispatchHooks(DWORD flags, void *pre, void *post)
 {
